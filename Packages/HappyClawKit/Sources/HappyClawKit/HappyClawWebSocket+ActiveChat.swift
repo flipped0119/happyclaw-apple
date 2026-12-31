@@ -85,16 +85,18 @@ extension HappyClawWebSocketClient {
         if let deviceId, !deviceId.isEmpty {
             components.queryItems = (components.queryItems ?? []) + [URLQueryItem(name: "device_id", value: deviceId)]
         }
-        // `/ws?afterSeq=<last processed seq>&streamId=<stream of the last ack>`. Both are
-        // optional; a `streamId` without a cursor means nothing, so it only rides along.
+        // Upstream HappyClaw requires `resume=1` on the initial connect so the server opens a
+        // per-user resume stream and stamps `seq` + `ws_resume_ack`; reconnects additionally send
+        // `afterSeq` and (when known) `streamId`.
+        var items = components.queryItems ?? []
+        items.append(URLQueryItem(name: "resume", value: "1"))
         if lastReceivedSeq > 0 {
-            var items = components.queryItems ?? []
             items.append(URLQueryItem(name: "afterSeq", value: String(lastReceivedSeq)))
             if let lastStreamId {
                 items.append(URLQueryItem(name: "streamId", value: lastStreamId))
             }
-            components.queryItems = items
         }
+        components.queryItems = items
         if let activeChatJid {
             components.queryItems = (components.queryItems ?? []) + [URLQueryItem(name: "activeChatJid", value: activeChatJid)]
         }

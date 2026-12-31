@@ -111,6 +111,11 @@ struct ServerContractWebSocketTests {
         return .text(String(decoding: encoded, as: UTF8.self))
     }
 
+    private static func resumeFlag(_ request: URLRequest) -> String? {
+        request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?
+            .queryItems?.first { $0.name == "resume" }?.value
+    }
+
     private static func afterSeq(_ request: URLRequest) -> String? {
         request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?
             .queryItems?.first { $0.name == "afterSeq" }?.value
@@ -218,6 +223,8 @@ struct ServerContractWebSocketTests {
         #expect(requests.count == 3)
         #expect(requests.first?.url?.scheme == "wss")
         #expect(requests.first?.url?.path == "/ws")
+        #expect(requests.map(Self.resumeFlag) == ["1", "1", "1"])
+        #expect(requests.allSatisfy { $0.value(forHTTPHeaderField: "Origin") == nil && $0.value(forHTTPHeaderField: "Sec-Fetch-Site") == nil })
         #expect(requests.first.flatMap(Self.afterSeq) == nil)
         #expect(requests.dropFirst().first.flatMap(Self.afterSeq) == "120")
         #expect(resumed.count == 1 && resumed.first?.gap == true)
