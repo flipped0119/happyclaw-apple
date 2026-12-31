@@ -32,3 +32,4 @@
 | RFC-0007 | [`0007-alma-visual-dark-theme-and-trace-stability.md`](0007-alma-visual-dark-theme-and-trace-stability.md)（`#345`） | 对标 Alma 视觉美学与体验重构：护眼深色色板、外观去反相、无闪烁思考预取、会话列表与工作区切换器精炼 |
 | RFC-0008 | [`0008-multiform-ipad-duo-mac-adaptation.md`](0008-multiform-ipad-duo-mac-adaptation.md)（`#349`） | 多形态适配升级：iPad 侧栏释放与 Tab 保活、iPhone Duo 折合连续性、宽屏锁定 Sheet（对标 Alma） |
 | RFC-0009 | [`0009-apple-hig-liquid-glass-swiftui-resizability.md`](0009-apple-hig-liquid-glass-swiftui-resizability.md)（`#355`） | Apple HIG 极限 UI 优化：Widgets/全端 Liquid Glass、SwiftUI 聊天热路径性能与数据流、iPhone Duo/iPad 多窗解耦 |
+| RFC-0010 | [`0010-ios27-advanced-platform-capabilities.md`](0010-ios27-advanced-platform-capabilities.md)（`FLP-426`） | 全面落地 iOS 27.x 高级平台特性（Toolbar 27、App Intents 27、非 List 滑动与拖拽排序、端侧 `FoundationModels` 离线辅助），保持 iOS 26.0 / macOS 26.0 最低兼容 |

@@ -606,6 +606,8 @@ struct AccountSettingsView: View {
             APNsSettingsSection(isSendingTestPush: $isSendingTestPush)
             .listRowBackground(palette.groupedCard)
 
+            OnDeviceIntelligenceSettingsSection()
+
             Section {
                 Button(role: .destructive) {
                     showSignOutConfirm = true
