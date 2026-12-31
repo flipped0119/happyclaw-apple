@@ -27,6 +27,7 @@ public enum HappyClawSocketEvent: Sendable {
     case runnerState(chatJid: String, state: String)
     case agentError(chatJid: String, message: String)
     case fleetSnapshot(FleetSnapshotWireFrame)
+    case ignoredSequencedFrame(type: String)
 }
 
 typealias WebSocketRawMessage = EventTransportFrame
@@ -382,7 +383,10 @@ public actor HappyClawWebSocketClient {
         let frames = frames()
         let (stream, continuation) = AsyncStream.makeStream(of: HappyClawSocketEvent.self)
         let pump = Task {
-            for await frame in frames { continuation.yield(frame.event) }
+            for await frame in frames {
+                if case .ignoredSequencedFrame = frame.event { continue }
+                continuation.yield(frame.event)
+            }
             continuation.finish()
         }
         continuation.onTermination = { _ in pump.cancel() }
@@ -671,11 +675,11 @@ public actor HappyClawWebSocketClient {
                         if let parsed = Self.parseFrame(rawText) {
                             var event = parsed
                             if cursor.regressed, case let .resumed(replayed, _) = parsed {
-                                // The server's per-user sequence restarted (process restart, buffer
-                                // eviction, a new stream): frames sent before it can never be replayed.
                                 event = .resumed(replayed: replayed, gap: true)
                             }
                             continuation.yield(Self.makeFrame(event: event, raw: rawText, streamId: cursor.streamId))
+                        } else if let ignored = Self.makeIgnoredSequencedFrame(raw: rawText, streamId: cursor.streamId) {
+                            continuation.yield(ignored)
                         }
                     }
                 }

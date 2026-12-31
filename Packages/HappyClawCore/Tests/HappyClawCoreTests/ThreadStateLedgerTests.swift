@@ -378,4 +378,198 @@ extension ThreadStateLedgerTests {
         #expect(result.messages.map(\.id) == ["earlier", "c", "anchor", "a", "echo", "b", "server", "pending-tail"])
         #expect(result.messages.first { $0.id == "anchor" }?.content == "latest")
     }
+
+    @Test func reconcileSnapshotDropsStalePartialOrphanSyntheticOncePersistedReplyExists() {
+        var ledger = ThreadStateLedger()
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        let t1 = Date(timeIntervalSince1970: 1_005)
+        let user = msg("u1", content: "继续推进", ts: "2026-12-31T01:16:55.000Z", isFromMe: false)
+        let persisted = msg(
+            "msg-1",
+            content: "已把剩余无人跟进的 3 个工单全部分派，各路回流后统一做模拟器截图验收及 `codex_review`。",
+            ts: "2026-12-31T01:19:19.000Z",
+            isFromMe: true
+        )
+        let orphanPartial = msg(
+            "reply-run-1",
+            content: "模拟器截图验收及 `codex_review`。",
+            ts: "2026-12-31T01:19:19.001Z",
+            isFromMe: true,
+            deliveryRunId: "run-1"
+        )
+        ledger.markLiveWrite(orphanPartial, for: sessionA, at: t0)
+
+        // Authoritative REST snapshot requested AFTER the orphan synthetic was created drops it cleanly.
+        let result = ledger.reconcileSnapshot(
+            prev: [user, persisted, orphanPartial],
+            snapshot: [user, persisted],
+            requestedAt: t1,
+            for: sessionA,
+            hasMore: false,
+            activeSyntheticId: orphanPartial.id
+        )
+        #expect(result.messages.map(\.id) == ["u1", "msg-1"])
+
+        // Short generic synthetic replies ("Done.") from a brand-new turn must NOT be falsely suppressed.
+        let shortPersisted = msg("msg-short", content: "Done.", ts: "2026-12-31T01:20:00.000Z", isFromMe: true)
+        let shortSynthetic = msg("reply-run-2", content: "Done.", ts: "2026-12-31T01:20:01.000Z", isFromMe: true, deliveryRunId: "run-2")
+        ledger.markLiveWrite(shortSynthetic, for: sessionA, at: t0)
+        let shortResult = ledger.reconcileSnapshot(
+            prev: [user, shortPersisted, shortSynthetic],
+            snapshot: [user, shortPersisted],
+            requestedAt: t1,
+            for: sessionA,
+            hasMore: false,
+            activeSyntheticId: shortSynthetic.id
+        )
+        #expect(shortResult.messages.map(\.id) == ["u1", "msg-short", "reply-run-2"])
+
+        // A lagging snapshot that does not yet include the newer local user turn must NOT drop the new turn's synthetic.
+        let userB = msg("u2", content: "第二轮提问", ts: "2026-12-31T01:21:00.000Z", isFromMe: false)
+        let synthB = msg(
+            "reply-run-b",
+            content: "模拟器截图验收及 `codex_review`。",
+            ts: "2026-12-31T01:21:05.000Z",
+            isFromMe: true,
+            deliveryRunId: "run-b"
+        )
+        ledger.markLiveWrite(userB, for: sessionA, at: t0)
+        ledger.markLiveWrite(synthB, for: sessionA, at: t0)
+        let laggingResult = ledger.reconcileSnapshot(
+            prev: [user, persisted, userB, synthB],
+            snapshot: [user, persisted],
+            requestedAt: t1,
+            for: sessionA,
+            hasMore: false,
+            activeSyntheticId: synthB.id
+        )
+        #expect(laggingResult.messages.map(\.id) == ["u1", "msg-1", "reply-run-b"])
+        // A second consecutive lagging snapshot after `u2` dropped must STILL preserve `reply-run-b`
+        // via its recorded origin-user anchor instead of re-attributing it to `u1`/`msg-1`.
+        let secondLaggingResult = ledger.reconcileSnapshot(
+            prev: laggingResult.messages,
+            snapshot: [user, persisted],
+            requestedAt: t1.addingTimeInterval(5),
+            for: sessionA,
+            hasMore: false,
+            activeSyntheticId: synthB.id
+        )
+        #expect(secondLaggingResult.messages.map(\.id) == ["u1", "msg-1", "reply-run-b"])
+
+        // A historical assistant row appearing BEFORE a user boundary in the snapshot must NOT
+        // consume the current turn's synthetic via uniquePrefixSyntheticMatch even on first sight.
+        var freshLedger = ThreadStateLedger()
+        freshLedger.markLiveWrite(synthB, for: sessionA, at: t0)
+        let crossTurnResult = freshLedger.reconcileSnapshot(
+            prev: [userB, synthB],
+            snapshot: [user, persisted, userB],
+            requestedAt: t1,
+            for: sessionA,
+            hasMore: false,
+            activeSyntheticId: synthB.id
+        )
+        #expect(crossTurnResult.messages.map(\.id) == ["u1", "msg-1", "u2", "reply-run-b"])
+
+        // An advanced snapshot from another device ([u1, u2, persisted2]) must NOT match turn 1's
+        // synthetic [u1, synth1] against turn 2's persisted2 even when u1 is still in the snapshot.
+        let persistedTurn2 = msg(
+            "msg-turn-2",
+            content: "第二轮独立回复，但结尾同样包含模拟器截图验收及 `codex_review`。",
+            ts: "2026-12-31T01:22:00.000Z",
+            isFromMe: true
+        )
+        var advancedLedger = ThreadStateLedger()
+        advancedLedger.markLiveWrite(orphanPartial, for: sessionA, at: t0)
+        let advancedResult = advancedLedger.reconcileSnapshot(
+            prev: [user, orphanPartial],
+            snapshot: [user, userB, persistedTurn2],
+            requestedAt: t1,
+            for: sessionA,
+            hasMore: false,
+            activeSyntheticId: orphanPartial.id
+        )
+        #expect(advancedResult.messages.map(\.id) == ["u1", "reply-run-1", "u2", "msg-turn-2"])
+    }
+
+    @Test func reconcileSnapshotMergesNonTrailingTurnPrefixSyntheticByOriginUserAndPreservesOrphanSteps() {
+        var ledger = ThreadStateLedger()
+        let t0 = Date(timeIntervalSince1970: 2_000)
+        let t1 = Date(timeIntervalSince1970: 2_005)
+        let u1 = msg("u1", content: "第一轮", ts: "2026-12-31T02:00:00.000Z", isFromMe: false)
+        let u2 = msg("u2", content: "第二轮", ts: "2026-12-31T02:01:00.000Z", isFromMe: false)
+        let stepA = StreamingStep(id: "s-a", kind: .tool, status: .done, toolUseId: "tu-a", toolName: "Read")
+        let replyA = ChatMessage(
+            id: "reply-A", chatJid: sessionA, sender: "assistant", senderName: "HappyClaw",
+            content: "Hello", timestamp: "2026-12-31T02:00:05.000Z", isFromMe: true, steps: [stepA]
+        )
+        let persistedA = msg("persisted-A", content: "Hello world", ts: "2026-12-31T02:00:06.000Z", isFromMe: true)
+
+        // 1. Local [u1, reply-A("Hello")] + REST [u1, persisted-A("Hello world"), u2] (no deliveryRunId):
+        //    must merge reply-A into persisted-A using u1's origin anchor even though u2 follows.
+        ledger.markLiveWrite(replyA, for: sessionA, at: t0)
+        var nonTrailingReplacements: [ChatMessageReconciler.IDReplacement] = []
+        let nonTrailing = ledger.reconcileSnapshot(
+            prev: [u1, replyA],
+            snapshot: [u1, persistedA, u2],
+            requestedAt: t1,
+            for: sessionA,
+            hasMore: false,
+            activeSyntheticId: replyA.id,
+            mergeMessage: { incoming, existing in
+                if existing.id != incoming.id {
+                    nonTrailingReplacements.append(.init(from: existing.id, to: incoming.id))
+                }
+                return ThreadStateLedger.defaultMergeMessage(incoming: incoming, existing: existing)
+            }
+        )
+        #expect(nonTrailing.messages.map(\.id) == ["u1", "persisted-A", "u2"])
+        #expect(nonTrailing.messages.first(where: { $0.id == "persisted-A" })?.steps?.first?.toolUseId == "tu-a")
+        #expect(nonTrailingReplacements == [.init(from: "reply-A", to: "persisted-A")])
+
+        // 2. Even when u2 is already present locally ([u1, reply-A("Hello"), u2]), reply-A still merges into persisted-A.
+        var ledgerWithU2 = ThreadStateLedger()
+        ledgerWithU2.markLiveWrite(replyA, for: sessionA, at: t0)
+        let mergedWithLocalU2 = ledgerWithU2.reconcileSnapshot(
+            prev: [u1, replyA, u2],
+            snapshot: [u1, persistedA, u2],
+            requestedAt: t1,
+            for: sessionA,
+            hasMore: false,
+            activeSyntheticId: replyA.id
+        )
+        #expect(mergedWithLocalU2.messages.map(\.id) == ["u1", "persisted-A", "u2"])
+
+        // 3. Stale partial orphan cleanup preserves local tool steps and records IDReplacement.
+        var orphanLedger = ThreadStateLedger()
+        let fullPersisted = msg(
+            "msg-full",
+            content: "已把剩余无人跟进的 3 个工单全部分派，各路回流后统一做模拟器截图验收及 `codex_review`。",
+            ts: "2026-12-31T02:02:00.000Z",
+            isFromMe: true
+        )
+        let orphanWithSteps = ChatMessage(
+            id: "reply-orphan-1", chatJid: sessionA, sender: "assistant", senderName: "HappyClaw",
+            content: "模拟器截图验收及 `codex_review`。", timestamp: "2026-12-31T02:02:01.000Z",
+            isFromMe: true, deliveryRunId: "run-orphan-1", steps: [stepA]
+        )
+        orphanLedger.markLiveWrite(orphanWithSteps, for: sessionA, at: t0)
+        var orphanReplacements: [ChatMessageReconciler.IDReplacement] = []
+        let orphanResult = orphanLedger.reconcileSnapshot(
+            prev: [u1, fullPersisted, orphanWithSteps],
+            snapshot: [u1, fullPersisted],
+            requestedAt: t1,
+            for: sessionA,
+            hasMore: false,
+            activeSyntheticId: orphanWithSteps.id,
+            mergeMessage: { incoming, existing in
+                if existing.id != incoming.id {
+                    orphanReplacements.append(.init(from: existing.id, to: incoming.id))
+                }
+                return ThreadStateLedger.defaultMergeMessage(incoming: incoming, existing: existing)
+            }
+        )
+        #expect(orphanResult.messages.map(\.id) == ["u1", "msg-full"])
+        #expect(orphanResult.messages.first(where: { $0.id == "msg-full" })?.steps?.first?.toolUseId == "tu-a")
+        #expect(orphanReplacements == [.init(from: "reply-orphan-1", to: "msg-full")])
+    }
 }

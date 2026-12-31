@@ -10,10 +10,11 @@ import Testing
 private final class GapToCoordinatorSink: EventRouterProjectionSink {
     var coordinator: SyncCoordinator?
     var committed: [HappyClawSocketEvent] = []
+    var streamBatches: [LiveTurnStreamBatch] = []
     var gaps: [WSGapReason] = []
     var resyncTasks: [Task<Void, Never>] = []
 
-    func eventRouterDidEmitStreamBatch(_ batch: LiveTurnStreamBatch) {}
+    func eventRouterDidEmitStreamBatch(_ batch: LiveTurnStreamBatch) { streamBatches.append(batch) }
     func eventRouterDidCommitSocketEvent(_ event: HappyClawSocketEvent) { committed.append(event) }
     func eventRouterDidCommitTerminalEvent(for sessionKey: String, event: HappyClawSocketEvent) {}
     func eventRouterDidDetectGap(_ reason: WSGapReason) {
@@ -325,5 +326,190 @@ struct EventRouterGapRecoveryTests {
         _ = try await router.route(frame: frame("m8", seq: 8))
         #expect(sink.gaps.count == 2)
         #expect(router.isBufferingForResync)
+    }
+
+    @Test("Ignored sequenced frames advance EventRouter cursor contiguously without triggering false gaps")
+    func ignoredSequencedFrameAdvancesCursorWithoutTriggeringGap() async throws {
+        let store = try store()
+        defer { try? store.close() }
+        let router = EventRouter(localStore: store)
+        router.resyncWatchdogDelay = neverFires
+        let sink = GapToCoordinatorSink()
+        router.projectionSink = sink
+        router.beginFreshConnection()
+
+        _ = try await router.route(frame: frame("m1", seq: 1))
+        _ = try await router.route(frame: SequencedSocketFrame(seq: 2, streamId: nil, event: .ignoredSequencedFrame(type: "future_broadcast")))
+        _ = try await router.route(frame: frame("m3", seq: 3))
+
+        #expect(sink.gaps.isEmpty)
+        #expect(!router.isBufferingForResync)
+        #expect(router.cursor == 3)
+        let committedMessageIds = sink.committed.compactMap { event -> String? in
+            if case let .newMessage(_, msg) = event { return msg.id }
+            return nil
+        }
+        #expect(committedMessageIds == ["m1", "m3"])
+    }
+
+    @Test("A stream delta that triggers a sequence gap applies immediately in order instead of buffering behind later deltas")
+    func gapTriggeringStreamDeltaAppliesInOrderWithoutBufferingBehindLaterDeltas() async throws {
+        let store = try store()
+        defer { try? store.close() }
+        let router = EventRouter(localStore: store)
+        router.resyncWatchdogDelay = neverFires
+        let sink = GapToCoordinatorSink()
+        router.projectionSink = sink
+        router.beginFreshConnection()
+
+        _ = try await router.route(frame: frame("m1", seq: 1))
+        let deltaA = StreamEventPayload(eventType: "text_delta", text: "first-chunk-", runId: "run-1")
+        let deltaB = StreamEventPayload(eventType: "text_delta", text: "second-chunk", runId: "run-1")
+        _ = try await router.route(frame: SequencedSocketFrame(seq: 3, streamId: nil, event: .streamEvent(chatJid: key, payload: deltaA)))
+        _ = try await router.route(frame: SequencedSocketFrame(seq: 4, streamId: nil, event: .streamEvent(chatJid: key, payload: deltaB)))
+        router.flushAllStreamDeltas()
+
+        #expect(sink.gaps == [.sequenceJump])
+        #expect(router.isBufferingForResync)
+        #expect(router.bufferedFrameCount == 0)
+        let streamedText = sink.streamBatches.flatMap(\.events).compactMap(\.text).joined()
+        #expect(streamedText == "first-chunk-second-chunk")
+    }
+
+    @Test("Backfill deduplication suppresses stale buffered new_message while replaying run_finished")
+    func backfillDedupSuppressesStaleBufferedMessageWhileReplayingRunFinished() async throws {
+        let store = try store()
+        defer { try? store.close() }
+        let router = EventRouter(localStore: store)
+        router.resyncWatchdogDelay = neverFires
+        let sink = GapToCoordinatorSink()
+        router.projectionSink = sink
+        router.beginFreshConnection()
+
+        _ = try await router.route(frame: frame("m1", seq: 1))
+        let wsAssistantReply = ChatMessage(
+            id: "msg-final-1", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "完整回复内容（WS 旧版），结尾包含模拟器截图验收及 codex_review。",
+            timestamp: "2026-12-09T10:00:05Z", isFromMe: true, sourceKind: "sdk_final", ingestSequence: 5
+        )
+        let restAuthoritativeReply = wsAssistantReply.with {
+            $0.content = "完整回复内容（REST 权威修订版），结尾包含模拟器截图验收及 codex_review。"
+        }
+        _ = try await router.route(frame: SequencedSocketFrame(seq: 5, streamId: nil, event: .newMessage(chatJid: key, message: wsAssistantReply)))
+        _ = try await router.route(frame: SequencedSocketFrame(seq: 6, streamId: nil, event: .runFinished(chatJid: key, runId: "run-1")))
+
+        let outcome = try await router.performResyncBackfill(sessions: [key]) { sessionKey, _ in
+            ResyncBackfillPage(
+                sessionKey: sessionKey,
+                messages: [restAuthoritativeReply],
+                hasMore: false,
+                coveredRange: EventRouter.inferCoverageInterval(from: [restAuthoritativeReply])
+            )
+        }
+
+        #expect(outcome.deduplicatedMessageCount == 1)
+        let stored = try await store.reader.fetchMessages(sessionKey: key)
+        #expect(stored.map(\.id) == ["m1", "msg-final-1"])
+        #expect(stored.last?.content == restAuthoritativeReply.content)
+        let replayKinds = sink.committed.dropFirst().map { event -> String in
+            switch event {
+            case let .newMessage(_, msg): return "new:\(msg.id)"
+            case let .runFinished(_, runId): return "finished:\(runId ?? "")"
+            default: return "other"
+            }
+        }
+        // Deduplicated new_message is never re-projected (preventing stale REST/WS overwrite);
+        // run_finished still replays so SocketEventProjector settles against live memory.
+        #expect(replayKinds == ["finished:run-1"])
+    }
+
+    @Test("Disconnect, fresh connection, and buffered terminal frames flush pending coalesced stream deltas immediately")
+    func disconnectFreshConnectionAndBufferedTerminalFlushPendingDeltas() async throws {
+        let store = try store()
+        defer { try? store.close() }
+        let fixedNow = Date(timeIntervalSince1970: 1_767_144_200)
+        let router = EventRouter(
+            localStore: store,
+            streamBatchInterval: .milliseconds(50),
+            now: { fixedNow },
+            sleep: { _ in try await neverFires() }
+        )
+        router.resyncWatchdogDelay = neverFires
+        let sink = GapToCoordinatorSink()
+        router.projectionSink = sink
+        router.beginFreshConnection()
+
+        // 1. First delta emits immediately; second delta within 50ms window buffers in pendingStreamDeltasBySession.
+        let d1 = StreamEventPayload(eventType: "text_delta", text: "first-", runId: "run-1")
+        let d2 = StreamEventPayload(eventType: "text_delta", text: "tail", runId: "run-1")
+        _ = try await router.route(frame: SequencedSocketFrame(seq: 1, streamId: nil, event: .streamEvent(chatJid: key, payload: d1)))
+        _ = try await router.route(frame: SequencedSocketFrame(seq: 2, streamId: nil, event: .streamEvent(chatJid: key, payload: d2)))
+        #expect(router.pendingStreamDeltaSessionKeys == [key])
+
+        // Routing `.disconnected` flushes pending deltas before disconnect so the timer cannot leak into the next run.
+        _ = try await router.route(frame: SequencedSocketFrame(seq: nil, streamId: nil, event: .disconnected(reason: "drop", closeCode: 1006)))
+        #expect(router.pendingStreamDeltaSessionKeys.isEmpty)
+        #expect(sink.streamBatches.flatMap(\.events).compactMap(\.text) == ["first-", "tail"])
+
+        // 2. Direct `beginFreshConnection()` also flushes any buffered delta before resetting the connection.
+        let d3 = StreamEventPayload(eventType: "text_delta", text: "stale-pending", runId: "run-2")
+        _ = try await router.route(frame: SequencedSocketFrame(seq: 3, streamId: nil, event: .streamEvent(chatJid: key, payload: d3)))
+        #expect(router.pendingStreamDeltaSessionKeys == [key])
+        router.beginFreshConnection()
+        #expect(router.pendingStreamDeltaSessionKeys.isEmpty)
+        #expect(sink.streamBatches.flatMap(\.events).compactMap(\.text).last == "stale-pending")
+
+        // 3. During resync buffering, buffering a persistent terminal frame flushes pending deltas first.
+        _ = try await router.route(frame: frame("m1", seq: 10))
+        let d4 = StreamEventPayload(eventType: "text_delta", text: "gap-tail", runId: "run-3")
+        _ = try await router.route(frame: SequencedSocketFrame(seq: 12, streamId: nil, event: .streamEvent(chatJid: key, payload: d4)))
+        #expect(router.isBufferingForResync)
+        #expect(router.pendingStreamDeltaSessionKeys == [key])
+        _ = try await router.route(frame: SequencedSocketFrame(seq: 13, streamId: nil, event: .runFinished(chatJid: key, runId: "run-3")))
+        #expect(router.pendingStreamDeltaSessionKeys.isEmpty)
+        #expect(sink.streamBatches.flatMap(\.events).compactMap(\.text).last == "gap-tail")
+    }
+
+    @Test("Backfill deduplication does not re-project historical SQLite or pre-user-turn assistant rows")
+    func backfillDedupDoesNotReprojectHistoricalOrPreUserTurnAssistantRows() async throws {
+        let store = try store()
+        defer { try? store.close() }
+        let router = EventRouter(localStore: store)
+        router.resyncWatchdogDelay = neverFires
+        let sink = GapToCoordinatorSink()
+        router.projectionSink = sink
+        router.beginFreshConnection()
+
+        // Seed an older assistant reply in SQLite before the gap.
+        let oldAssistant = ChatMessage(
+            id: "msg-old-assistant", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "旧轮回复", timestamp: "2026-12-09T09:50:00Z", isFromMe: true, sourceKind: "sdk_final", ingestSequence: 1
+        )
+        _ = try await router.route(frame: SequencedSocketFrame(seq: 1, streamId: nil, event: .newMessage(chatJid: key, message: oldAssistant)))
+
+        // Gap occurs; buffered replay contains the old SQLite assistant row followed by a run_finished.
+        _ = try await router.route(frame: SequencedSocketFrame(seq: 5, streamId: nil, event: .newMessage(chatJid: key, message: oldAssistant)))
+        _ = try await router.route(frame: SequencedSocketFrame(seq: 6, streamId: nil, event: .runFinished(chatJid: key, runId: "run-old")))
+
+        // Latest REST page has a newer user turn (and does not even include oldAssistant in the current turn tail).
+        let newerUser = ChatMessage(
+            id: "msg-user-2", chatJid: key, sender: "alice", senderName: "Alice",
+            content: "新问题", timestamp: "2026-12-09T10:05:00Z", isFromMe: false, ingestSequence: 4
+        )
+        let outcome = try await router.performResyncBackfill(sessions: [key]) { sessionKey, _ in
+            ResyncBackfillPage(
+                sessionKey: sessionKey,
+                messages: [oldAssistant, newerUser],
+                hasMore: false,
+                coveredRange: LocalCoverageInterval(uncheckedFrom: 1, to: 4)
+            )
+        }
+
+        #expect(outcome.deduplicatedMessageCount == 1)
+        let replayedIds = sink.committed.dropFirst().compactMap { event -> String? in
+            if case let .newMessage(_, msg) = event { return msg.id }
+            return nil
+        }
+        #expect(replayedIds.isEmpty)
     }
 }

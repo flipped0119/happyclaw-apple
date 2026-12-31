@@ -789,4 +789,409 @@ extension SocketEventProjectorTests {
         #expect(store.messagesBySessionKey[key]?.map(\.id) == ["latest"])
         #expect(store.sharedData.threadLedger.lastFullPageAtBySessionKey[key] != nil)
     }
+
+    @Test func gapBackfillReplayWithPartialStreamSettlesReducerWithoutOrphanSynthetic() throws {
+        let baseNow = Date(timeIntervalSince1970: 1_767_143_940) // 2026-12-31T01:19:00Z
+        let store = try makeStore(now: { baseNow })
+        let fullText = "已把剩余无人跟进的 3 个高价值独立工单全部分派，各路回流后统一做模拟器截图验收及 `codex_review`。"
+        let tailDelta = "模拟器截图验收及 `codex_review`。"
+        let persisted = ChatMessage(
+            id: "msg-persisted-1",
+            chatJid: key,
+            sender: "assistant",
+            senderName: "HappyClaw",
+            content: fullText,
+            timestamp: HCISO8601.fractional.string(from: baseNow.addingTimeInterval(15)),
+            isFromMe: true,
+            turnId: "turn-durable-1",
+            sourceKind: "sdk_final"
+        )
+
+        // 1. Live turn receives only a tail delta after a reconnect/gap.
+        store.applyCommittedSocketEvent(.runStarted(chatJid: key, runId: "run-ws-1"))
+        store.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: tailDelta, runId: "run-ws-1")
+        ))
+        // 2. REST backfill lands the full persisted message (with deliveryRunId == nil) before replay.
+        let ticket = store.sharedData.threadLedger.beginFetch(for: key, at: baseNow.addingTimeInterval(16))
+        _ = SocketEventProjector(store: store).reconcileLatestMessagesPage(
+            fresh: [persisted], hasMore: false, for: key, ticket: ticket
+        )
+        // 3. Even when deduplicated new_message is suppressed by backfill, buffered agent_reply /
+        //    run_finished settles reducer cleanly against live memory without minting reply-*.
+        store.applyCommittedSocketEvent(.agentReply(chatJid: key, text: tailDelta, runId: "run-ws-1"))
+        store.applyCommittedSocketEvent(.runFinished(chatJid: key, runId: "run-ws-1"))
+
+        #expect(store.reducerBySessionKey[key]?.isStreaming == false)
+        #expect(store.reducerBySessionKey[key]?.partialText == "")
+        #expect(store.messagesBySessionKey[key]?.map(\.id) == ["msg-persisted-1"])
+    }
+
+    @Test func streamBatchWithSameRunIdPreservesAllCoalescedDeltasAndHandlesMidBatchRunTransition() throws {
+        let store = try makeStore()
+        store.applyCommittedSocketEvent(.runStarted(chatJid: key, runId: "run-1"))
+        let sameRunBatch = LiveTurnStreamBatch(
+            sessionKey: key,
+            events: [
+                StreamEventPayload(eventType: "text_delta", text: "Hello ", runId: "run-1"),
+                StreamEventPayload(eventType: "text_delta", text: "world", runId: "run-1"),
+                StreamEventPayload(eventType: "text_delta", text: "!", runId: "run-1"),
+            ],
+            flushedBeforeTerminal: false
+        )
+        store.eventRouterDidEmitStreamBatch(sameRunBatch)
+        #expect(store.reducerBySessionKey[key]?.partialText == "Hello world!")
+
+        // Mid-batch transition flushes run-1's trailing delta before settling into synthetic reply-run-1,
+        // and starts run-2 cleanly without leaking any run-1 text into run-2's live partialText.
+        let crossRunBatch = LiveTurnStreamBatch(
+            sessionKey: key,
+            events: [
+                StreamEventPayload(eventType: "text_delta", text: " tail", runId: "run-1"),
+                StreamEventPayload(eventType: "text_delta", text: "New ", runId: "run-2"),
+                StreamEventPayload(eventType: "text_delta", text: "turn", runId: "run-2"),
+            ],
+            flushedBeforeTerminal: false
+        )
+        store.eventRouterDidEmitStreamBatch(crossRunBatch)
+        #expect(store.messagesBySessionKey[key]?.first(where: { $0.id == "reply-run-1" })?.content == "Hello world! tail")
+        #expect(store.activeRunIdBySessionKey[key] == "run-2")
+        #expect(store.reducerBySessionKey[key]?.partialText == "New turn")
+    }
+
+    @Test func explicitRunStartedClearsStaleUntaggedTailFragmentWithoutCrossTurnConcatenation() throws {
+        let baseNow = Date(timeIntervalSince1970: 1_767_144_000)
+        let store = try makeStore(now: { baseNow })
+        let fullText = "已把剩余无人跟进的 3 个高价值独立工单全部分派，各路回流后统一做模拟器截图验收及 `codex_review`。"
+        let tailDelta = "模拟器截图验收及 `codex_review`。"
+        let persisted = ChatMessage(
+            id: "msg-turn-1",
+            chatJid: key,
+            sender: "assistant",
+            senderName: "HappyClaw",
+            content: fullText,
+            timestamp: HCISO8601.fractional.string(from: baseNow),
+            isFromMe: true,
+            sourceKind: "sdk_final"
+        )
+        SocketEventProjector(store: store).reconcileLatestMessagesPage(fresh: [persisted], hasMore: false, for: key)
+
+        // 1. Late untagged tail delta reopens reducer with previous==nil, then explicit WS run_started(run-2) arrives.
+        store.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: tailDelta, runId: nil)
+        ))
+        #expect(store.reducerBySessionKey[key]?.partialText == tailDelta)
+        store.applyCommittedSocketEvent(.runStarted(chatJid: key, runId: "run-2"))
+        store.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: "好的，开始处理", runId: "run-2")
+        ))
+        #expect(store.reducerBySessionKey[key]?.partialText == "好的，开始处理")
+        #expect(store.messagesBySessionKey[key]?.map(\.id) == ["msg-turn-1"])
+
+        // 2. Untagged WS run_started(nil) while a prior untagged stream has leftover tail resets reducer cleanly.
+        let store2 = try makeStore(now: { baseNow })
+        SocketEventProjector(store: store2).reconcileLatestMessagesPage(fresh: [persisted], hasMore: false, for: key)
+        store2.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: tailDelta, runId: nil)
+        ))
+        store2.applyCommittedSocketEvent(.runStarted(chatJid: key, runId: nil))
+        store2.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: "纯新轮回复", runId: nil)
+        ))
+        #expect(store2.reducerBySessionKey[key]?.partialText == "纯新轮回复")
+        #expect(store2.messagesBySessionKey[key]?.map(\.id) == ["msg-turn-1"])
+
+        // 3. Even if run_started(run-3) is lost in a gap, adopting run-3 onto a persisted tail fragment resets cleanly.
+        let store3 = try makeStore(now: { baseNow })
+        SocketEventProjector(store: store3).reconcileLatestMessagesPage(fresh: [persisted], hasMore: false, for: key)
+        store3.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: tailDelta, runId: nil)
+        ))
+        store3.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: "第三轮新内容", runId: "run-3")
+        ))
+        #expect(store3.reducerBySessionKey[key]?.partialText == "第三轮新内容")
+        #expect(store3.messagesBySessionKey[key]?.map(\.id) == ["msg-turn-1"])
+    }
+
+    @Test(arguments: ["runFinished", "idleSnapshot"])
+    func terminalFinishSkipsOrphanSyntheticWhenPartialAlreadyPersistedAndResetsWhitespace(mode: String) throws {
+        let baseNow = Date(timeIntervalSince1970: 1_767_144_100)
+        let store = try makeStore(now: { baseNow })
+        let fullText = "已把剩余无人跟进的 3 个高价值独立工单全部分派，各路回流后统一做模拟器截图验收及 `codex_review`。"
+        let tailDelta = "模拟器截图验收及 `codex_review`。"
+        let persisted = ChatMessage(
+            id: "msg-rest-1",
+            chatJid: key,
+            sender: "assistant",
+            senderName: "HappyClaw",
+            content: fullText,
+            timestamp: HCISO8601.fractional.string(from: baseNow.addingTimeInterval(5)),
+            isFromMe: true,
+            sourceKind: "sdk_final"
+        )
+        store.applyCommittedSocketEvent(.runStarted(chatJid: key, runId: "run-gap-1"))
+        store.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: tailDelta, runId: "run-gap-1")
+        ))
+        // REST backfill lands full reply while WS new_message was lost in the gap.
+        SocketEventProjector(store: store).reconcileLatestMessagesPage(fresh: [persisted], hasMore: false, for: key)
+
+        if mode == "runFinished" {
+            store.applyCommittedSocketEvent(.runFinished(chatJid: key, runId: "run-gap-1"))
+        } else {
+            store.applyCommittedSocketEvent(.activeRunSnapshot(runs: [], queuedChatJids: []))
+        }
+        #expect(store.messagesBySessionKey[key]?.map(\.id) == ["msg-rest-1"])
+        #expect(store.reducerBySessionKey[key]?.isStreaming == false)
+        #expect(store.reducerBySessionKey[key]?.partialText == "")
+        #expect(store.sharedData.threadLedger.unsettledPriorRunIdsBySessionKey[key] == nil)
+
+        // Whitespace-only delta + steps are also wiped completely on finish/idle transition.
+        store.applyCommittedSocketEvent(.runStarted(chatJid: key, runId: "run-ws-empty"))
+        store.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: "\n  ", runId: "run-ws-empty")
+        ))
+        if mode == "runFinished" {
+            store.applyCommittedSocketEvent(.runFinished(chatJid: key, runId: "run-ws-empty"))
+        } else {
+            store.applyCommittedSocketEvent(.activeRunSnapshot(runs: [], queuedChatJids: []))
+        }
+        #expect(store.reducerBySessionKey[key]?.partialText == "")
+        #expect(store.sharedData.reducerOwnerRunIdBySessionKey[key] == nil)
+    }
+
+    @Test func untaggedRunStartedKeepsRestConfirmedRunOwnerAndNestedSubagentRunIdNeverHijacksMainRun() throws {
+        let store = try makeStore()
+        // 1. REST POST /messages confirms run-rest-1 on an empty reducer, then WS run_started omits runId
+        //    (both before AND after the first delta of run-rest-1) without dropping run-rest-1's ownership.
+        store.startRun(chatJid: key, runId: "run-rest-1")
+        store.applyCommittedSocketEvent(.runStarted(chatJid: key, runId: nil))
+        #expect(store.activeRunIdBySessionKey[key] == "run-rest-1")
+        store.eventRouterDidEmitStreamBatch(LiveTurnStreamBatch(
+            sessionKey: key,
+            events: [StreamEventPayload(eventType: "text_delta", text: "Hello ", runId: "run-rest-1")],
+            flushedBeforeTerminal: false
+        ))
+        // Late untagged WS run_started(nil) arriving AFTER first delta must NOT clear run-rest-1.
+        store.applyCommittedSocketEvent(.runStarted(chatJid: key, runId: nil))
+        #expect(store.activeRunIdBySessionKey[key] == "run-rest-1")
+        store.eventRouterDidEmitStreamBatch(LiveTurnStreamBatch(
+            sessionKey: key,
+            events: [StreamEventPayload(eventType: "text_delta", text: "world", runId: "run-rest-1")],
+            flushedBeforeTerminal: false
+        ))
+        #expect(store.reducerBySessionKey[key]?.partialText == "Hello world")
+
+        // 2. Nested subagent stream event (including status:interrupted or inner runId) must NOT
+        //    freeze, idle, supersede, or reset the main session turn.
+        store.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(
+                eventType: "status",
+                statusText: "interrupted",
+                parentToolUseId: "tu-sub",
+                isNested: true,
+                runId: "run-rest-1"
+            )
+        ))
+        #expect(store.reducerBySessionKey[key]?.isInterrupted == false)
+        #expect(store.reducerBySessionKey[key]?.isStreaming == true)
+        #expect(store.runnerStates[key] == "running")
+        store.eventRouterDidEmitStreamBatch(LiveTurnStreamBatch(
+            sessionKey: key,
+            events: [
+                StreamEventPayload(eventType: "text_delta", text: "subagent noise", parentToolUseId: "tu-sub", isNested: true, runId: "sub-run-99"),
+                StreamEventPayload(eventType: "text_delta", text: "!", runId: "run-rest-1"),
+            ],
+            flushedBeforeTerminal: false
+        ))
+        #expect(store.activeRunIdBySessionKey[key] == "run-rest-1")
+        #expect(store.reducerBySessionKey[key]?.partialText == "Hello world!")
+        #expect(store.messagesBySessionKey[key]?.isEmpty ?? true)
+    }
+
+    @Test func shortPriorPersistedReplyNeverSwallowsLongerNewTurnAndPersistedCoverMergesLocalSteps() throws {
+        let baseNow = Date(timeIntervalSince1970: 1_767_144_200)
+        let store = try makeStore(now: { baseNow })
+        let shortOld = ChatMessage(
+            id: "msg-ok",
+            chatJid: key,
+            sender: "assistant",
+            senderName: "HappyClaw",
+            content: "OK",
+            timestamp: HCISO8601.fractional.string(from: baseNow),
+            isFromMe: true,
+            sourceKind: "sdk_final"
+        )
+        SocketEventProjector(store: store).reconcileLatestMessagesPage(fresh: [shortOld], hasMore: false, for: key)
+
+        // 1. New turn starting with "OK, ..." must NOT be swallowed by shorter persisted "OK".
+        store.applyCommittedSocketEvent(.runStarted(chatJid: key, runId: "run-longer"))
+        store.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: "OK, here is the complete implementation plan.", runId: "run-longer")
+        ))
+        store.applyCommittedSocketEvent(.runFinished(chatJid: key, runId: "run-longer"))
+        #expect(store.messagesBySessionKey[key]?.map(\.id) == ["msg-ok", "reply-run-longer"])
+
+        // 2. When REST already landed the full reply without steps, finishing with a tail fragment merges local steps.
+        let store2 = try makeStore(now: { baseNow })
+        let fullText = "已把剩余无人跟进的 3 个高价值独立工单全部分派，各路回流后统一做模拟器截图验收及 `codex_review`。"
+        let tailDelta = "模拟器截图验收及 `codex_review`。"
+        let persistedNoSteps = ChatMessage(
+            id: "msg-no-steps",
+            chatJid: key,
+            sender: "assistant",
+            senderName: "HappyClaw",
+            content: fullText,
+            timestamp: HCISO8601.fractional.string(from: baseNow.addingTimeInterval(5)),
+            isFromMe: true,
+            sourceKind: "sdk_final"
+        )
+        store2.applyCommittedSocketEvent(.runStarted(chatJid: key, runId: "run-steps"))
+        store2.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "tool_use_start", toolUseId: "tu-1", toolName: "Read", runId: "run-steps")
+        ))
+        store2.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: tailDelta, runId: "run-steps")
+        ))
+        SocketEventProjector(store: store2).reconcileLatestMessagesPage(fresh: [persistedNoSteps], hasMore: false, for: key)
+        store2.applyCommittedSocketEvent(.runFinished(chatJid: key, runId: "run-steps"))
+        #expect(store2.messagesBySessionKey[key]?.map(\.id) == ["msg-no-steps"])
+        #expect(store2.messagesBySessionKey[key]?.first?.steps?.first?.toolUseId == "tu-1")
+    }
+
+    @Test func historicalUntaggedReplyNeverSwallowsNewTurnAndDeterministicRunIdTakesPrecedence() throws {
+        let baseNow = Date(timeIntervalSince1970: 1_767_144_500)
+        let repeatedText = "这是一段超过十六个字符的历史回复正文，用于验证重试和排队执行时不会被吞掉。"
+        let prefixText = "这是一段超过十六个字符的历史回复正文"
+
+        // 1. Existing untagged reply at tail + retry/queued run without new user message producing
+        //    identical text or >=16-char prefix must NOT swallow the new reply or attach steps to old row.
+        let store = try makeStore(now: { baseNow })
+        let historical = ChatMessage(
+            id: "msg-historical", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: repeatedText, timestamp: HCISO8601.fractional.string(from: baseNow),
+            isFromMe: true, sourceKind: "sdk_final"
+        )
+        SocketEventProjector(store: store).reconcileLatestMessagesPage(fresh: [historical], hasMore: false, for: key)
+
+        store.applyCommittedSocketEvent(.runStarted(chatJid: key, runId: "run-retry-1"))
+        store.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "tool_use_start", toolUseId: "tu-retry", toolName: "Read", runId: "run-retry-1")
+        ))
+        store.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: repeatedText, runId: "run-retry-1")
+        ))
+        store.applyCommittedSocketEvent(.agentReply(chatJid: key, text: repeatedText, runId: "run-retry-1"))
+        store.applyCommittedSocketEvent(.runFinished(chatJid: key, runId: "run-retry-1"))
+        #expect(store.messagesBySessionKey[key]?.map(\.id) == ["msg-historical", "reply-run-retry-1"])
+        #expect(store.messagesBySessionKey[key]?.first(where: { $0.id == "msg-historical" })?.steps == nil)
+        #expect(store.messagesBySessionKey[key]?.first(where: { $0.id == "reply-run-retry-1" })?.steps?.first?.toolUseId == "tu-retry")
+
+        // Same check for runFinished-only with >=16-char prefix.
+        let storePrefix = try makeStore(now: { baseNow })
+        SocketEventProjector(store: storePrefix).reconcileLatestMessagesPage(fresh: [historical], hasMore: false, for: key)
+        storePrefix.applyCommittedSocketEvent(.runStarted(chatJid: key, runId: "run-retry-prefix"))
+        storePrefix.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "tool_use_start", toolUseId: "tu-prefix", toolName: "Read", runId: "run-retry-prefix")
+        ))
+        storePrefix.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: prefixText, runId: "run-retry-prefix")
+        ))
+        storePrefix.applyCommittedSocketEvent(.runFinished(chatJid: key, runId: "run-retry-prefix"))
+        #expect(storePrefix.messagesBySessionKey[key]?.map(\.id) == ["msg-historical", "reply-run-retry-prefix"])
+        #expect(storePrefix.messagesBySessionKey[key]?.first(where: { $0.id == "msg-historical" })?.steps == nil)
+
+        // 2. Cold-start hydrate landing an old reply predating runStartedAt must NOT swallow the new turn.
+        let storeCold = try makeStore(now: { baseNow })
+        let ancient = ChatMessage(
+            id: "msg-ancient", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: repeatedText, timestamp: HCISO8601.fractional.string(from: baseNow.addingTimeInterval(-600)),
+            isFromMe: true, sourceKind: "sdk_final"
+        )
+        storeCold.applyCommittedSocketEvent(.runStarted(chatJid: key, runId: "run-cold"))
+        storeCold.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: repeatedText, runId: "run-cold")
+        ))
+        SocketEventProjector(store: storeCold).reconcileLatestMessagesPage(fresh: [ancient], hasMore: false, for: key)
+        storeCold.applyCommittedSocketEvent(.runFinished(chatJid: key, runId: "run-cold"))
+        #expect(storeCold.messagesBySessionKey[key]?.map(\.id) == ["msg-ancient", "reply-run-cold"])
+
+        // 3. Deterministic deliveryRunId match takes precedence over a later untagged row with matching tail.
+        let storeRunPref = try makeStore(now: { baseNow })
+        let sharedTail = "统一的末尾验证总结文本超过十六个字。"
+        let msgRunA = ChatMessage(
+            id: "msg-run-a", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "第一条回复：" + sharedTail, timestamp: HCISO8601.fractional.string(from: baseNow.addingTimeInterval(2)),
+            isFromMe: true, deliveryRunId: "run-A", sourceKind: "sdk_final"
+        )
+        let msgUntaggedLater = ChatMessage(
+            id: "msg-untagged-later", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "第二条无标识回复：" + sharedTail, timestamp: HCISO8601.fractional.string(from: baseNow.addingTimeInterval(4)),
+            isFromMe: true, sourceKind: "sdk_final"
+        )
+        storeRunPref.applyCommittedSocketEvent(.runStarted(chatJid: key, runId: "run-A"))
+        storeRunPref.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "tool_use_start", toolUseId: "tu-run-a", toolName: "Read", runId: "run-A")
+        ))
+        storeRunPref.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: sharedTail, runId: "run-A")
+        ))
+        SocketEventProjector(store: storeRunPref).reconcileLatestMessagesPage(
+            fresh: [msgRunA, msgUntaggedLater], hasMore: false, for: key
+        )
+        storeRunPref.applyCommittedSocketEvent(.runFinished(chatJid: key, runId: "run-A"))
+        #expect(storeRunPref.messagesBySessionKey[key]?.map(\.id) == ["msg-run-a", "msg-untagged-later"])
+        #expect(storeRunPref.messagesBySessionKey[key]?.first(where: { $0.id == "msg-run-a" })?.steps?.first?.toolUseId == "tu-run-a")
+        #expect(storeRunPref.messagesBySessionKey[key]?.first(where: { $0.id == "msg-untagged-later" })?.steps == nil)
+
+        // 4. Orphan partial cleanup via REST snapshot preserves steps and clears unsettledPriorRunIds.
+        let storeOrphan = try makeStore(now: { baseNow.addingTimeInterval(10) })
+        let u1 = ChatMessage(
+            id: "u1", chatJid: key, sender: "user", senderName: "User",
+            content: "继续", timestamp: HCISO8601.fractional.string(from: baseNow), isFromMe: false
+        )
+        let persistedFull = ChatMessage(
+            id: "msg-persisted-orphan", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "完整的服务端回复内容，结尾包含" + sharedTail,
+            timestamp: HCISO8601.fractional.string(from: baseNow.addingTimeInterval(2)),
+            isFromMe: true, sourceKind: "sdk_final"
+        )
+        let orphanStep = StreamingStep(id: "st-o", kind: .tool, status: .done, toolUseId: "tu-orphan", toolName: "Bash")
+        let orphanSynthetic = ChatMessage(
+            id: "reply-run-orphan", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: sharedTail, timestamp: HCISO8601.fractional.string(from: baseNow.addingTimeInterval(3)),
+            isFromMe: true, deliveryRunId: "run-orphan", steps: [orphanStep]
+        )
+        storeOrphan.messagesBySessionKey[key] = [u1, persistedFull, orphanSynthetic]
+        storeOrphan.sharedData.threadLedger.markLiveWrite(orphanSynthetic, for: key, at: baseNow.addingTimeInterval(3))
+        storeOrphan.sharedData.threadLedger.unsettledPriorRunIdsBySessionKey[key] = ["run-orphan"]
+        let ticket = storeOrphan.sharedData.threadLedger.beginFetch(for: key, at: baseNow.addingTimeInterval(8))
+        _ = SocketEventProjector(store: storeOrphan).reconcileLatestMessagesPage(
+            fresh: [u1, persistedFull], hasMore: false, for: key, ticket: ticket
+        )
+        #expect(storeOrphan.messagesBySessionKey[key]?.map(\.id) == ["u1", "msg-persisted-orphan"])
+        #expect(storeOrphan.messagesBySessionKey[key]?.first(where: { $0.id == "msg-persisted-orphan" })?.steps?.first?.toolUseId == "tu-orphan")
+        #expect(storeOrphan.sharedData.threadLedger.unsettledPriorRunIdsBySessionKey[key] == nil)
+    }
 }

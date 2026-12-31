@@ -241,7 +241,7 @@ extension HappyClawWebSocketClient {
 
         case "agent_reply":
             let text = (json["text"] as? String) ?? ""
-            let runId = json["runId"] as? String
+            let runId = (json["runId"] as? String) ?? (json["run_id"] as? String)
             return .agentReply(chatJid: chatJid, text: text, runId: runId)
 
         case "stream_event":
@@ -283,6 +283,9 @@ extension HappyClawWebSocketClient {
                 Self.firstNonNullValue(in: event, keys: "sdkTaskUsage", "sdk_task_usage"),
                 as: SDKTaskUsage.self
             )
+            let parentToolUseId = (event["parentToolUseId"] as? String) ?? (event["parent_tool_use_id"] as? String)
+            let isNested = (event["isNested"] as? Bool) ?? (event["is_nested"] as? Bool)
+            let isNestedEvent = (isNested == true) || !(parentToolUseId?.isEmpty ?? true)
             let payload = StreamEventPayload(
                 eventType: eventType,
                 text: event["text"] as? String,
@@ -304,9 +307,11 @@ extension HappyClawWebSocketClient {
                 progress: event["progress"] as? Bool,
                 questions: questions,
                 todos: todos,
-                parentToolUseId: (event["parentToolUseId"] as? String) ?? (event["parent_tool_use_id"] as? String),
-                isNested: (event["isNested"] as? Bool) ?? (event["is_nested"] as? Bool),
-                runId: (json["runId"] as? String) ?? (json["run_id"] as? String),
+                parentToolUseId: parentToolUseId,
+                isNested: isNested,
+                runId: (json["runId"] as? String)
+                    ?? (json["run_id"] as? String)
+                    ?? (isNestedEvent ? nil : ((event["runId"] as? String) ?? (event["run_id"] as? String))),
                 elapsedSeconds: (event["elapsedSeconds"] as? Double) ?? (event["elapsedSeconds"] as? Int).map(Double.init),
                 subagentType: (event["subagentType"] as? String) ?? (event["subagent_type"] as? String),
                 taskResult: (event["taskResult"] as? String) ?? (event["task_result"] as? String),
@@ -431,10 +436,10 @@ extension HappyClawWebSocketClient {
             return .followUpUpdate(chatJid: chatJid, items: decoded.elements, transition: transition)
 
         case "run_started":
-            return .runStarted(chatJid: chatJid, runId: json["runId"] as? String)
+            return .runStarted(chatJid: chatJid, runId: (json["runId"] as? String) ?? (json["run_id"] as? String))
 
         case "run_finished":
-            return .runFinished(chatJid: chatJid, runId: json["runId"] as? String)
+            return .runFinished(chatJid: chatJid, runId: (json["runId"] as? String) ?? (json["run_id"] as? String))
 
         case "agent_error":
             let message = (json["error"] as? String) ?? (json["message"] as? String) ?? "运行失败"

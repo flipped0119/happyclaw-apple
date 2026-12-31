@@ -542,27 +542,7 @@ extension AppStore: EventRouterProjectionSink {
     }
 
     public func eventRouterDidEmitStreamBatch(_ batch: LiveTurnStreamBatch) {
-        let chatJid = batch.sessionKey
-        guard !batch.events.isEmpty else { return }
-        let perf = HCPerf.begin(.streamDelta)
-        defer { HCPerf.end(perf) }
-        var reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
-        var mutated = false
-        let projector = SocketEventProjector(store: self)
-        for payload in batch.events {
-            if let runId = SocketEventProjector.normalizedRunId(payload.runId) {
-                if projector.effectiveActiveRunId(for: chatJid) != runId, projector.hasStarted(runId, in: chatJid) { continue }
-                projector.startRun(chatJid: chatJid, runId: runId)
-                reducer = reducerBySessionKey[chatJid] ?? StreamTurnReducer()
-            }
-            accountSession?.handleSubagentStreamEvent(sessionKey: chatJid, payload: payload)
-            if projector.isInterruptedOrHoldingFrozenBackup(for: chatJid) { continue }
-            reducer.apply(payload, nowMs: now().timeIntervalSince1970 * 1000)
-            mutated = true
-        }
-        if mutated {
-            reducerBySessionKey[chatJid] = reducer
-        }
+        SocketEventProjector(store: self).applyStreamBatch(batch)
     }
 
     public func eventRouterDidCommitSocketEvent(_ event: HappyClawSocketEvent) {
