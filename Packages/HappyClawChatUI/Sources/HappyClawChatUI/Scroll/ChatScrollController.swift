@@ -24,6 +24,9 @@ public final class ChatScrollController {
     public private(set) var unseenCount = 0
     /// Bumped on every user jump to the bottom (drives the haptic in the view).
     public private(set) var scrollActionCount = 0
+    /// Bumped on every fresh user drag start so a view side-effect observer can retry visible
+    /// older-paging sentinels without storing a view-retaining closure on the controller.
+    public private(set) var olderPagingDragRetryCount = 0
     /// How many times the engine was asked to re-materialize a blank viewport.
     public private(set) var rebuildCount = 0
     public func noteRebuild() { rebuildCount += 1 }
@@ -115,6 +118,7 @@ public final class ChatScrollController {
         switch intent.kind {
         case .user:
             cancelAll()
+            adapter?.cancelPendingCommands()
         case .placement:
             if case .foregroundRecover = intent {
                 cancelAll()
@@ -169,6 +173,8 @@ public final class ChatScrollController {
             }
         case .repinAfterMeasurement:
             guard followLatch.isFollowing,
+                  !isHoldingStreamingGlance,
+                  !isUserPositionedGlance,
                   repinBudget.consumeIfAllowed(contentHeight: adapter?.measuredContentHeight ?? 1) else { return }
             repinToBottom()
         }
@@ -227,7 +233,7 @@ public final class ChatScrollController {
                 if wasStreaming { armSuppressNextTailAnimation() }
                 wasStreaming = false
             }
-            guard followLatch.isFollowing, !isUserScrolling else { return }
+            guard followLatch.isFollowing, !isUserScrolling, !isHoldingStreamingGlance else { return }
             // Clear an exhausted re-pin budget when the stream ends and land flush, so a long
             // reply cannot finish parked slightly short of the bottom. Only skip when already flush
             // on stream END (on stream START SwiftUI may not have reported the new live row yet).
@@ -338,6 +344,7 @@ public final class ChatScrollController {
             break
         case .began:
             olderPagingBudget.userDragged()
+            olderPagingDragRetryCount &+= 1
             perform(.reading)
             onOlderPagingDragRetry?()
         case .ended:
@@ -424,10 +431,20 @@ public final class ChatScrollController {
         if followLatch != next { followLatch = next }
         setNearBottom(followLatch.isFollowing)
 
+        // If a reader who intentionally glanced slightly above bottom falls past the glance band
+        // while content grows, disengage following instead of yanking them back to the newest edge.
+        if isUserPositionedGlance, !isUserScrolling, !bucket.isWithinReArm,
+           let distance = adapter?.distanceFromBottom,
+           distance >= HCChatScrollRecoveryPolicy.streamingGlanceThreshold {
+            isUserPositionedGlance = false
+            followLatch = HCChatScrollPolicy.resolveFollow(current: followLatch, event: .userScrollBegin)
+            setNearBottom(false)
+        }
+
         // Late `LazyVStack` row measurement can push the bottom below a following viewport.
         if bucket.isWithinReArm {
             repinBudget.reset()
-        } else if HCChatScrollPolicy.shouldRepinToBottom(
+        } else if !isHoldingStreamingGlance, !isUserPositionedGlance, HCChatScrollPolicy.shouldRepinToBottom(
             isWithinReArm: bucket.isWithinReArm,
             isStranded: bucket.isStranded,
             isFollowingBottom: followLatch.isFollowing,

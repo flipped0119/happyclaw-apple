@@ -244,9 +244,9 @@ fi
 # 16. Known system non-Sendable background callback closure guard (FLP-463):
 #     Under Swift 6 MainActor default isolation, unannotated closures passed to system background
 #     callbacks trap with `_dispatch_assert_queue_fail` at runtime. Require explicit `@Sendable`.
-#     Uses a multiline-aware Python scanner so identifiers containing `n` or multiline calls cannot evade it.
-SENDABLE_CALLBACK_VIOLATIONS="$(
-  python3 - "${PROD_SWIFT_DIRS[@]}" <<'PY'
+#     Uses a multiline-aware Python scanner so identifiers containing `n`, multiline calls, or
+#     nested `@Sendable` closures cannot evade it.
+python3 -I - "${PROD_SWIFT_DIRS[@]}" <<'PY'
 import os, re, sys
 
 CALL_RE = re.compile(
@@ -275,28 +275,29 @@ for root in sys.argv[1:]:
                 raw = fh.read()
             cleaned = strip_comments_preserving_lines(raw)
             for match in CALL_RE.finditer(cleaned):
-                # Find the opening `{` of the callback closure following the call (within 240 chars).
+                # Find the opening brace of the callback closure following the call (within 240 chars).
                 tail = cleaned[match.end():match.end() + 240]
                 brace = tail.find('{')
                 if brace == -1:
                     continue
-                # Inspect closure header after `{` (up to `in` or closing `}` / 120 chars).
-                header_window = tail[brace + 1:brace + 121]
-                header = header_window.split('\n', 2)[0]
-                if '@Sendable' not in header and '@Sendable' not in header_window[:80]:
+                # Inspect only the outer callback closure's own signature header before any nested
+                # brace or the closure's `in` keyword, so a nested `Task { @Sendable in` inside an
+                # unannotated outer callback cannot bypass the guard.
+                after_brace = tail[brace + 1:]
+                nested = re.search(r'[{}]', after_brace)
+                pre_nested = after_brace[:nested.start()] if nested else after_brace
+                in_kw = re.search(r'\bin\b', pre_nested)
+                outer_header = pre_nested[:in_kw.start()] if in_kw else ''
+                if '@Sendable' not in outer_header:
                     line_no = cleaned.count('\n', 0, match.start()) + 1
                     snippet = raw.splitlines()[line_no - 1].strip()
                     violations.append(f"{path}:{line_no}: {snippet}")
 
 if violations:
-    print('\n'.join(violations))
+    print("ERROR: System background callback closure must be explicitly annotated @Sendable (FLP-463):", file=sys.stderr)
+    print('\n'.join(violations), file=sys.stderr)
+    sys.exit(1)
 PY
-)"
-if [[ -n "$SENDABLE_CALLBACK_VIOLATIONS" ]]; then
-  echo "ERROR: System background callback closure must be explicitly annotated @Sendable (FLP-463):" >&2
-  echo "$SENDABLE_CALLBACK_VIOLATIONS" >&2
-  exit 1
-fi
 
 # 17. Swift 6 / Xcode 26-27 known compiler & runtime traps (FLP-463):
 #     a) UNUserNotificationCenterDelegate async methods crash/mismatch Obj-C dispatch on Xcode 26-27.

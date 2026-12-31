@@ -126,6 +126,10 @@ public final class CollectionChatViewportAdapter: ChatListViewportAdapter {
     public func isOnScreen(_ messageId: String) -> Bool { rowTracker()?.isOnScreen(messageId) ?? false }
     public func isAnchorAligned(_ messageId: String) -> Bool { rowTracker()?.isAnchorAligned(messageId) ?? false }
     public func topVisibleId(in messages: [ChatMessage]) -> String? { rowTracker()?.topVisibleId(in: messages) }
+    public func cancelPendingCommands() {
+        pendingCommand = nil
+    }
+
     public func resetMeasurements() {
         pendingCommand = nil
         focusedPart = nil

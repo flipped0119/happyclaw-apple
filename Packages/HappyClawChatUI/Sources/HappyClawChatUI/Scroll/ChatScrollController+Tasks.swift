@@ -117,6 +117,7 @@ extension ChatScrollController {
 
     public func repinMayContinue(_ token: UInt64) -> Bool {
         !Task.isCancelled && repinToken == token && followLatch.isFollowing && !isUserScrolling
+            && !isHoldingStreamingGlance && !isUserPositionedGlance
             && !placement.isSettlingToBottom && !isProgrammaticJump && !placement.isRestoringAnchor
     }
 

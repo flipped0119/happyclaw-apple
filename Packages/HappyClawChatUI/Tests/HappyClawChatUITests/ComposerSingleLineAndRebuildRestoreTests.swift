@@ -157,10 +157,144 @@ struct ComposerSingleLineAndRebuildRestoreTests {
         #expect(!controller.isUserPositionedGlance)
         #expect(!controller.isHoldingStreamingGlance)
 
-        // Fresh user drag notifies drag-retry hook for visible older-paging sentinel.
+        // Fresh user drag notifies drag-retry hook + bumps observable counter for visible older-paging sentinel.
         var dragRetryCount = 0
         controller.onOlderPagingDragRetry = { dragRetryCount += 1 }
         controller.scrollPhaseChanged(from: .idle, to: .interacting)
         #expect(dragRetryCount == 1)
+        #expect(controller.olderPagingDragRetryCount == 1)
+    }
+
+    @MainActor
+    @Test func streamingGlanceSuppressesControllerRepinAcrossGestureGrowthAndBucketTransition() {
+        final class FakeSurface: ChatCollectionSurface {
+            var geometry: ChatCollectionGeometry
+            var visibleMessageFrames: [(id: String, frame: CGRect)] = [
+                ("m1", CGRect(x: 0, y: 800, width: 390, height: 80)),
+            ]
+            var appliedOffsets: [CGFloat] = []
+            var suppressesLayoutCorrections = false
+
+            init(geometry: ChatCollectionGeometry) { self.geometry = geometry }
+            func frame(ofMessage id: String) -> CGRect? { nil }
+            func setContentOffsetY(_ offsetY: CGFloat, animated: Bool) {
+                appliedOffsets.append(offsetY)
+                geometry.contentOffsetY = offsetY
+            }
+            func layoutNow() {}
+            func reloadAll() {}
+        }
+
+        // contentHeight 1600, boundsHeight 700 -> maxOffsetY = 900.
+        let surface = FakeSurface(geometry: ChatCollectionGeometry(
+            contentOffsetY: 900,
+            contentHeight: 1_600,
+            boundsHeight: 700,
+            insetTop: 0,
+            insetBottom: 0
+        ))
+        let adapter = CollectionChatViewportAdapter()
+        adapter.surface = surface
+        let controller = ChatScrollController(clock: ManualTestClock())
+        controller.attach(adapter)
+        controller.environment = ChatScrollEnvironment(
+            messages: {
+                [ChatMessage(id: "m1", chatJid: "ws:1", sender: "a", senderName: "A", content: "hi", timestamp: "2026-12-31T00:00:00Z", isFromMe: true)]
+            },
+            activeSessionKey: { "ws:1" },
+            hasTrailingNonMessageContent: { true },
+            isStreaming: { true },
+            initialPlacement: { _ in .bottom },
+            rememberAnchor: { _, _ in },
+            messagesForSession: { _ in [] },
+            reduceMotion: { true }
+        )
+        controller.mount(sessionKey: "ws:1")
+        surface.appliedOffsets.removeAll()
+
+        // 1. Reader drags 10pt above bottom and releases (still within 14pt re-arm threshold -> following stays true).
+        controller.scrollPhaseChanged(from: .idle, to: .interacting)
+        surface.geometry.contentOffsetY = 890
+        controller.bucketChanged(HCChatScrollPolicy.BottomBucket(isWithinReArm: true, isFarFromBottom: false, isStranded: false))
+        controller.scrollPhaseChanged(from: .interacting, to: .idle)
+        #expect(controller.followLatch.isFollowing)
+        #expect(controller.isUserPositionedGlance)
+        #expect(controller.isHoldingStreamingGlance)
+
+        // 2. Streamed content grows by 20pt (distance becomes 30pt -> leaves 14pt re-arm bucket).
+        //    Controller must NOT trigger repinToBottom() or yank back to the newest edge.
+        surface.geometry.contentHeight = 1_620
+        controller.bucketChanged(HCChatScrollPolicy.BottomBucket(isWithinReArm: false, isFarFromBottom: false, isStranded: false))
+        #expect(!controller.isRepinning)
+        #expect(surface.appliedOffsets.isEmpty)
+
+        // 3. Streamed content grows another 90pt (distance becomes 120pt -> past 100pt glance band).
+        //    Controller disengages followLatch instead of snapping back to bottom.
+        surface.geometry.contentHeight = 1_710
+        controller.bucketChanged(HCChatScrollPolicy.BottomBucket(isWithinReArm: false, isFarFromBottom: true, isStranded: false))
+        #expect(!controller.isRepinning)
+        #expect(!controller.followLatch.isFollowing)
+        #expect(surface.appliedOffsets.isEmpty)
+    }
+
+    @MainActor
+    @Test func userDragCancelsPendingDirectGapRebuildRestore() {
+        final class FakeSurface: ChatCollectionSurface {
+            var geometry: ChatCollectionGeometry
+            var visibleMessageFrames: [(id: String, frame: CGRect)] = [
+                ("m1", CGRect(x: 0, y: 100, width: 390, height: 80)),
+            ]
+            var appliedOffsets: [CGFloat] = []
+            var suppressesLayoutCorrections = false
+
+            init(geometry: ChatCollectionGeometry) { self.geometry = geometry }
+            func frame(ofMessage id: String) -> CGRect? { nil }
+            func setContentOffsetY(_ offsetY: CGFloat, animated: Bool) {
+                appliedOffsets.append(offsetY)
+                geometry.contentOffsetY = offsetY
+            }
+            func layoutNow() {}
+            func reloadAll() {
+                geometry.contentHeight = geometry.boundsHeight
+                geometry.contentOffsetY = 0
+            }
+        }
+
+        let surface = FakeSurface(geometry: ChatCollectionGeometry(
+            contentOffsetY: 640,
+            contentHeight: 1_600,
+            boundsHeight: 700,
+            insetTop: 0,
+            insetBottom: 0
+        ))
+        let adapter = CollectionChatViewportAdapter()
+        adapter.surface = surface
+        let controller = ChatScrollController(clock: ManualTestClock())
+        controller.attach(adapter)
+        controller.environment = ChatScrollEnvironment(
+            messages: {
+                [ChatMessage(id: "m1", chatJid: "ws:1", sender: "u", senderName: "U", content: "hi", timestamp: "2026-12-31T00:00:00Z", isFromMe: false)]
+            },
+            activeSessionKey: { "ws:1" },
+            hasTrailingNonMessageContent: { false },
+            isStreaming: { false },
+            initialPlacement: { _ in .bottom },
+            rememberAnchor: { _, _ in },
+            messagesForSession: { _ in [] },
+            reduceMotion: { true }
+        )
+
+        // Rebuild queues pending `.directGap` because rebuilt height is initially too short.
+        controller.rebuild(reanchor: true)
+        #expect(adapter.pendingCommand != nil)
+
+        // User starts dragging before height settles -> pending restore must be cancelled.
+        controller.scrollPhaseChanged(from: .idle, to: .interacting)
+        #expect(adapter.pendingCommand == nil)
+
+        // Later layout pass must NOT overwrite the user's manual scroll position.
+        surface.geometry.contentHeight = 1_600
+        adapter.surfaceDidLayout()
+        #expect(surface.appliedOffsets.isEmpty)
     }
 }

@@ -25,6 +25,24 @@ public enum CompactContextRingTone: Equatable, Sendable {
     }
 }
 
+/// Non-persisted DEBUG launch override for UI tests exercising the preference-off classic chrome
+/// without writing to `UserDefaults` or contaminating subsequent launches on the same simulator.
+public enum HCCompactFloatingChromeLaunchOverride {
+    public static let classicChromeLaunchArgument = "--ui-classic-chat-chrome"
+
+    public static func isPreferenceEnabled(
+        storedPreference: Bool,
+        arguments: [String] = ProcessInfo.processInfo.arguments
+    ) -> Bool {
+        #if DEBUG
+        if arguments.contains(classicChromeLaunchArgument) {
+            return false
+        }
+        #endif
+        return storedPreference
+    }
+}
+
 /// Pure input snapshot governing whether compact floating corner chrome is eligible on a chat screen
 /// and whether the full composer must stay expanded.
 ///

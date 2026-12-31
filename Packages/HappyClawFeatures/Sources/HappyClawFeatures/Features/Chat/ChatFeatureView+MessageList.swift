@@ -112,7 +112,11 @@ extension ChatFeatureView {
                 }
             }
             #endif
-            .modifier(ChatPageSideEffectsModifier(scroll: scroll, isComposerFocused: $isComposerFocused))
+            .modifier(ChatPageSideEffectsModifier(
+                scroll: scroll,
+                isComposerFocused: $isComposerFocused,
+                onOlderPagingDragRetry: { retryOlderPagingOnDragStart() }
+            ))
             .onChange(of: scene.activeSessionKey) { oldKey, _ in
                 // Save the outgoing session's reading row (unless the mount already did), then
                 // clear search/pagination chrome for the new session.
@@ -232,6 +236,7 @@ private struct ChatPageSideEffectsModifier: ViewModifier {
     @Environment(AppStore.self) private var store
     let scroll: ChatScrollController
     @Binding var isComposerFocused: Bool
+    let onOlderPagingDragRetry: () -> Void
 
     private var appLock: AppLockCoordinator { AppLockCoordinator.shared }
 
@@ -239,6 +244,9 @@ private struct ChatPageSideEffectsModifier: ViewModifier {
         content
             .onChange(of: scroll.scrollActionCount) { _, _ in
                 HCHaptics.light()
+            }
+            .onChange(of: scroll.olderPagingDragRetryCount) { _, _ in
+                onOlderPagingDragRetry()
             }
             .onChange(of: scenePhase, initial: true) { _, phase in
                 switch phase {

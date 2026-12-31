@@ -129,7 +129,7 @@ extension ChatFeatureView {
     /// Keep the end of the content in view while it grows: only while following the bottom, and
     /// not while a tapped row's disclosure settles (`ChatRowPin`).
     var followsBottomOnSizeChange: Bool {
-        scroll.followLatch.isFollowing && !rowPin.isSettling
+        scroll.followLatch.isFollowing && !rowPin.isSettling && !scroll.isHoldingStreamingGlance
     }
 
     /// A surface appeared: point the controller at its adapter and land.

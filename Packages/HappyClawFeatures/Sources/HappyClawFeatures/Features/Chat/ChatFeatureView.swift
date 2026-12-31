@@ -92,7 +92,9 @@ struct ChatFeatureView: View {
         let isCompact = false
         #endif
         return compactFloating.inputs(
-            preferenceEnabled: scene.environment.preferences.appearance.compactFloatingChrome,
+            preferenceEnabled: HCCompactFloatingChromeLaunchOverride.isPreferenceEnabled(
+                storedPreference: scene.environment.preferences.appearance.compactFloatingChrome
+            ),
             isCompactWidth: isCompact,
             hasActiveSession: scene.activeSessionKey != nil,
             isSearchBarVisible: isSearchBarVisible,

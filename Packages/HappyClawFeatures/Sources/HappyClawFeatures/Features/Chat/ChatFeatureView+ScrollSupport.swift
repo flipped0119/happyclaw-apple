@@ -30,9 +30,6 @@ extension ChatFeatureView {
             reduceMotion, viewport: viewport, scroll: scroll,
             tableViewport: tableViewport, collectionViewport: collectionViewport
         )
-        scroll.onOlderPagingDragRetry = {
-            retryOlderPagingOnDragStart()
-        }
         #if os(macOS)
         scroll.environment.allowsIdleDeceleration = true
         #endif

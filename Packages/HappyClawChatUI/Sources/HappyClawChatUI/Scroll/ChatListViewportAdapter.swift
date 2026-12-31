@@ -40,6 +40,9 @@ public protocol ChatListViewportAdapter: AnyObject {
     /// Returns `true` if the adapter natively schedules/handles the direct-gap restoration.
     @discardableResult
     func restoreSavedGap(_ savedGap: CGFloat, fallbackAnchorID: String?) -> Bool
+    /// Cancels any deferred scroll/restore command waiting for a future layout pass (e.g. when
+    /// the user starts dragging manually).
+    func cancelPendingCommands()
     /// Forget all row and viewport measurements (new session surface).
     func resetMeasurements()
 }
@@ -49,4 +52,6 @@ public extension ChatListViewportAdapter {
 
     @discardableResult
     func restoreSavedGap(_ savedGap: CGFloat, fallbackAnchorID: String?) -> Bool { false }
+
+    func cancelPendingCommands() {}
 }

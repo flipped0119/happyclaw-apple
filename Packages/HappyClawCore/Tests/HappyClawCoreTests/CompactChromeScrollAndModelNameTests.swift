@@ -25,6 +25,14 @@ struct CompactChromeScrollAndModelNameTests {
 
         let hostedSheet = CompactFloatingChromeInputs(preferenceEnabled: true, isCompactWidth: true, isHostedSheet: true)
         #expect(!hostedSheet.isEligible)
+
+        // Launch-scoped classic chrome override disables compact chrome without touching stored preference.
+        #expect(HCCompactFloatingChromeLaunchOverride.isPreferenceEnabled(storedPreference: true, arguments: ["--demo"]))
+        #expect(!HCCompactFloatingChromeLaunchOverride.isPreferenceEnabled(
+            storedPreference: true,
+            arguments: ["--demo", HCCompactFloatingChromeLaunchOverride.classicChromeLaunchArgument]
+        ))
+        #expect(!HCCompactFloatingChromeLaunchOverride.isPreferenceEnabled(storedPreference: false, arguments: ["--demo"]))
     }
 
     @Test func compactFloatingGraceWindowAndDragThreshold() {
