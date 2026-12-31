@@ -23,14 +23,23 @@ import AppKit
 public struct HCZoomableLightboxImage: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     public let bitmap: ChatBitmap
+    public let isActivePage: Bool
+    public let resetZoomToken: Int
 
-    public init(bitmap: ChatBitmap) {
+    public init(bitmap: ChatBitmap, isActivePage: Bool = true, resetZoomToken: Int = 0) {
         self.bitmap = bitmap
+        self.isActivePage = isActivePage
+        self.resetZoomToken = resetZoomToken
     }
 
     public var body: some View {
-        HCZoomScrollContainer(cgImage: bitmap.cgImage, reduceMotion: reduceMotion)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        HCZoomScrollContainer(
+            cgImage: bitmap.cgImage,
+            reduceMotion: reduceMotion,
+            isActivePage: isActivePage,
+            resetZoomToken: resetZoomToken
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -62,13 +71,17 @@ private extension CGImage {
 private struct HCZoomScrollContainer: UIViewRepresentable {
     let cgImage: CGImage
     let reduceMotion: Bool
+    let isActivePage: Bool
+    let resetZoomToken: Int
 
     func makeUIView(context: Context) -> HCZoomingScrollView {
-        HCZoomingScrollView(cgImage: cgImage, reduceMotion: reduceMotion)
+        let view = HCZoomingScrollView(cgImage: cgImage, reduceMotion: reduceMotion)
+        view.update(cgImage: cgImage, reduceMotion: reduceMotion, isActivePage: isActivePage, resetZoomToken: resetZoomToken)
+        return view
     }
 
     func updateUIView(_ view: HCZoomingScrollView, context: Context) {
-        view.update(cgImage: cgImage, reduceMotion: reduceMotion)
+        view.update(cgImage: cgImage, reduceMotion: reduceMotion, isActivePage: isActivePage, resetZoomToken: resetZoomToken)
     }
 }
 
@@ -84,6 +97,8 @@ public final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate {
     /// and the spot in the middle of the view.
     private var fittedViewport: CGSize = .zero
     private var reduceMotion: Bool
+    private var isActivePage = true
+    private var lastResetZoomToken = 0
     /// Keep-or-reset decision of an image swapped in while it could not be laid out (zero-size
     /// viewport, or mid-pinch); used by the next layout.
     private var pendingKeepZoom: Bool?
@@ -108,6 +123,10 @@ public final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate {
         // The rubber band follows the fingers, so it stays on with Reduce Motion; only the
         // double-tap / VoiceOver zoom animations are dropped.
         bouncesZoom = true
+        // At 1× (`contentSize.width <= bounds.width`), horizontal drags must pass straight through
+        // to the outer gallery pager instead of bouncing horizontally inside this scroll view.
+        alwaysBounceHorizontal = false
+        alwaysBounceVertical = false
         // A tap on the status bar (right above the viewer's buttons) must not jump a zoomed image
         // to its top edge, as Photos does.
         scrollsToTop = false
@@ -142,28 +161,77 @@ public final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate {
     /// Frame of the zoomed image in scroll-view content coordinates.
     public var contentFrame: CGRect { imageView.frame }
 
-    public func update(cgImage newImage: CGImage, reduceMotion: Bool) {
+    public func update(
+        cgImage newImage: CGImage,
+        reduceMotion: Bool,
+        isActivePage: Bool = true,
+        resetZoomToken: Int = 0
+    ) {
         self.reduceMotion = reduceMotion
-        guard newImage !== cgImage else { return }
-        // Compared with the picture on screen, not one still waiting to be laid out.
-        let oldImage = imageView.image?.cgImage ?? cgImage
-        cgImage = newImage
-        let viewport = bounds.size
-        // Another picture starts at 1×; the same picture in a higher resolution keeps the zoom.
-        // Both are fitted to one viewport (the current one, else the last fitted one while
-        // hidden), so a resize not laid out yet does not count.
-        let reference = Geometry.isUsable(viewport) ? viewport : fittedViewport
-        let keep = Geometry.isUsable(reference)
-            && !Geometry.shouldResetZoom(previousFitted: Geometry.fittedSize(image: oldImage.naturalSize, in: reference),
-                                         newFitted: Geometry.fittedSize(image: newImage.naturalSize, in: reference))
-        guard Geometry.isUsable(viewport), !isZoomInFlight else {
-            // A pending decision marks the refit for the next layout. The image view keeps the
-            // old picture until `apply` lays the new one out, so it is never drawn stretched.
-            pendingKeepZoom = (pendingKeepZoom ?? true) && keep
+        let wasActivePage = self.isActivePage
+        self.isActivePage = isActivePage
+        isAccessibilityElement = isActivePage
+        accessibilityIdentifier = isActivePage ? HCZoomAccessibility.identifier : nil
+
+        let leftActivePage = wasActivePage && !isActivePage
+        let tokenChanged = resetZoomToken != lastResetZoomToken
+        lastResetZoomToken = resetZoomToken
+
+        if newImage !== cgImage {
+            // Compared with the picture on screen, not one still waiting to be laid out.
+            let oldImage = imageView.image?.cgImage ?? cgImage
+            cgImage = newImage
+            let viewport = bounds.size
+            // Another picture starts at 1×; the same picture in a higher resolution keeps the zoom.
+            // Both are fitted to one viewport (the current one, else the last fitted one while
+            // hidden), so a resize not laid out yet does not count.
+            let reference = Geometry.isUsable(viewport) ? viewport : fittedViewport
+            let keep = Geometry.isUsable(reference)
+                && !Geometry.shouldResetZoom(previousFitted: Geometry.fittedSize(image: oldImage.naturalSize, in: reference),
+                                             newFitted: Geometry.fittedSize(image: newImage.naturalSize, in: reference))
+            if Geometry.isUsable(viewport), !isZoomInFlight {
+                apply(fitted: Geometry.fittedSize(image: newImage.naturalSize, in: viewport), in: viewport, keepingZoom: keep)
+            } else {
+                // A pending decision marks the refit for the next layout. The image view keeps the
+                // old picture until `apply` lays the new one out, so it is never drawn stretched.
+                pendingKeepZoom = (pendingKeepZoom ?? true) && keep
+                setNeedsLayout()
+            }
+        }
+
+        if leftActivePage {
+            resetZoom(animated: false)
+        } else if tokenChanged {
+            resetZoom(animated: !reduceMotion)
+        }
+    }
+
+    /// Resets magnification back to 1× and re-centres the fitted image (used when swiping away
+    /// from a zoomed gallery page).
+    public func resetZoom(animated requested: Bool = false) {
+        guard Geometry.isZoomed(zoomScale, minimum: minimumZoomScale) else {
+            stableCenter = CGPoint(x: 0.5, y: 0.5)
+            return
+        }
+        if isZoomInFlight, isActivePage {
+            pendingKeepZoom = false
             setNeedsLayout()
             return
         }
-        apply(fitted: Geometry.fittedSize(image: newImage.naturalSize, in: viewport), in: viewport, keepingZoom: keep)
+        if requested && !reduceMotion {
+            zoom(to: minimumZoomScale, around: visibleImageCenter, animated: true)
+            return
+        }
+        isAnimatingZoom = false
+        setZoomScale(minimumZoomScale, animated: false)
+        updateCenteringInsets()
+        stableCenter = CGPoint(x: 0.5, y: 0.5)
+        if Geometry.isUsable(bounds.size) {
+            let insets = Geometry.Insets(top: contentInset.top, left: contentInset.left,
+                                         bottom: contentInset.bottom, right: contentInset.right)
+            contentOffset = Geometry.contentOffset(centering: stableCenter, content: contentSize, viewport: bounds.size, insets: insets)
+        }
+        accessibilityValue = HCZoomAccessibility.value(scale: zoomScale)
     }
 
     /// A pinch, its rubber band or an animated double-tap zoom is in progress; re-fitting now
@@ -337,13 +405,17 @@ public final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate {
 private struct HCZoomScrollContainer: NSViewRepresentable {
     let cgImage: CGImage
     let reduceMotion: Bool
+    let isActivePage: Bool
+    let resetZoomToken: Int
 
     func makeNSView(context: Context) -> HCMagnifyingScrollView {
-        HCMagnifyingScrollView(cgImage: cgImage, reduceMotion: reduceMotion)
+        let view = HCMagnifyingScrollView(cgImage: cgImage, reduceMotion: reduceMotion)
+        view.update(cgImage: cgImage, reduceMotion: reduceMotion, isActivePage: isActivePage, resetZoomToken: resetZoomToken)
+        return view
     }
 
     func updateNSView(_ view: HCMagnifyingScrollView, context: Context) {
-        view.update(cgImage: cgImage, reduceMotion: reduceMotion)
+        view.update(cgImage: cgImage, reduceMotion: reduceMotion, isActivePage: isActivePage, resetZoomToken: resetZoomToken)
     }
 }
 
@@ -368,6 +440,8 @@ public final class HCMagnifyingScrollView: NSScrollView {
     private var fittedSize: CGSize = .zero
     private var fittedViewport: CGSize = .zero
     private var reduceMotion: Bool
+    private var isActivePage = true
+    private var lastResetZoomToken = 0
     private var pendingKeepZoom: Bool?
     /// Visible-centre fraction captured just before a resize: AppKit re-constrains the clip
     /// view's origin while resizing, so it is gone by the time `layout()` runs.
@@ -423,23 +497,64 @@ public final class HCMagnifyingScrollView: NSScrollView {
     /// Frame of the image in document coordinates (unaffected by magnification).
     public var contentFrame: CGRect { imageView.frame }
 
-    public func update(cgImage newImage: CGImage, reduceMotion: Bool) {
+    public func update(
+        cgImage newImage: CGImage,
+        reduceMotion: Bool,
+        isActivePage: Bool = true,
+        resetZoomToken: Int = 0
+    ) {
         self.reduceMotion = reduceMotion
-        guard newImage !== cgImage else { return }
-        let oldImage = shownImage
-        cgImage = newImage
-        let viewport = bounds.size
-        // Both fitted to one viewport (see the iOS view).
-        let reference = Geometry.isUsable(viewport) ? viewport : fittedViewport
-        let keep = Geometry.isUsable(reference)
-            && !Geometry.shouldResetZoom(previousFitted: Geometry.fittedSize(image: oldImage.naturalSize, in: reference),
-                                         newFitted: Geometry.fittedSize(image: newImage.naturalSize, in: reference))
-        guard Geometry.isUsable(viewport), !isLiveMagnifying else {
-            pendingKeepZoom = (pendingKeepZoom ?? true) && keep // marks the refit (see the iOS view)
+        let wasActivePage = self.isActivePage
+        self.isActivePage = isActivePage
+        setAccessibilityIdentifier(isActivePage ? HCZoomAccessibility.identifier : nil)
+
+        let leftActivePage = wasActivePage && !isActivePage
+        let tokenChanged = resetZoomToken != lastResetZoomToken
+        lastResetZoomToken = resetZoomToken
+
+        if newImage !== cgImage {
+            let oldImage = shownImage
+            cgImage = newImage
+            let viewport = bounds.size
+            // Both fitted to one viewport (see the iOS view).
+            let reference = Geometry.isUsable(viewport) ? viewport : fittedViewport
+            let keep = Geometry.isUsable(reference)
+                && !Geometry.shouldResetZoom(previousFitted: Geometry.fittedSize(image: oldImage.naturalSize, in: reference),
+                                             newFitted: Geometry.fittedSize(image: newImage.naturalSize, in: reference))
+            if Geometry.isUsable(viewport), !isLiveMagnifying {
+                apply(fitted: Geometry.fittedSize(image: newImage.naturalSize, in: viewport), in: viewport, keepingZoom: keep)
+            } else {
+                pendingKeepZoom = (pendingKeepZoom ?? true) && keep // marks the refit (see the iOS view)
+                needsLayout = true
+            }
+        }
+
+        if leftActivePage {
+            resetZoom(animated: false)
+        } else if tokenChanged {
+            resetZoom(animated: !reduceMotion)
+        }
+    }
+
+    public func resetZoom(animated requested: Bool = false) {
+        guard Geometry.isZoomed(magnification, minimum: minMagnification) else { return }
+        if isLiveMagnifying {
+            pendingKeepZoom = false
             needsLayout = true
             return
         }
-        apply(fitted: Geometry.fittedSize(image: newImage.naturalSize, in: viewport), in: viewport, keepingZoom: keep)
+        if requested && !reduceMotion {
+            setScale(minMagnification, centeredAt: visibleCenter)
+        } else {
+            setMagnification(minMagnification, centeredAt: visibleCenter)
+            if Geometry.isUsable(bounds.size), Geometry.isUsable(fittedSize) {
+                let size = contentView.bounds.size
+                let insets = Geometry.centeringInsets(content: fittedSize, viewport: size)
+                let origin = Geometry.contentOffset(centering: CGPoint(x: 0.5, y: 0.5), content: fittedSize, viewport: size, insets: insets)
+                contentView.scroll(to: contentView.constrainBoundsRect(NSRect(origin: origin, size: size)).origin)
+                reflectScrolledClipView(contentView)
+            }
+        }
     }
 
     @objc private func liveMagnifyWillStart(_ note: Notification) {
@@ -552,7 +667,7 @@ public final class HCMagnifyingScrollView: NSScrollView {
     /// item uses these today; a future app-wide zoom command would be shadowed while a viewer is open.
     public override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.shift, .numericPad, .function, .capsLock])
-        guard flags == .command, window?.isKeyWindow == true, !isHiddenOrHasHiddenAncestor,
+        guard isActivePage, flags == .command, window?.isKeyWindow == true, !isHiddenOrHasHiddenAncestor,
               let key = event.charactersIgnoringModifiers else { return super.performKeyEquivalent(with: event) }
         switch key {
         case "=", "+": step(zoomIn: true)
