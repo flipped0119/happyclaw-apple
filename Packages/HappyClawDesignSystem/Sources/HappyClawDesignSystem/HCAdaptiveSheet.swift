@@ -69,7 +69,7 @@ public struct HCLockedPopoverOrSheetModifier<Presented: View>: ViewModifier {
             .sheet(isPresented: binding(for: .sheet), onDismiss: onDismiss) {
                 presented()
                     #if canImport(UIKit)
-                    .presentationDetents([.medium, .large])
+                    .hcMediumOrLargeSheetDetents()
                     .presentationDragIndicator(.visible)
                     #endif
                     .hcOptionalPresentationBackground(sheetBackground)
@@ -122,7 +122,31 @@ public struct HCLargeContentSheetSizingModifier: ViewModifier {
     }
 }
 
+public struct HCMediumOrLargeSheetDetentsModifier: ViewModifier {
+    @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
+
+    public init() {}
+
+    public func body(content: Content) -> some View {
+        #if canImport(UIKit)
+        if HCDuoOuterLayoutPolicy.usesFullHeightSheet(hasVerticalToolbar: toolbarVerticalEdge != nil) {
+            content.presentationDetents([.large])
+        } else {
+            content.presentationDetents([.medium, .large])
+        }
+        #else
+        content
+        #endif
+    }
+}
+
 public extension View {
+    /// Applies `.medium`/`.large` detents on standard iPhones, upgrading to `.large` when iOS 27
+    /// places a vertical system toolbar on a compact-height display (e.g. folded iPhone Duo).
+    func hcMediumOrLargeSheetDetents() -> some View {
+        modifier(HCMediumOrLargeSheetDetentsModifier())
+    }
+
     /// The sheet inherits the popover background unless a separate color is supplied.
     func hcLockedPopoverOrSheet<Presented: View>(
         isPresented: Binding<Bool>,

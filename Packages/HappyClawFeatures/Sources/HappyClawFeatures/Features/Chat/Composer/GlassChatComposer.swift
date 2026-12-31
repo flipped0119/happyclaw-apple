@@ -460,6 +460,12 @@ struct GlassChatComposer: View {
             .animation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion), value: scene.replyingToMessage?.id)
             .animation(HCMotion.resolve(HCComposerMotion.keyboard, reduceMotion: reduceMotion), value: presentation)
         }
+        .padding(
+            HCDuoOuterLayoutPolicy.composerVerticalBarCompensation(
+                isCompactWidth: isCompactWidth,
+                verticalToolbarEdge: toolbarVerticalEdge
+            )
+        )
         .task { await trackPasteboardImages() }
         .onChange(of: pendingCompactAttachAction.wrappedValue, initial: true) { _, action in
             guard let action else { return }

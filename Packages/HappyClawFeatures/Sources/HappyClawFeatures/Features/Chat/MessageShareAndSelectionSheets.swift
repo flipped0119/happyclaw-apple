@@ -95,7 +95,7 @@ struct HCSelectableTextSheet: View {
         }
         #endif
         .onChange(of: store.loginGeneration) { _, _ in dismiss() }
-        .presentationDetents([.medium, .large])
+        .hcMediumOrLargeSheetDetents()
         .hcAdaptiveSheetFrame(minWidth: 480, idealWidth: 560, minHeight: 400, idealHeight: 540)
     }
 }

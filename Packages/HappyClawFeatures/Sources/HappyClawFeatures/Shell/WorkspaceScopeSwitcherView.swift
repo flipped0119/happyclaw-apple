@@ -381,9 +381,14 @@ struct WorkspaceScopeSwitcherView: View {
 
 private struct ScopeSearchField: View {
     @Environment(\.hcPalette) private var palette
+    @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
     @Binding var query: String
 
     var body: some View {
+        let horizontalInsets = HCDuoOuterLayoutPolicy.insetGroupedAlignedPadding(
+            base: 16,
+            verticalToolbarEdge: toolbarVerticalEdge
+        )
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(palette.textSecondary)
             TextField("搜索工作区、文件夹或智能体", text: $query)
@@ -400,7 +405,7 @@ private struct ScopeSearchField: View {
         .padding(.horizontal, 12)
         .frame(minHeight: 44)
         .background(palette.groupedCard, in: RoundedRectangle(cornerRadius: 12))
-        .padding(.horizontal, 16)
+        .padding(horizontalInsets)
         .padding(.top, 8)
         .padding(.bottom, 2)
     }
@@ -453,29 +458,41 @@ private struct ScopeRowLabel<Glyph: View>: View {
 }
 
 private struct ScopeFooter: View {
+    @Environment(\.hcPalette) private var palette
+    @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
     let directory: Bool
     let extras: [HCConversationListToolbarLayout.Action]
     let choose: (WorkspaceScopeAction) -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
-            Button(directory ? "平铺显示对话" : "按工作区分组", systemImage: directory ? "list.bullet" : "list.bullet.indent") {
-                choose(.toolbar(.layoutToggle))
-            }
-            .accessibilityIdentifier("chat-list-scope-layout-toggle")
-            Spacer(minLength: 0)
-            if !extras.isEmpty {
-                Menu("更多操作", systemImage: "ellipsis.circle") {
-                    if extras.contains(.inbox) { Button("收件箱") { choose(.toolbar(.inbox)) } }
-                    if extras.contains(.commandPalette) { Button("命令面板") { choose(.toolbar(.commandPalette)) } }
-                    if extras.contains(.workspaceFiles) { Button("浏览工作区文件") { choose(.toolbar(.workspaceFiles)) } }
+        let horizontalInsets = HCDuoOuterLayoutPolicy.insetGroupedAlignedPadding(
+            base: 20,
+            verticalToolbarEdge: toolbarVerticalEdge,
+            verticalEdgePadding: 4
+        )
+        VStack(spacing: 0) {
+            Divider()
+                .overlay(palette.border.opacity(0.45))
+            HStack(spacing: 12) {
+                Button(directory ? "平铺显示对话" : "按工作区分组", systemImage: directory ? "list.bullet" : "list.bullet.indent") {
+                    choose(.toolbar(.layoutToggle))
                 }
-                .labelStyle(.iconOnly)
+                .accessibilityIdentifier("chat-list-scope-layout-toggle")
+                Spacer(minLength: 0)
+                if !extras.isEmpty {
+                    Menu("更多操作", systemImage: "ellipsis.circle") {
+                        if extras.contains(.inbox) { Button("收件箱") { choose(.toolbar(.inbox)) } }
+                        if extras.contains(.commandPalette) { Button("命令面板") { choose(.toolbar(.commandPalette)) } }
+                        if extras.contains(.workspaceFiles) { Button("浏览工作区文件") { choose(.toolbar(.workspaceFiles)) } }
+                    }
+                    .labelStyle(.iconOnly)
+                }
             }
+            .hcFont(.meta, weight: .medium)
+            .frame(minHeight: 44)
+            .padding(horizontalInsets)
+            .padding(.bottom, 4)
         }
-        .hcFont(.meta, weight: .medium)
-        .frame(minHeight: 44)
-        .padding(.horizontal, 20)
-        .padding(.bottom, 4)
+        .background(palette.groupedBackground)
     }
 }

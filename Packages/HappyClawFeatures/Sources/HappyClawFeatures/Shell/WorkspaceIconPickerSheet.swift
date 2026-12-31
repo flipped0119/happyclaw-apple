@@ -68,7 +68,7 @@ struct WorkspaceIconPickerSheet: View {
             .navigationTitle("设置图标")
             .toolbar { HCSheetClose { dismiss() } }
         }
-        .presentationDetents([.medium, .large])
+        .hcMediumOrLargeSheetDetents()
     }
 
     private func select(_ emoji: String?) {
