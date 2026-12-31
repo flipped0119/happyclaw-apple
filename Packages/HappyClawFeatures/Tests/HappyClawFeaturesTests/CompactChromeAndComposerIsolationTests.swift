@@ -62,6 +62,18 @@ struct CompactChromeAndComposerIsolationTests {
         )
         #expect(controller.state.isCollapsed(for: compactInputs))
 
+        // Folded Duo outer display with a vertical system toolbar disables compact floating chrome.
+        let foldedDuoInputs = controller.inputs(
+            preferenceEnabled: true,
+            isCompactWidth: true,
+            hasActiveSession: true,
+            isSearchBarVisible: false,
+            hasVerticalSystemToolbar: true,
+            isFocused: false
+        )
+        #expect(!foldedDuoInputs.isEligible)
+        #expect(!controller.isCollapsed(for: foldedDuoInputs))
+
         controller.expandAndFocus(now: t0)
         #expect(controller.state.manuallyExpanded)
         #expect(controller.pendingFocusRequest != nil)

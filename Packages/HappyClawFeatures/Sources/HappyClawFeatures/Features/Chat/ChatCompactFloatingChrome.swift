@@ -69,6 +69,7 @@ final class HCCompactFloatingController {
         isCompactWidth: Bool,
         hasActiveSession: Bool,
         isSearchBarVisible: Bool,
+        hasVerticalSystemToolbar: Bool = false,
         isFocused: Bool
     ) -> CompactFloatingChromeInputs {
         CompactFloatingChromeInputs(
@@ -77,6 +78,7 @@ final class HCCompactFloatingController {
             hasActiveSession: hasActiveSession,
             isHostedSheet: false,
             isSearchBarVisible: isSearchBarVisible,
+            hasVerticalSystemToolbar: hasVerticalSystemToolbar,
             isFocused: isFocused,
             hasDraft: hasDraft,
             hasAttachments: hasAttachments,

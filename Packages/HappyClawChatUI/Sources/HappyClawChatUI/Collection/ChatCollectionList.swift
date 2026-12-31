@@ -510,7 +510,9 @@ public struct ChatCollectionList: UIViewRepresentable {
         view.selfSizingInvalidation = .enabled
         view.accessibilityIdentifier = "chat-message-scroll"
         if #available(iOS 26.0, *) {
-            view.topEdgeEffect.style = .soft
+            // Keep top edge automatic so standard navigation bars and glass title capsules never
+            // double-stack a custom top blur; keep soft refraction on the bottom composer dock.
+            view.topEdgeEffect.style = .automatic
             view.bottomEdgeEffect.style = .soft
         }
         context.coordinator.callbacks = callbacks

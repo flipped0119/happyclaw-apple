@@ -7,6 +7,21 @@ extension FocusedValues {
     @Entry public var happyClawWindowStore: AppStore?
 }
 
+/// Pure hardware-keyboard command gating rules.
+enum HCWindowCommandPolicy: Equatable, Sendable {
+    static func == (lhs: Self, rhs: Self) -> Bool { switch lhs {} }
+
+    /// Send shortcuts (`⌘↩`, `⌘⇧↩`) only fire when the active primary section is Chat and no
+    /// blocking modal or pushed detail route (Settings Sheet, Command Palette, Quick Switcher,
+    /// Inbox, pushed Work Item detail, dialogs) is presented.
+    static func canSendDraft(
+        selectedTab: AppTab,
+        modal: HCEscapeStopPolicy.ModalState
+    ) -> Bool {
+        HCShellChromePolicy.section(for: selectedTab) == .chat && !modal.anyPresented
+    }
+}
+
 public struct HappyClawWindowCommands: Commands {
     @FocusedValue(\.happyClawSceneSession) private var scene
     @FocusedValue(\.happyClawWindowStore) private var store
@@ -14,7 +29,7 @@ public struct HappyClawWindowCommands: Commands {
     public init() {}
     public var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            #if os(macOS)
+            #if canImport(AppKit) && !targetEnvironment(macCatalyst)
             Button("新建窗口") { openWindow(id: "main") }.keyboardShortcut("n", modifiers: [.command, .option])
             #endif
             guardedButton("新建会话") { newSession() }.keyboardShortcut("n", modifiers: .command)
@@ -64,10 +79,18 @@ public struct HappyClawWindowCommands: Commands {
                     .keyboardShortcut("[", modifiers: .command)
                 asyncButton("下一个会话") { await cycleSession(1) }
                     .keyboardShortcut("]", modifiers: .command)
-                asyncButton("发送消息") { _ = await scene?.sendCurrentDraft() }
-                    .keyboardShortcut(.return, modifiers: .command)
-                asyncButton("引导当前运行") { _ = await scene?.sendCurrentDraft(mode: .steer) }
-                    .keyboardShortcut(.return, modifiers: [.command, .shift])
+                asyncButton("发送消息") {
+                    guard canSendDraft else { return }
+                    _ = await scene?.sendCurrentDraft()
+                }
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(!canSendDraft)
+                asyncButton("引导当前运行") {
+                    guard canSendDraft else { return }
+                    _ = await scene?.sendCurrentDraft(mode: .steer)
+                }
+                .keyboardShortcut(.return, modifiers: [.command, .shift])
+                .disabled(!canSendDraft)
                 Divider()
                 guardedButton("对话与工作区") { scene?.selectedTab = .chat }.keyboardShortcut("1", modifiers: .command)
                 guardedButton("智能体") { scene?.selectedTab = .agents }.keyboardShortcut("2", modifiers: .command)
@@ -88,6 +111,14 @@ public struct HappyClawWindowCommands: Commands {
         Button(title) {
             WindowCommandActionDispatcher.runAsync(store: store ?? scene?.store, action: action)
         }
+    }
+
+    private var canSendDraft: Bool {
+        guard let scene else { return false }
+        return HCWindowCommandPolicy.canSendDraft(
+            selectedTab: scene.selectedTab,
+            modal: scene.escapeModalState
+        )
     }
 
     private var escapeStopsRun: Bool {

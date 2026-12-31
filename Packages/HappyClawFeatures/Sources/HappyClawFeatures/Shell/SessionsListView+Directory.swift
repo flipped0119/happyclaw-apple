@@ -485,7 +485,11 @@ extension SessionsListContentView {
             onOpenCompactSession(workspaceJid, sessionId)
         } else {
             preferredCompactColumn = .detail
-            scene.openSessionFromUserAction(workspaceJid: workspaceJid, sessionId: sessionId)
+            scene.openSessionFromUserAction(
+                workspaceJid: workspaceJid,
+                sessionId: sessionId,
+                switchToChat: true
+            )
         }
     }
 

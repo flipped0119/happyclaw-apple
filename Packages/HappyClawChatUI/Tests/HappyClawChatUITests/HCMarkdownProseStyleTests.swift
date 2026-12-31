@@ -11,10 +11,10 @@ import UIKit
 
 @Suite("Markdown Prose Measure, Tracking & Formula Sizing")
 struct HCMarkdownProseStyleTests {
-    @Test("Wide-screen 680pt measure caps prose, headings, lists, quotes, math, while keeping code, tables, and images full width")
+    @Test("Wide-screen 760pt measure caps prose, headings, lists, quotes, math, while keeping code, tables, and images full width")
     func wideScreenMeasureClassification() {
-        #expect(HCMarkdownProseStyle.readingMeasure == 680)
-        #expect(HCMarkdownProseStyle.effectiveProseWidth(proposedWidth: 1024) == 680)
+        #expect(HCMarkdownProseStyle.readingMeasure == 760)
+        #expect(HCMarkdownProseStyle.effectiveProseWidth(proposedWidth: 1024) == 760)
         #expect(HCMarkdownProseStyle.effectiveProseWidth(proposedWidth: 390) == 390)
 
         #expect(HCMarkdownProseStyle.capsMeasure(for: .paragraph(id: 0, text: "普通长段落阅读内容")))

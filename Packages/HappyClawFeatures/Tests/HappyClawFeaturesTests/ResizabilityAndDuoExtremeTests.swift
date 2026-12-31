@@ -6,6 +6,7 @@ import HappyClawChatUI
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawFeatureSupport
+import HappyClawKit
 @testable import HappyClawFeatures
 #if canImport(UIKit)
 import UIKit
@@ -161,5 +162,195 @@ struct ResizabilityAndDuoExtremeTests {
         let sceneKeyPath: WritableKeyPath<FocusedValues, SceneSession?> = \.happyClawSceneSession
         let storeKeyPath: WritableKeyPath<FocusedValues, AppStore?> = \.happyClawWindowStore
         #expect((sceneKeyPath as AnyKeyPath) != (storeKeyPath as AnyKeyPath))
+    }
+
+    // MARK: - 6. FLP-471 Inspector Protection, Deep Route Preservation, Readable Margins & Quantized Metrics
+
+    @Test("Inspector auto-collapses sidebar below 1100pt so chat detail keeps readable width")
+    func inspectorSpaceProtectionThreshold() {
+        #expect(HCDuoAdaptiveLayoutPolicy.shouldCollapseSidebarForInspector(
+            containerWidth: 1024,
+            isRegularWidth: true,
+            inspectorPresented: true,
+            currentVisibility: .all
+        ))
+        #expect(!HCDuoAdaptiveLayoutPolicy.shouldCollapseSidebarForInspector(
+            containerWidth: 1100,
+            isRegularWidth: true,
+            inspectorPresented: true,
+            currentVisibility: .all
+        ))
+        #expect(!HCDuoAdaptiveLayoutPolicy.shouldCollapseSidebarForInspector(
+            containerWidth: 834,
+            isRegularWidth: true,
+            inspectorPresented: false,
+            currentVisibility: .all
+        ))
+        #expect(!HCDuoAdaptiveLayoutPolicy.shouldCollapseSidebarForInspector(
+            containerWidth: 834,
+            isRegularWidth: true,
+            inspectorPresented: true,
+            currentVisibility: .detailOnly
+        ))
+        #expect(!HCDuoAdaptiveLayoutPolicy.shouldCollapseSidebarForInspector(
+            containerWidth: 390,
+            isRegularWidth: false,
+            inspectorPresented: true,
+            currentVisibility: .all
+        ))
+
+        // Expanding sidebar while Inspector is open on a narrow regular window (< 1100pt) dismisses Inspector.
+        #expect(HCDuoAdaptiveLayoutPolicy.shouldDismissInspectorForSidebarExpansion(
+            containerWidth: 1024,
+            isRegularWidth: true,
+            inspectorPresented: true,
+            nextVisibility: .all
+        ))
+        #expect(!HCDuoAdaptiveLayoutPolicy.shouldDismissInspectorForSidebarExpansion(
+            containerWidth: 1100,
+            isRegularWidth: true,
+            inspectorPresented: true,
+            nextVisibility: .all
+        ))
+        #expect(!HCDuoAdaptiveLayoutPolicy.shouldDismissInspectorForSidebarExpansion(
+            containerWidth: 951,
+            isRegularWidth: true,
+            inspectorPresented: true,
+            nextVisibility: .detailOnly
+        ))
+    }
+
+    @Test("Single quantized ShellLayoutMetrics merges posture, conflict, sidebar width, and inspector guard")
+    func quantizedShellLayoutMetricsResolveDeterministically() {
+        let narrowRegular = ShellLayoutMetrics.resolve(
+            size: CGSize(width: 720, height: 951),
+            isRegularWidth: true,
+            isiPadOnMac: false,
+            previous: nil
+        )
+        #expect(narrowRegular.posture == .tallRegular)
+        #expect(narrowRegular.sidebarWidth == .init(min: 240, ideal: 280, max: 360))
+        #expect(narrowRegular.protectsInspectorSpace)
+
+        let widePad = ShellLayoutMetrics.resolve(
+            size: CGSize(width: 1366, height: 1024),
+            isRegularWidth: true,
+            isiPadOnMac: false,
+            previous: narrowRegular
+        )
+        #expect(widePad.posture == .wideRegular)
+        #expect(widePad.sidebarWidth == .init(min: 260, ideal: 320, max: 400))
+        #expect(!widePad.protectsInspectorSpace)
+    }
+
+    @Test("Agents and Settings deep navigation routes survive compact ⇄ regular resizing")
+    func deepRoutesSurviveWindowResize() {
+        // Agents compact push -> regular preserves selected profile; unified regular single-stack keeps
+        // empty list state empty on fold instead of re-pushing a dismissed detail view.
+        let toRegularAgents = HCAdaptiveNavigationPolicy.transitionAgentSelection(
+            toRegular: true,
+            compactPath: ["agent-code"],
+            selectedProfileId: nil
+        )
+        #expect(toRegularAgents.selectedProfileId == "agent-code")
+        #expect(toRegularAgents.compactPath == ["agent-code"])
+
+        let foldedOnAgentsRoot = HCAdaptiveNavigationPolicy.transitionAgentSelection(
+            toRegular: false,
+            compactPath: [],
+            selectedProfileId: "agent-code"
+        )
+        #expect(foldedOnAgentsRoot.compactPath.isEmpty)
+        #expect(foldedOnAgentsRoot.selectedProfileId == "agent-code")
+
+        let foldedOnAgentsDetail = HCAdaptiveNavigationPolicy.transitionAgentSelection(
+            toRegular: false,
+            compactPath: ["agent-code"],
+            selectedProfileId: "agent-code"
+        )
+        #expect(foldedOnAgentsDetail.compactPath == ["agent-code"])
+        #expect(foldedOnAgentsDetail.selectedProfileId == "agent-code")
+
+        let foldedFromTwoColumnSplit = HCAdaptiveNavigationPolicy.transitionAgentSelection(
+            toRegular: false,
+            compactPath: [],
+            selectedProfileId: "agent-code",
+            usesSingleStackInRegular: false
+        )
+        #expect(foldedFromTwoColumnSplit.compactPath == ["agent-code"])
+        #expect(foldedFromTwoColumnSplit.selectedProfileId == "agent-code")
+
+        // Settings deep detail path survives narrow -> wide -> narrow without popping to root.
+        let wideSettings = HCAdaptiveNavigationPolicy.transitionPlatformState(
+            toRegular: true,
+            compactPath: [.settings, .voiceInput],
+            splitSelection: .appearance,
+            detailPath: []
+        )
+        #expect(wideSettings.compactPath.isEmpty)
+        #expect(wideSettings.splitSelection == .settings)
+        #expect(wideSettings.detailPath == [.voiceInput])
+
+        let narrowSettings = HCAdaptiveNavigationPolicy.transitionPlatformState(
+            toRegular: false,
+            compactPath: wideSettings.compactPath,
+            splitSelection: wideSettings.splitSelection,
+            detailPath: wideSettings.detailPath
+        )
+        #expect(narrowSettings.compactPath == [.settings, .voiceInput])
+        #expect(narrowSettings.detailPath.isEmpty)
+    }
+
+    @Test("HCReadableDetailMarginsPolicy centers 720pt content on wide containers without double insets")
+    func readableDetailMarginsCalculation() {
+        #expect(HCReadableDetailMarginsPolicy.maxContentWidth == 720)
+        // Wide regular detail (1024pt): (1024 - 720) / 2 = 152pt on each side (132pt extra beyond 20pt grouped inset).
+        #expect(HCReadableDetailMarginsPolicy.horizontalMargin(containerWidth: 1024) == 152)
+        #expect(HCReadableDetailMarginsPolicy.resolvedContentMargin(containerWidth: 1024, isRegularWidth: true) == 152)
+        #expect(HCReadableDetailMarginsPolicy.resolvedExtraSafeAreaPadding(containerWidth: 1024, isRegularWidth: true) == 132)
+        // Narrow regular detail (740pt <= 720 + 2*20): returns nil / 0 to preserve native grouped inset without double-stacking.
+        #expect(HCReadableDetailMarginsPolicy.horizontalMargin(containerWidth: 740) == 20)
+        #expect(HCReadableDetailMarginsPolicy.resolvedContentMargin(containerWidth: 740, isRegularWidth: true) == nil)
+        #expect(HCReadableDetailMarginsPolicy.resolvedExtraSafeAreaPadding(containerWidth: 740, isRegularWidth: true) == 0)
+        // Compact width always returns nil / 0.
+        #expect(HCReadableDetailMarginsPolicy.resolvedContentMargin(containerWidth: 1024, isRegularWidth: false) == nil)
+        #expect(HCReadableDetailMarginsPolicy.resolvedExtraSafeAreaPadding(containerWidth: 1024, isRegularWidth: false) == 0)
+    }
+
+    @MainActor
+    @Test("SessionFeedModel.isSearchActive activates on focus before first keystroke to prevent header jump")
+    func sessionFeedSearchActivePreventsFirstKeystrokeJump() throws {
+        let suite = "io.happyclaw.tests.search-active.\(UUID().uuidString)"
+        let defaults = try #require(TestDefaults.suite(named: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let env = AppEnvironment(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            autoRestore: false,
+            enableWebSocket: false,
+            registerAsActive: false,
+            wireSystemServices: false
+        )
+        let scene = env.makeSceneSession(isMainWindow: true)
+        defer { scene.disconnect() }
+        let feed = SessionFeedModel(store: scene.store, sceneSession: scene)
+
+        #expect(!feed.isSearchActive)
+        #expect(!feed.isSearching)
+
+        // Focus search bar before typing: header hides immediately, query filter stays off.
+        feed.isSearchPresented = true
+        #expect(feed.isSearchActive)
+        #expect(!feed.isSearching)
+
+        // Typing first character does not flip `isSearchActive`, eliminating layout jump.
+        feed.query = "a"
+        #expect(feed.isSearchActive)
+        #expect(feed.isSearching)
+
+        feed.query = ""
+        feed.isSearchPresented = false
+        #expect(!feed.isSearchActive)
     }
 }

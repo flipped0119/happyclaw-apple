@@ -25,10 +25,13 @@ public enum HCMacSidebarWidthPolicy {
     }
 }
 
-/// One centered reading column shared by the transcript and the composer.
+/// One centered reading column shared by the transcript and the composer across iPadOS and macOS.
 public enum HCReadingColumnPolicy {
     public static let macMaxWidth: CGFloat = 760
-    public static let defaultContentMaxWidth: CGFloat = 860
+    public static let defaultContentMaxWidth: CGFloat = 760
+    /// Shared outer horizontal padding applied OUTSIDE the `760 pt` max-width net column so
+    /// message bubbles, prose, background work dock, and composer align on exact leading/trailing edges.
+    public static let regularHorizontalPadding: CGFloat = 24
 
     /// Whether the running build is the macOS desktop app.
     public static var isMacPlatform: Bool {
@@ -44,7 +47,7 @@ public enum HCReadingColumnPolicy {
     }
 
     public static func composerMaxWidth(isMac: Bool) -> CGFloat {
-        isMac ? macMaxWidth : HCComposerLayoutPolicy.composerMaxWidth
+        isMac ? macMaxWidth : defaultContentMaxWidth
     }
 
     /// On macOS an empty session lifts the composer toward the vertical center of the column.
@@ -71,11 +74,13 @@ public enum HCEscapeStopPolicy {
         public var contextReset = false
         public var inbox = false
         public var workItemDetail = false
+        public var settingsSheet = false
 
         public init(
             commandPalette: Bool = false, quickSwitcher: Bool = false, createWorkspace: Bool = false,
             newSession: Bool = false, workspaceFiles: Bool = false, imBinding: Bool = false,
-            contextReset: Bool = false, inbox: Bool = false, workItemDetail: Bool = false
+            contextReset: Bool = false, inbox: Bool = false, workItemDetail: Bool = false,
+            settingsSheet: Bool = false
         ) {
             self.commandPalette = commandPalette
             self.quickSwitcher = quickSwitcher
@@ -86,11 +91,12 @@ public enum HCEscapeStopPolicy {
             self.contextReset = contextReset
             self.inbox = inbox
             self.workItemDetail = workItemDetail
+            self.settingsSheet = settingsSheet
         }
 
         public var anyPresented: Bool {
             commandPalette || quickSwitcher || createWorkspace || newSession
-                || workspaceFiles || imBinding || contextReset || inbox || workItemDetail
+                || workspaceFiles || imBinding || contextReset || inbox || workItemDetail || settingsSheet
         }
     }
 
@@ -118,7 +124,8 @@ extension SceneSession {
             imBinding: imBindingTarget != nil,
             contextReset: contextResetTarget != nil,
             inbox: chatInboxPresented,
-            workItemDetail: presentedWorkItemDetailID != nil
+            workItemDetail: presentedWorkItemDetailID != nil || !chatDetailPath.isEmpty,
+            settingsSheet: settingsSheetPresented
         )
     }
 }

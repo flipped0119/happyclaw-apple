@@ -149,7 +149,7 @@ final class ComposerVoiceDictation {
         case .transcribing:
             cancel()
         case .idle:
-            if let scene, HCShellChromePolicy.section(for: scene.selectedTab) != .chat {
+            if let scene, HCShellChromePolicy.section(for: scene.selectedTab) != .chat || scene.settingsSheetPresented {
                 return
             }
             let candidate = scene == nil ? environment.currentSession : scene?.accountSession

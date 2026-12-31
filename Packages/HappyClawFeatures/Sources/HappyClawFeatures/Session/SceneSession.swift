@@ -7,6 +7,19 @@ import HappyClawKit
 import HappyClawSession
 import HappyClawFeatureSupport
 
+/// Push destination inside the regular-width chat detail `NavigationStack` so secondary details
+/// (e.g. Work Item details opened from Chat) push cleanly instead of popping a small modal sheet.
+public enum HCRegularChatDetailRoute: Hashable, Sendable {
+    case workItem(id: String)
+}
+
+/// Push destination inside `AutomationsFeatureView`'s `NavigationStack` so resizing across
+/// compact and regular widths keeps the active Automation or Work Item detail intact.
+public enum HCAutomationDetailRoute: Hashable, Sendable {
+    case automation(id: String)
+    case workItem(id: String)
+}
+
 /// Presentation payload for the per-session unified Background Tasks & Log Tail Sheet.
 public struct BackgroundTasksSheetRequest: Identifiable, Equatable, Sendable {
     public let id: UUID
@@ -69,6 +82,8 @@ public final class SceneSession: Identifiable {
         }
     }
 
+    @ObservationIgnored private var isReconcilingRegularSettingsTab = false
+
     public var selectedTab: AppTab = .chat {
         didSet {
             let previousSection = HCShellChromePolicy.section(for: oldValue)
@@ -76,13 +91,31 @@ public final class SceneSession: Identifiable {
             if previousSection != nextSection, nextSection != .chat {
                 voiceDictation.cancel()
             }
+            if !isReconcilingRegularSettingsTab, nextSection != .platform, settingsSheetPresented {
+                settingsSheetPresented = false
+            }
         }
     }
     public var inspectorPresented = false
     public var chatInboxPresented = false
+    /// Native large Settings Sheet presented over the regular-width unified split shell so opening
+    /// Settings never unmounts the active chat transcript, scroll position, or composer draft.
+    public var settingsSheetPresented = false {
+        didSet {
+            if settingsSheetPresented && !oldValue {
+                voiceDictation.cancel()
+            }
+        }
+    }
+    /// Bound to the unified sidebar's `.searchable(isPresented:)` so collapsed rail Search can
+    /// expand the sidebar and focus search directly without layout jumps on first keystroke.
+    public var sidebarSearchPresented = false
     /// Work-item ID presented as a detail sheet (e.g. APNs approval fallback or deep link).
     public var presentedWorkItemDetailID: String?
+    /// Secondary detail stack pushed inside regular-width Chat detail (e.g. Work Item details).
+    public var chatDetailPath: [HCRegularChatDetailRoute] = []
     public var platformPath: [PlatformDestination] = []
+    public var platformDetailPath: [PlatformDestination] = []
     public var selectedPlatformDestination: PlatformDestination? = .appearance
     public var commandPalettePresented = false
     public var commandPaletteSearchOnly = false
@@ -102,9 +135,11 @@ public final class SceneSession: Identifiable {
     public var profileBindingWorkspaceJid: String?
     public var imBindingTarget: HCImBindingTarget?
     public var expandedWorkspaces: Set<String> = []
-    /// Selections inside the 智能体 / 自动化 sections. The regular-width section shell mounts only
-    /// the selected section (#300), so they live here instead of in the views to survive a switch.
+    /// Selections and navigation stacks inside the 智能体 / 自动化 sections so switching sections
+    /// or resizing between compact and regular widths never pops back to the root list.
     public var agentsSelectedProfileId: String?
+    public var agentsCompactPath: [String] = []
+    public var automationsPath: [HCAutomationDetailRoute] = []
     public var automationsSegment = 0
     public var automationsWorkItemFilter: WorkItemFilter = .all
     public var automationsWorkspaceJid: String?
@@ -119,7 +154,8 @@ public final class SceneSession: Identifiable {
     public var chatSplitVisibility: NavigationSplitViewVisibility = .automatic
     /// Explicit seed flag because SwiftUI's `NavigationSplitViewVisibility.automatic` compares
     /// equal to `.detailOnly` on iOS and cannot distinguish an unseeded scene from a hidden sidebar.
-    @ObservationIgnored var hasConfiguredChatSplitVisibility = false
+    /// Observed so `UnifiedRegularSplitShell` refreshes `showsCollapsedRail` on first seed.
+    var hasConfiguredChatSplitVisibility = false
 
     // MARK: - Window-Local Composer & Loading State
 
@@ -449,11 +485,17 @@ public final class SceneSession: Identifiable {
         selectedTab = .chat
         inspectorPresented = false
         chatInboxPresented = false
+        settingsSheetPresented = false
+        sidebarSearchPresented = false
         backgroundTasksSheet = nil
         presentedWorkItemDetailID = nil
+        chatDetailPath = []
         platformPath = []
+        platformDetailPath = []
         selectedPlatformDestination = .appearance
         agentsSelectedProfileId = nil
+        agentsCompactPath = []
+        automationsPath = []
         automationsSegment = 0
         automationsWorkItemFilter = .all
         automationsWorkspaceJid = nil
@@ -496,9 +538,18 @@ public final class SceneSession: Identifiable {
         contextResetTarget = nil
         inspectorPresented = false
         chatInboxPresented = false
+        settingsSheetPresented = false
+        sidebarSearchPresented = false
         presentedWorkItemDetailID = nil
         showWorkspaceFilesSheet = false
         backgroundTasksSheet = nil
+    }
+
+    public func pushRegularChatWorkItemDetail(id: String) {
+        let route = HCRegularChatDetailRoute.workItem(id: id)
+        if chatDetailPath.last != route {
+            chatDetailPath.append(route)
+        }
     }
 
     public func requestScrollToBottom() {
@@ -511,18 +562,37 @@ public final class SceneSession: Identifiable {
 
     public func openChatDetail() {
         selectedTab = .chat
+        if settingsSheetPresented {
+            settingsSheetPresented = false
+        }
+        if chatInboxPresented {
+            chatInboxPresented = false
+        }
         pendingOpenChatDetail = true
         openChatDetailTrigger &+= 1
     }
 
     public func openInbox() {
+        if settingsSheetPresented {
+            settingsSheetPresented = false
+        }
         selectedTab = .chat
         chatInboxPresented = true
+    }
+
+    /// Restores the underlying detail tab after presenting the regular-width Settings Sheet so
+    /// `selectedTab.didSet` treats the assignment as an internal redirect rather than an explicit
+    /// section navigation request that should dismiss the sheet.
+    func applyRegularSettingsTabRedirect(_ tab: AppTab) {
+        isReconcilingRegularSettingsTab = true
+        defer { isReconcilingRegularSettingsTab = false }
+        selectedTab = tab
     }
 
     public func openPlatformDestination(_ destination: PlatformDestination) {
         selectedTab = .platform
         selectedPlatformDestination = destination
+        platformDetailPath = []
         platformPath = HCAdaptiveNavigationPolicy.platformPath(
             opening: destination,
             rootShowsSelection: AppStore.platformRootShowsSelection
@@ -533,6 +603,9 @@ public final class SceneSession: Identifiable {
         guard !isAppLocked else {
             showQuickSwitcher = false
             return
+        }
+        if settingsSheetPresented {
+            settingsSheetPresented = false
         }
         selectedTab = .chat
         showQuickSwitcher = true

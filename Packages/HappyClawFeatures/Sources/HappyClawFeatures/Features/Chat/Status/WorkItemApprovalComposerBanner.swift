@@ -14,11 +14,22 @@ struct WorkItemApprovalComposerBanner: View {
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if canImport(UIKit)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
 
     let horizontalPadding: CGFloat
 
     @State private var pendingConfirmation: PendingAction?
     @State private var detailItem: WorkItem?
+
+    private var prefersDetailPush: Bool {
+        #if canImport(UIKit)
+        horizontalSizeClass == .regular
+        #else
+        false
+        #endif
+    }
 
     private struct PendingAction: Identifiable, Equatable {
         let item: WorkItem
@@ -142,7 +153,11 @@ struct WorkItemApprovalComposerBanner: View {
 
                 Button {
                     HCHaptics.light()
-                    detailItem = item
+                    if prefersDetailPush {
+                        scene.pushRegularChatWorkItemDetail(id: item.id)
+                    } else {
+                        detailItem = item
+                    }
                 } label: {
                     HStack(spacing: 2) {
                         Text("详情")

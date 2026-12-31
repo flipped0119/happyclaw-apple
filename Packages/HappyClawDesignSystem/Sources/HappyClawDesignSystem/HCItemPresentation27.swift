@@ -256,21 +256,51 @@ private struct HCAlertItemNoMessageModifier<Item, Actions: View>: ViewModifier {
     }
 }
 
-/// Minimizes the iOS navigation bar while scrolling down on iOS 27.0+; passes through on
+/// Explicit iOS 27+ navigation-bar scroll minimization policy.
+/// Regular-width detail screens (iPad / unfolded Duo) pass `.never` so the top title capsule
+/// never collapses onto scrolling messages; compact non-floating screens may pass `.onScrollDown`.
+public enum HCToolbarMinimizationPolicy: Equatable, Sendable {
+    case automatic
+    case onScrollDown
+    case never
+}
+
+/// Applies an explicit iOS 27.0+ navigation-bar scroll minimization policy; passes through on
 /// earlier iOS versions and non-UIKit platforms.
-public struct HCToolbarMinimizeOnScrollDownModifier: ViewModifier {
-    public init() {}
+public struct HCToolbarMinimizationModifier: ViewModifier {
+    public let policy: HCToolbarMinimizationPolicy
+
+    public init(policy: HCToolbarMinimizationPolicy) {
+        self.policy = policy
+    }
 
     public func body(content: Content) -> some View {
         #if compiler(>=6.4) && canImport(UIKit)
         if #available(iOS 27.0, *) {
-            content.toolbarMinimizationBehavior(.onScrollDown, for: .navigationBar)
+            switch policy {
+            case .automatic:
+                content.toolbarMinimizationBehavior(.automatic, for: .navigationBar)
+            case .onScrollDown:
+                content.toolbarMinimizationBehavior(.onScrollDown, for: .navigationBar)
+            case .never:
+                content.toolbarMinimizationBehavior(.never, for: .navigationBar)
+            }
         } else {
             content
         }
         #else
         content
         #endif
+    }
+}
+
+/// Minimizes the iOS navigation bar while scrolling down on iOS 27.0+; passes through on
+/// earlier iOS versions and non-UIKit platforms.
+public struct HCToolbarMinimizeOnScrollDownModifier: ViewModifier {
+    public init() {}
+
+    public func body(content: Content) -> some View {
+        content.modifier(HCToolbarMinimizationModifier(policy: .onScrollDown))
     }
 }
 
@@ -439,6 +469,11 @@ public extension View {
                 actions: actions
             )
         )
+    }
+
+    /// Configures iOS 27.0+ navigation-bar scroll minimization behavior; no-op on older OS versions and macOS.
+    func hcToolbarMinimizationBehavior(_ policy: HCToolbarMinimizationPolicy) -> some View {
+        modifier(HCToolbarMinimizationModifier(policy: policy))
     }
 
     /// Minimizes the navigation bar on downward scroll on iOS 27.0+; no-op on older OS versions and macOS.

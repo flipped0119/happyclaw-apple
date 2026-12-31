@@ -104,7 +104,7 @@ private struct RootContentContainer: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .ignoresSafeArea(.container, edges: .vertical)
             case .connected:
-                #if os(macOS)
+                #if canImport(AppKit) && !targetEnvironment(macCatalyst)
                 MacTelegramShellView()
                 #else
                 MainShellView()
@@ -158,72 +158,136 @@ private struct HCSystemSnapshotObserver: View {
     }
 }
 
-/// Window shell: the system TabView (Liquid Glass bottom tabs) in a compact-width window, the
-/// section shell (one `NavigationSplitView`, section switcher in the sidebar footer) in a
-/// regular-width one. See `HCShellChromePolicy` for why the iPad does not use the
-/// sidebar-adaptable tab bar on top of the split view.
+/// Window shell: the system TabView (Liquid Glass bottom tabs) in a compact-width window, and ONE
+/// unified `NavigationSplitView` (`UnifiedRegularSplitShell`) in any regular-width window (iPad
+/// full screen / portrait / landscape / split / Stage Manager + unfolded iPhone Duo).
 private struct MainShellView: View {
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
 
-    @State private var posture: HCDuoWindowPosture = .compact
-    @State private var wideWindowConflict = false
-    @State private var sidebarWidth = HCShellChromePolicy.sidebarColumnWidth(isiPadOnMac: HCiPadOnMacChromePolicy.isActive)
+    @State private var layoutMetrics = ShellLayoutMetrics.initial(isiPadOnMac: HCiPadOnMacChromePolicy.isActive)
     #if canImport(UIKit)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var measuredWindowSize: CGSize = .zero
 
-    // Measure outside the tabs and ignore the keyboard only on the measuring layer.
-    // Otherwise focusing the composer could change the apparent window orientation.
+    // Single quantized geometry observer (replaces 3 separate `.onGeometryChange` modifiers):
+    // ignores the keyboard on the measuring layer so focusing the composer never shifts posture,
+    // and recomputes when either window size or `horizontalSizeClass` changes across Duo fold/unfold.
     private var windowObserver: some View {
         let regular = horizontalSizeClass == .regular
-        let previous = posture
-        let hadConflict = wideWindowConflict
+        let isiPadOnMac = HCiPadOnMacChromePolicy.isActive
         return Color.clear
-            .onGeometryChange(for: HCDuoWindowPosture.self) { proxy in
-                HCDuoAdaptiveLayoutPolicy.quantizedPosture(
-                    size: proxy.size, isRegularWidth: regular, previous: previous
+            .onGeometryChange(for: CGSize.self) { proxy in
+                proxy.size
+            } action: { nextSize in
+                measuredWindowSize = nextSize
+                let next = ShellLayoutMetrics.resolve(
+                    size: nextSize,
+                    isRegularWidth: regular,
+                    isiPadOnMac: isiPadOnMac,
+                    previous: layoutMetrics
                 )
-            } action: { posture = $0 }
-            .onGeometryChange(for: Bool.self) { proxy in
-                regular && HCDuoAdaptiveLayoutPolicy.wideWindowConflict(
-                    size: proxy.size, previous: hadConflict
+                if layoutMetrics != next {
+                    layoutMetrics = next
+                }
+            }
+            .onChange(of: regular) { _, nowRegular in
+                let next = ShellLayoutMetrics.resolve(
+                    size: measuredWindowSize,
+                    isRegularWidth: nowRegular,
+                    isiPadOnMac: isiPadOnMac,
+                    previous: layoutMetrics
                 )
-            } action: { wideWindowConflict = $0 }
-            .onGeometryChange(for: HCShellChromePolicy.ColumnWidth.self) { proxy in
-                HCShellChromePolicy.sidebarColumnWidth(
-                    isiPadOnMac: HCiPadOnMacChromePolicy.isActive,
-                    containerWidth: proxy.size.width
-                )
-            } action: { sidebarWidth = $0 }
+                if layoutMetrics != next {
+                    layoutMetrics = next
+                }
+            }
             .ignoresSafeArea()
             .allowsHitTesting(false)
     }
     #endif
 
-    var body: some View {
-        HCSectionShell(content: tabContent, fallback: tabView)
-            .tint(palette.accent)
-            #if canImport(UIKit)
-            .background { windowObserver }
-            #endif
-            .onChange(of: scene.selectedTab) { _, newTab in
-                if newTab == .workspaces {
-                    scene.selectedTab = .chat
-                    return  // the redirect fires this handler again; buzz once
-                }
-                HCHaptics.light()
-            }
-            .task {
-                await ChatFirstUsePrewarm.shared.runIfNeeded()
-            }
+    private var isRegularWidth: Bool {
+        #if canImport(UIKit)
+        horizontalSizeClass == .regular
+        #else
+        true
+        #endif
     }
 
-    private func tabContent(_ tab: AppTab) -> AnyView {
+    private var usesSectionShell: Bool {
+        HCShellChromePolicy.usesSectionShell(isRegularWidth: isRegularWidth)
+    }
+
+    var body: some View {
+        Group {
+            if usesSectionShell {
+                UnifiedRegularSplitShell(layoutMetrics: layoutMetrics)
+            } else {
+                tabView()
+            }
+        }
+        .tint(palette.accent)
+        #if canImport(UIKit)
+        .background { windowObserver }
+        #endif
+        .onChange(of: usesSectionShell) { wasRegular, nowRegular in
+            // Preserve Settings and Agents deep navigation routes across compact ⇄ regular transitions.
+            let nextPlatform = HCAdaptiveNavigationPolicy.transitionPlatformState(
+                toRegular: nowRegular,
+                compactPath: scene.platformPath,
+                splitSelection: scene.selectedPlatformDestination,
+                detailPath: scene.platformDetailPath
+            )
+            scene.platformPath = nextPlatform.compactPath
+            scene.selectedPlatformDestination = nextPlatform.splitSelection
+            scene.platformDetailPath = nextPlatform.detailPath
+
+            let nextAgent = HCAdaptiveNavigationPolicy.transitionAgentSelection(
+                toRegular: nowRegular,
+                compactPath: scene.agentsCompactPath,
+                selectedProfileId: scene.agentsSelectedProfileId
+            )
+            scene.agentsCompactPath = nextAgent.compactPath
+            scene.agentsSelectedProfileId = nextAgent.selectedProfileId
+
+            if wasRegular && !nowRegular {
+                // Closing regular Settings Sheet when collapsing to compact switches cleanly to the Settings tab.
+                if scene.settingsSheetPresented {
+                    scene.settingsSheetPresented = false
+                    scene.selectedTab = .platform
+                }
+                if scene.inspectorPresented {
+                    scene.inspectorPresented = false
+                }
+                if !scene.chatDetailPath.isEmpty {
+                    scene.chatDetailPath = []
+                }
+            } else if !wasRegular && nowRegular {
+                if HCShellChromePolicy.section(for: scene.selectedTab) == .platform {
+                    scene.settingsSheetPresented = true
+                    scene.applyRegularSettingsTabRedirect(.chat)
+                }
+            }
+        }
+        .onChange(of: scene.selectedTab) { _, newTab in
+            if newTab == .workspaces {
+                scene.selectedTab = .chat
+                return  // the redirect fires this handler again; buzz once
+            }
+            HCHaptics.light()
+        }
+        .task {
+            await ChatFirstUsePrewarm.shared.runIfNeeded()
+        }
+    }
+
+    private func compactTabContent(_ tab: AppTab) -> AnyView {
         // Erase the top-level section type at the tab stage boundary so unoptimized Debug builds
         // do not stack-allocate all four section view hierarchies on one main-thread frame.
         switch tab {
         case .chat, .workspaces:
-            AnyView(ChatWorkbenchView(posture: posture, wideWindowConflict: wideWindowConflict, sidebarWidth: sidebarWidth))
+            AnyView(CompactChatWorkbenchView())
         case .agents: AnyView(AgentsFeatureView())
         case .automations: AnyView(AutomationsFeatureView())
         case .platform: AnyView(PlatformHubView())
@@ -235,7 +299,7 @@ private struct MainShellView: View {
 
         return TabView(selection: $bindableScene.selectedTab) {
             ForEach(HCShellChromePolicy.sectionTabs) { tab in
-                Tab(tab.title, systemImage: tab.systemImage, value: tab) { tabContent(tab) }
+                Tab(tab.title, systemImage: tab.systemImage, value: tab) { compactTabContent(tab) }
             }
         }
         .tabViewStyle(.sidebarAdaptable)
@@ -245,304 +309,76 @@ private struct MainShellView: View {
 
 private typealias CompactChatRoute = HCAdaptiveNavigationPolicy.CompactChatStackRoute
 
-/// Adaptive Chat workbench:
-/// - Compact width (iPhone / folded Duo 5.4"): uses native `NavigationStack` + `.navigationDestination`
-///   with `.toolbar(.hidden, for: .tabBar)` so pushing a conversation hides the bottom tab bar cleanly
-///   and popping back restores it reliably with zero `UISplitViewController` compact-mode instability.
-/// - Regular width (iPad / unfolded Duo 7.6" / macOS): uses native `NavigationSplitView` + trailing Inspector.
-private struct ChatWorkbenchView: View {
-    let posture: HCDuoWindowPosture
-    let wideWindowConflict: Bool
-    let sidebarWidth: HCShellChromePolicy.ColumnWidth
-
-    private var activeRoute: HCAdaptiveNavigationPolicy.ChatRouteKey? {
-        guard let ws = scene.selectedWorkspaceJid, let sid = scene.selectedSessionId else { return nil }
-        return .init(workspaceJid: ws, sessionId: sid)
-    }
-
-    private var splitContext: HCDuoAdaptiveLayoutPolicy.SplitContext {
-        .init(posture: posture, selection: activeRoute)
-    }
-
-    private var hidesTabBar: Bool {
-        HCDuoAdaptiveLayoutPolicy.hidesBottomTabBarInChat(
-            posture: posture, hasActiveSession: activeRoute != nil, wideWindowConflict: wideWindowConflict
-        )
-    }
-
-    @Environment(AppEnvironment.self) private var environment
-    @Environment(AppStore.self) private var store
+/// Compact-width Chat workbench (iPhone / folded Duo 5.4" / iPad Slide Over):
+/// uses native `NavigationStack` + `.navigationDestination` with `.toolbar(.hidden, for: .tabBar)`
+/// so pushing a conversation hides the bottom tab bar cleanly and popping back restores it reliably.
+private struct CompactChatWorkbenchView: View {
     @Environment(SceneSession.self) private var scene
-    @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    #if canImport(UIKit)
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    #endif
-
     @State private var preferredCompactColumn: NavigationSplitViewColumn = .detail
     @State private var compactPath: [CompactChatRoute] = []
     @State private var didSeedInitialCompactRoute = false
-    @State private var liveDragSidebarWidth: CGFloat? = nil
-    @State private var isCollapsedToIconRail = false
-    /// Launch arguments apply once per process: the section shell remounts this view on every
-    /// switch back to 对话.
+    /// Launch arguments apply once per process.
     @MainActor private static var didApplyLaunchArgs = false
-
-    private var isRegularWidth: Bool {
-        #if canImport(UIKit)
-        horizontalSizeClass == .regular
-        #else
-        true
-        #endif
-    }
-
-    private var trailingActionRailEdge: HorizontalEdge? {
-        HCDuoAdaptiveLayoutPolicy.trailingActionRailEdge(
-            enabledInPreferences: environment.preferences.appearance.duoTrailingActionRail,
-            posture: posture,
-            toolbarVerticalEdge: toolbarVerticalEdge,
-            isMac: HCPlatform.isMac
-        )
-    }
-
-    private var showsTrailingActionRail: Bool {
-        trailingActionRailEdge != nil
-    }
-
-    private var persistedRegularSidebarWidth: Double? {
-        environment.preferences.appearance.regularSidebarWidth
-    }
-
-    private var activeSidebarWidth: CGFloat {
-        if let liveDragSidebarWidth {
-            return liveDragSidebarWidth
-        }
-        return HCDuoAdaptiveLayoutPolicy.resolvedDraggableSidebarWidth(
-            savedWidth: persistedRegularSidebarWidth,
-            fallback: sidebarWidth.ideal
-        )
-    }
-
-    private var effectiveSplitColumnWidth: HCShellChromePolicy.ColumnWidth {
-        if let liveDragSidebarWidth {
-            return .init(min: liveDragSidebarWidth, ideal: liveDragSidebarWidth, max: liveDragSidebarWidth)
-        }
-        if let saved = persistedRegularSidebarWidth {
-            let clamped = HCDuoAdaptiveLayoutPolicy.clampedDraggableSidebarWidth(CGFloat(saved))
-            return .init(min: clamped, ideal: clamped, max: clamped)
-        }
-        return sidebarWidth
-    }
-
-    private var isSidebarColumnCurrentlyVisible: Bool {
-        isRegularWidth && !isCollapsedToIconRail && scene.chatSplitVisibility != .detailOnly
-    }
-
-    private var targetNewSessionWorkspaceJid: String? {
-        HCDuoAdaptiveLayoutPolicy.resolvedRailNewSessionWorkspaceJid(
-            feedTargetWorkspaceJid: scene.conversationFeedModel?.activeTargetWorkspace?.jid,
-            sceneSelectedWorkspaceJid: scene.selectedWorkspace?.jid,
-            storeSelectedWorkspaceJid: store.selectedWorkspace?.jid,
-            firstWorkspaceJid: store.workspaces.first?.jid
-        )
-    }
-
-    private var canCreateSessionFromRail: Bool {
-        !store.isCreatingSession && targetNewSessionWorkspaceJid != nil
-    }
-
-    private func triggerNewSessionFromRail() {
-        guard canCreateSessionFromRail, let jid = targetNewSessionWorkspaceJid else { return }
-        scene.newSessionWorkspaceJid = jid
-    }
-
-    private func triggerSearchFromRail() {
-        scene.commandPaletteSearchOnly = true
-        scene.commandPalettePresented = true
-    }
-
-    /// Regular width: `HCSectionShell` replaces the TabView, so the chat sidebar footer carries
-    /// the section switcher.
-    private var usesSectionShell: Bool {
-        HCShellChromePolicy.usesSectionShell(isRegularWidth: isRegularWidth)
-    }
-
     var body: some View {
         @Bindable var bindableScene = scene
 
-        Group {
-            if !isRegularWidth {
-                NavigationStack(path: $compactPath) {
-                    WorkspaceSessionSidebarView(
-                        preferredCompactColumn: $preferredCompactColumn,
-                        onOpenCompactSession: { wsJid, sid in
-                            // Select before pushing: the chat's first frame (and the push transition)
-                            // must already show this session, not the previous one or nothing.
-                            let target = CompactChatRoute.session(.init(workspaceJid: wsJid, sessionId: sid))
-                            let willPushDetail = compactPath.last != target
-                            scene.openCompactSessionFromUserAction(
-                                workspaceJid: wsJid,
-                                sessionId: sid,
-                                willPushNavigationDetail: willPushDetail
-                            )
-                            if willPushDetail {
-                                compactPath = [target]
-                            }
-                        }
+        NavigationStack(path: $compactPath) {
+            WorkspaceSessionSidebarView(
+                preferredCompactColumn: $preferredCompactColumn,
+                onOpenCompactSession: { wsJid, sid in
+                    // Select before pushing: the chat's first frame (and the push transition)
+                    // must already show this session, not the previous one or nothing.
+                    let target = CompactChatRoute.session(.init(workspaceJid: wsJid, sessionId: sid))
+                    let willPushDetail = compactPath.last != target
+                    scene.openCompactSessionFromUserAction(
+                        workspaceJid: wsJid,
+                        sessionId: sid,
+                        willPushNavigationDetail: willPushDetail
                     )
-                    .navigationDestination(for: CompactChatRoute.self) { route in
-                        switch route {
-                        case let .session(key):
-                            ChatFeatureView()
-                                #if canImport(UIKit)
-                                .toolbar(.hidden, for: .tabBar)
-                                #endif
-                                .task(id: "\(key.workspaceJid)#\(key.sessionId)") {
-                                    if scene.selectedWorkspaceJid != key.workspaceJid || scene.selectedSessionId != key.sessionId {
-                                        await scene.selectSession(
-                                            workspaceJid: key.workspaceJid,
-                                            sessionId: key.sessionId,
-                                            switchToChat: false
-                                        )
-                                    }
-                                }
-                        case .inbox:
-                            // 收件箱压在对话导航栈里：返回回到对话页，不切到「平台」标签页。
-                            PendingInboxView()
-                                #if canImport(UIKit)
-                                .toolbar(.hidden, for: .tabBar)
-                                #endif
-                        }
+                    if willPushDetail {
+                        compactPath = [target]
                     }
                 }
-                .onChange(of: compactPath.isEmpty) { _, isEmpty in
-                    if isEmpty {
-                        HCInteractionTiming.cancel(.sessionOpen, scope: scene.timingScope)
-                    }
-                }
-                .sheet(isPresented: $bindableScene.inspectorPresented) {
-                    SessionInspectorView()
-                }
-            } else {
-                HStack(spacing: 0) {
-                    if isCollapsedToIconRail {
-                        DuoCollapsedIconRail(
-                            showsTrailingActionRail: showsTrailingActionRail,
-                            canCreateSession: canCreateSessionFromRail,
-                            onExpandSidebar: {
-                                withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
-                                    isCollapsedToIconRail = false
-                                    scene.chatSplitVisibility = .all
-                                }
-                            },
-                            onNewChat: triggerNewSessionFromRail,
-                            onOpenSearch: triggerSearchFromRail
-                        )
-                    }
-
-                    NavigationSplitView(
-                        columnVisibility: $bindableScene.chatSplitVisibility,
-                        preferredCompactColumn: $preferredCompactColumn
-                    ) {
-                        WorkspaceSessionSidebarView(
-                            preferredCompactColumn: $preferredCompactColumn,
-                            onOpenCompactSession: nil
-                        )
-                        .environment(\.hcIsSidebarVisible, isSidebarColumnCurrentlyVisible)
-                        .environment(\.hcDuoTrailingActionRailShown, showsTrailingActionRail)
-                        .hcSafeAreaBar(edge: .bottom, spacing: 0) {
-                            if HCShellChromePolicy.showsSidebarSectionBar(
-                                usesSectionShell: usesSectionShell,
-                                hidesChatTabBar: hidesTabBar
-                            ) {
-                                HCSectionBar(
-                                    omitsPlatform: HCDuoAdaptiveLayoutPolicy.omitsPlatformTabFromSidebarChrome(
-                                        showsTrailingActionRail: showsTrailingActionRail
-                                    )
+            )
+            .navigationDestination(for: CompactChatRoute.self) { route in
+                switch route {
+                case let .session(key):
+                    ChatFeatureView()
+                        #if canImport(UIKit)
+                        .toolbar(.hidden, for: .tabBar)
+                        #endif
+                        .task(id: "\(key.workspaceJid)#\(key.sessionId)") {
+                            if scene.selectedWorkspaceJid != key.workspaceJid || scene.selectedSessionId != key.sessionId {
+                                await scene.selectSession(
+                                    workspaceJid: key.workspaceJid,
+                                    sessionId: key.sessionId,
+                                    switchToChat: false
                                 )
                             }
                         }
-                        .overlay(alignment: .trailing) {
-                            DuoSplitDividerHandle(
-                                currentWidth: activeSidebarWidth,
-                                onDragChanged: { evaluation in
-                                    liveDragSidebarWidth = evaluation.previewWidth
-                                },
-                                onCommitWidth: { width in
-                                    liveDragSidebarWidth = nil
-                                    environment.preferences.appearance.regularSidebarWidth = Double(width)
-                                },
-                                onCollapse: {
-                                    liveDragSidebarWidth = nil
-                                    withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
-                                        isCollapsedToIconRail = true
-                                        scene.chatSplitVisibility = .detailOnly
-                                    }
-                                }
-                            )
-                        }
-                        .navigationSplitViewColumnWidth(
-                            min: effectiveSplitColumnWidth.min,
-                            ideal: effectiveSplitColumnWidth.ideal,
-                            max: effectiveSplitColumnWidth.max
-                        )
-                    } detail: {
-                        ChatFeatureView()
-                            .inspector(isPresented: $bindableScene.inspectorPresented) {
-                                if scene.inspectorPresented {
-                                    SessionInspectorView()
-                                        .inspectorColumnWidth(min: 260, ideal: 300, max: 360)
-                                }
-                            }
-                    }
-                    .navigationSplitViewStyle(.balanced)
-                }
-                .coordinateSpace(.named(DuoSplitSpace.name))
-                .overlay(alignment: trailingActionRailEdge == .leading ? .bottomLeading : .bottomTrailing) {
-                    if showsTrailingActionRail {
-                        DuoTrailingActionRail(
-                            pendingInboxCount: store.pendingInboxBadgeCount,
-                            canCreateSession: canCreateSessionFromRail,
-                            onNewChat: triggerNewSessionFromRail,
-                            onSearch: triggerSearchFromRail,
-                            onSettings: { scene.selectedTab = .platform }
-                        )
-                        // Center the 48pt capsule inside the 84pt unfolded Duo landscape system side column
-                        // right beneath the clock / battery / vertical toolbar so it never overlaps the composer.
-                        .padding(.horizontal, 18)
-                        .padding(.bottom, 16)
-                        .ignoresSafeArea(.container, edges: trailingActionRailEdge == .leading ? .leading : .trailing)
-                    }
-                }
-                #if canImport(UIKit)
-                .toolbar(hidesTabBar ? .hidden : .automatic, for: .tabBar)
-                #endif
-                .onChange(of: scene.chatSplitVisibility) { _, visibility in
-                    if visibility != .detailOnly && isCollapsedToIconRail {
-                        isCollapsedToIconRail = false
-                    }
-                }
-                .sheet(isPresented: $bindableScene.chatInboxPresented) {
-                    NavigationStack {
-                        PendingInboxView()
-                            .toolbar {
-                                ToolbarItem(placement: .cancellationAction) {
-                                    Button("完成") { scene.chatInboxPresented = false }
-                                        .accessibilityIdentifier("chat-inbox-close")
-                                }
-                            }
-                    }
+                case .inbox:
+                    // 收件箱压在对话导航栈里：返回回到对话页，不切到「平台」标签页。
+                    PendingInboxView()
+                        #if canImport(UIKit)
+                        .toolbar(.hidden, for: .tabBar)
+                        #endif
                 }
             }
+        }
+        .onChange(of: compactPath.isEmpty) { _, isEmpty in
+            if isEmpty {
+                HCInteractionTiming.cancel(.sessionOpen, scope: scene.timingScope)
+            }
+        }
+        .sheet(isPresented: $bindableScene.inspectorPresented) {
+            SessionInspectorView()
         }
         .onAppear {
             scene.seedSelectionSynchronouslyIfPossible()
             seedInitialCompactRouteIfNeeded()
             consumePendingOpenChatDetail()
-            // Rebuilt after a size-class change (e.g. the Mac window narrowed): the regular
-            // inspector column has no compact counterpart, so don't reopen it as a sheet.
-            if !isRegularWidth, scene.inspectorPresented { scene.inspectorPresented = false }
-            if !isRegularWidth, scene.chatInboxPresented {
+            if scene.inspectorPresented { scene.inspectorPresented = false }
+            if scene.chatInboxPresented {
                 compactPath = HCAdaptiveNavigationPolicy.compactChatPath(compactPath, inboxPresented: true)
             }
         }
@@ -550,13 +386,11 @@ private struct ChatWorkbenchView: View {
             seedInitialCompactRouteIfNeeded()
         }
         .onChange(of: scene.chatInboxPresented) { _, presented in
-            guard !isRegularWidth else { return }
             let next = HCAdaptiveNavigationPolicy.compactChatPath(compactPath, inboxPresented: presented)
             if next != compactPath { compactPath = next }
         }
         .onChange(of: compactPath) { _, path in
             // 用户从收件箱返回（系统返回按钮或侧滑）时同步收起状态。
-            guard !isRegularWidth else { return }
             let presented = HCAdaptiveNavigationPolicy.inboxPresented(
                 afterCompactPathChange: path,
                 currentlyPresented: scene.chatInboxPresented
@@ -571,39 +405,6 @@ private struct ChatWorkbenchView: View {
                 consumePendingOpenChatDetail()
             }
         }
-        #if canImport(UIKit)
-        // Observe outside the conditional so the previous context survives a fold.
-        .onChange(of: splitContext, initial: true) { old, new in
-            if isRegularWidth, let update = HCDuoAdaptiveLayoutPolicy.splitVisibilityUpdate(
-                from: old, to: new, hasConfiguredVisibility: scene.hasConfiguredChatSplitVisibility
-            ) {
-                let firstSeed = !scene.hasConfiguredChatSplitVisibility
-                scene.hasConfiguredChatSplitVisibility = true
-                if firstSeed || scene.chatSplitVisibility != update {
-                    scene.chatSplitVisibility = update
-                }
-            }
-        }
-        .onChange(of: isRegularWidth) { wasRegular, regular in
-            if !regular {
-                liveDragSidebarWidth = nil
-                isCollapsedToIconRail = false
-            }
-            let next = HCAdaptiveNavigationPolicy.transitionChatPresentation(
-                fromRegular: wasRegular,
-                toRegular: regular,
-                compactPath: compactPath,
-                activeRoute: activeRoute,
-                inboxPresented: scene.chatInboxPresented,
-                inspectorPresented: scene.inspectorPresented
-            )
-            if scene.inspectorPresented != next.inspectorPresented {
-                scene.inspectorPresented = next.inspectorPresented
-            }
-            compactPath = next.compactPath
-            if !compactPath.isEmpty { didSeedInitialCompactRoute = true }
-        }
-        #endif
         .task {
             guard !Self.didApplyLaunchArgs else { return }
             Self.didApplyLaunchArgs = true
@@ -619,7 +420,7 @@ private struct ChatWorkbenchView: View {
     }
 
     private func seedInitialCompactRouteIfNeeded() {
-        guard !isRegularWidth, !didSeedInitialCompactRoute else { return }
+        guard !didSeedInitialCompactRoute else { return }
         guard let wsJid = scene.selectedWorkspaceJid, let sid = scene.selectedSessionId else { return }
         didSeedInitialCompactRoute = true
         if compactPath.isEmpty {
@@ -628,8 +429,7 @@ private struct ChatWorkbenchView: View {
     }
 
     private func pushActiveSessionInCompact() {
-        guard !isRegularWidth,
-              let wsJid = scene.selectedWorkspaceJid,
+        guard let wsJid = scene.selectedWorkspaceJid,
               let sid = scene.selectedSessionId else { return }
         didSeedInitialCompactRoute = true
         let route = CompactChatRoute.session(.init(workspaceJid: wsJid, sessionId: sid))

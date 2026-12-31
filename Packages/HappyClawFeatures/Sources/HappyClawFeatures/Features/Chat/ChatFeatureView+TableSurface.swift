@@ -69,8 +69,8 @@ extension ChatFeatureView {
         }
         return AnyView(
             content
-                .padding(.horizontal, horizontalPadding)
                 .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
+                .padding(.horizontal, horizontalPadding)
                 .frame(maxWidth: .infinity)
         )
     }

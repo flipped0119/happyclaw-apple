@@ -36,6 +36,10 @@ extension SessionsListContentView {
     }
 
     var showsScopeHeader: Bool { toolbarLayout.scopeTitlePlacement == .sidebarHeader }
+    /// Compact iPhone shows avatar + More menu in the top bar; the regular unified sidebar moves
+    /// avatar/settings to the single bottom footer row and secondary actions into `scopeTitleMenu`,
+    /// leaving only the system collapse toggle and pinned New Session button in the top bar.
+    var showsTopBarAvatarAndMoreMenu: Bool { usesCardFeed && !isSidebarColumn }
 
     /// Hoists `#available` out of `@ToolbarContentBuilder` to avoid Xcode 27.2 Release `-O`
     /// `ToolbarContentBuilder.buildLimitedAvailability` link failures (see `ChatTraceStyle.swift`).
@@ -60,9 +64,8 @@ extension SessionsListContentView {
 
     #if compiler(>=6.4)
     /// SDK 27.0+ toolbar: pins the new-session action trailing on UIKit so narrow iPhone Duo /
-    /// iPad split sidebars never overflow it, removes margins around the leading avatar, and
-    /// prioritizes the avatar and scope title above secondary actions while preserving
-    /// `chat-list-more-menu` and all other accessibility identifiers (no duplicate system overflow).
+    /// iPad split sidebars never overflow it. In the regular unified sidebar, only the system
+    /// sidebar toggle and pinned New Session button occupy the top bar.
     @available(iOS 27.0, macOS 27.0, *)
     @ToolbarContentBuilder
     var conversationListToolbar27: some ToolbarContent {
@@ -70,7 +73,7 @@ extension SessionsListContentView {
         let secondaryBarItems = layout.barItems.filter { $0 != .action(.newSession) }
         let hasNewSessionBarItem = layout.barItems.contains(.action(.newSession))
 
-        if usesCardFeed {
+        if showsTopBarAvatarAndMoreMenu {
             ToolbarItem(placement: .navigation) {
                 accountAvatarButton
             }
@@ -84,9 +87,9 @@ extension SessionsListContentView {
             }
             .visibilityPriority(.high)
         }
-        if usesCardFeed || !secondaryBarItems.isEmpty {
+        if showsTopBarAvatarAndMoreMenu || !secondaryBarItems.isEmpty {
             ToolbarItemGroup(placement: .primaryAction) {
-                if usesCardFeed {
+                if showsTopBarAvatarAndMoreMenu {
                     moreActionsMenu(layout)
                 }
                 ForEach(secondaryBarItems, id: \.self) { item in
@@ -104,7 +107,7 @@ extension SessionsListContentView {
                 conversationListActionButton(.newSession, inBar: true)
             }
             #else
-            if usesCardFeed || !secondaryBarItems.isEmpty {
+            if showsTopBarAvatarAndMoreMenu || !secondaryBarItems.isEmpty {
                 ToolbarSpacer(.fixed, placement: .primaryAction)
             }
             ToolbarItem(placement: .primaryAction) {
@@ -123,7 +126,7 @@ extension SessionsListContentView {
         let secondaryBarItems = layout.barItems.filter { $0 != .action(.newSession) }
         let hasNewSessionBarItem = layout.barItems.contains(.action(.newSession))
 
-        if usesCardFeed {
+        if showsTopBarAvatarAndMoreMenu {
             ToolbarItem(placement: .navigation) {
                 accountAvatarButton
             }
@@ -134,9 +137,9 @@ extension SessionsListContentView {
                 scopeTitleMenu(layout, style: .bar)
             }
         }
-        if usesCardFeed || !secondaryBarItems.isEmpty {
+        if showsTopBarAvatarAndMoreMenu || !secondaryBarItems.isEmpty {
             ToolbarItemGroup(placement: .primaryAction) {
-                if usesCardFeed {
+                if showsTopBarAvatarAndMoreMenu {
                     moreActionsMenu(layout)
                 }
                 ForEach(secondaryBarItems, id: \.self) { item in
@@ -147,7 +150,7 @@ extension SessionsListContentView {
                 }
             }
         }
-        if hasNewSessionBarItem && (usesCardFeed || !secondaryBarItems.isEmpty) {
+        if hasNewSessionBarItem && (showsTopBarAvatarAndMoreMenu || !secondaryBarItems.isEmpty) {
             ToolbarSpacer(.fixed, placement: .primaryAction)
         }
         if hasNewSessionBarItem {
@@ -160,7 +163,7 @@ extension SessionsListContentView {
     @ToolbarContentBuilder
     var conversationListToolbar: some ToolbarContent {
         let layout = toolbarLayout
-        if usesCardFeed {
+        if showsTopBarAvatarAndMoreMenu {
             ToolbarItem(placement: .navigation) {
                 accountAvatarButton
             }
@@ -171,7 +174,7 @@ extension SessionsListContentView {
             }
         }
         ToolbarItemGroup(placement: .primaryAction) {
-            if usesCardFeed {
+            if showsTopBarAvatarAndMoreMenu {
                 moreActionsMenu(layout)
             }
             ForEach(layout.barItems, id: \.self) { item in
@@ -251,15 +254,15 @@ extension SessionsListContentView {
         .accessibilityIdentifier("chat-list-more-menu")
     }
 
-    enum ScopeTitleStyle { case bar, header }
+    enum ScopeTitleStyle { case bar, header, compactPill }
 
     func scopeTitleMenu(_ layout: HCConversationListToolbarLayout, style: ScopeTitleStyle) -> some View {
         let title = showWorkspaceDirectoryMode ? "工作区" : feedModel.scopeTitle
         let scope: SessionFeed.Scope? = showWorkspaceDirectoryMode ? nil : feedModel.scope
         return WorkspaceScopeTrigger(
             store: store, scene: scene, feed: feedModel, scope: scope, sidebar: isSidebarColumn,
-            extraActions: usesCardFeed ? [] : layout.overflowActions.filter {
-                $0 != .layoutToggle && $0 != .newWorkspace && ($0 != .workspaceFiles || activeTargetWorkspaceForNewSession != nil)
+            extraActions: showsTopBarAvatarAndMoreMenu ? [] : layout.overflowActions.filter {
+                $0 != .layoutToggle && $0 != .inbox && ($0 != .workspaceFiles || activeTargetWorkspaceForNewSession != nil)
             },
             perform: { action in
                 switch action {
@@ -308,6 +311,25 @@ extension SessionsListContentView {
                 }
                 .frame(minHeight: 36)
                 .contentShape(Rectangle())
+            case .compactPill:
+                HStack(spacing: 4) {
+                    Text(title)
+                        .hcFont(.caption, weight: .semibold)
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if hasAttention {
+                        Circle().fill(palette.accent).frame(width: 6, height: 6).fixedSize()
+                    }
+                    Image(systemName: "chevron.down")
+                        .hcFont(.micro, weight: .semibold)
+                        .foregroundStyle(palette.textMuted)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .frame(maxWidth: 112, minHeight: 32)
+                .background(Capsule().fill(palette.surface.opacity(0.8)))
+                .contentShape(Capsule())
             }
         }
     }

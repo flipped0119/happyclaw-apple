@@ -55,6 +55,45 @@ public enum HCDuoAdaptiveLayoutPolicy: Equatable, Sendable {
         return size.width < sidebar.min + 400 + clearance || size.height < 440 + clearance
     }
 
+    /// Container widths below this threshold auto-collapse the leading sidebar when the trailing
+    /// Inspector opens, ensuring the main chat reading column never gets squeezed below 400pt.
+    public static let inspectorSidebarProtectionWidthThreshold: CGFloat = 1100
+
+    public static func shouldCollapseSidebarForInspector(
+        containerWidth: CGFloat,
+        isRegularWidth: Bool,
+        inspectorPresented: Bool,
+        currentVisibility: NavigationSplitViewVisibility
+    ) -> Bool {
+        guard isRegularWidth,
+              inspectorPresented,
+              containerWidth.isFinite,
+              containerWidth > 0,
+              containerWidth < inspectorSidebarProtectionWidthThreshold else {
+            return false
+        }
+        return currentVisibility != .detailOnly
+    }
+
+    /// Mirror of `shouldCollapseSidebarForInspector`: when a narrow regular window (< 1100pt)
+    /// explicitly re-expands the leading sidebar while the trailing Inspector is open, dismiss
+    /// the Inspector so the central chat column never gets squeezed below 400pt.
+    public static func shouldDismissInspectorForSidebarExpansion(
+        containerWidth: CGFloat,
+        isRegularWidth: Bool,
+        inspectorPresented: Bool,
+        nextVisibility: NavigationSplitViewVisibility
+    ) -> Bool {
+        guard isRegularWidth,
+              inspectorPresented,
+              containerWidth.isFinite,
+              containerWidth > 0,
+              containerWidth < inspectorSidebarProtectionWidthThreshold else {
+            return false
+        }
+        return nextVisibility != .detailOnly
+    }
+
     public static func preferredSplitColumnVisibility(
         posture: HCDuoWindowPosture, hasActiveSession: Bool
     ) -> NavigationSplitViewVisibility {
