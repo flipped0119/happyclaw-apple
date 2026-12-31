@@ -21,16 +21,17 @@ final class HappyClawSmokeUITests: XCTestCase {
         app.launchArguments = ["--demo"]
         app.launch()
 
-        // 1. Verify initial chat detail renders minimalist toolbar (workspace files + more menu) and hides bottom tab bar.
-        let filesBtn = app.buttons["工作区文件与 Git 变更"]
-        XCTAssertTrue(filesBtn.waitForExistence(timeout: 12), "Initial chat toolbar '工作区文件与 Git 变更' must appear")
+        // 1. Verify initial chat detail renders default compact floating corner chrome (top-left capsule
+        //    + bottom-right attach/compose capsule, zero standalone New Session clutter) and hides tab bar.
+        XCTAssertTrue(app.chatChromeAnchor.waitForExistence(timeout: 12), "Initial compact chat chrome must appear")
+        XCTAssertTrue(app.buttons["compact-floating-context"].waitForExistence(timeout: 5), "Compact context usage ring button must appear")
         XCTAssertTrue(app.buttons["更多会话操作"].waitForExistence(timeout: 5), "Chat overflow menu button must appear")
-        XCTAssertTrue(app.buttons["切换工作区与会话"].waitForExistence(timeout: 5), "Workspace switcher pill must appear in chat")
-        XCTAssertFalse(app.buttons["新建会话"].exists, "Standalone '新建会话' button must not clutter single-chat toolbar")
+        XCTAssertTrue(app.buttons["compact-floating-compose"].waitForExistence(timeout: 5), "Compact floating compose expand button must appear")
+        XCTAssertFalse(app.buttons["新建会话"].exists, "Standalone '新建会话' button must not clutter single-chat chrome")
 
         // 2. Navigate back to the workspace/session list and assert the bottom TabBar restores.
-        let backButton = app.navigationBars.buttons.element(boundBy: 0)
-        XCTAssertTrue(backButton.waitForExistence(timeout: 5), "Back button must exist on pushed chat detail")
+        let backButton = app.waitForChatBackButton(timeout: 5)
+        XCTAssertTrue(backButton.exists, "Back button must exist on pushed chat detail")
         backButton.tap()
 
         let tabBar = app.tabBars.firstMatch
@@ -49,12 +50,12 @@ final class HappyClawSmokeUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(sessionRows.count, 2, "Demo mode must provide multiple session rows")
         targetSession.tap()
 
-        XCTAssertTrue(app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 8), "ChatFeatureView must render after tapping a session row")
+        XCTAssertTrue(app.chatChromeAnchor.waitForExistence(timeout: 8), "ChatFeatureView must render after tapping a session row")
         XCTAssertEqual(app.state, .runningForeground, "App must stay in foreground after tapping into a session")
 
         // 4. Return to conversation list and assert all 4 tabs + Theme Gallery + Voice Settings work.
-        let backFromSession = app.navigationBars.buttons.element(boundBy: 0)
-        XCTAssertTrue(backFromSession.waitForExistence(timeout: 5), "Back button must exist after tapping into session")
+        let backFromSession = app.waitForChatBackButton(timeout: 5)
+        XCTAssertTrue(backFromSession.exists, "Back button must exist after tapping into session")
         backFromSession.tap()
         XCTAssertTrue(tabBar.waitForExistence(timeout: 6), "Bottom tab bar must restore after popping session")
 
@@ -224,8 +225,8 @@ final class HappyClawSmokeUITests: XCTestCase {
                 showSidebar.tap()
             }
         } else {
-            let backButton = app.navigationBars.buttons.element(boundBy: 0)
-            XCTAssertTrue(backButton.waitForExistence(timeout: 5), "Back button must exist on pushed chat detail")
+            let backButton = app.waitForChatBackButton(timeout: 5)
+            XCTAssertTrue(backButton.exists, "Back button must exist on pushed chat detail")
             backButton.tap()
         }
         XCTAssertTrue(sidebarBar.waitForExistence(timeout: 6), "Conversation sidebar must appear")
@@ -281,5 +282,27 @@ final class HappyClawSmokeUITests: XCTestCase {
             "First workspace cell (\(homeCell.frame)) must not overlap search field (\(searchField.frame)) \(context)"
         )
         return homeCell
+    }
+
+    @MainActor
+    func testClassicChatChromePreferenceOffRetainsNavigationToolbar() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "Compact chrome preference-off check targets iPhone")
+
+        let app = XCUIApplication.happyClaw()
+        app.launchArguments = ["--demo", "--ui-classic-chat-chrome"]
+        app.launch()
+
+        XCTAssertTrue(
+            app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 12),
+            "Disabling compact floating chrome must retain the classic workspace-files toolbar button"
+        )
+        XCTAssertTrue(app.buttons["更多会话操作"].waitForExistence(timeout: 5), "Classic overflow menu button must appear")
+        XCTAssertTrue(app.buttons["切换工作区与会话"].waitForExistence(timeout: 5), "Classic workspace switcher pill must appear")
+        XCTAssertFalse(app.buttons["compact-floating-compose"].exists, "Compact floating pill must stay hidden when preference is off")
+
+        let backButton = app.navigationBars.buttons.element(boundBy: 0)
+        XCTAssertTrue(backButton.waitForExistence(timeout: 5), "Classic navigation bar back button must exist")
+        backButton.tap()
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 6), "Bottom tab bar must reappear on list")
     }
 }

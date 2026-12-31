@@ -364,7 +364,7 @@ final class ShareModel {
 
     private static func loadDownsampledImage(_ provider: NSItemProvider, type: String) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
-            _ = provider.loadFileRepresentation(forTypeIdentifier: type) { url, error in
+            _ = provider.loadFileRepresentation(forTypeIdentifier: type) { @Sendable url, error in
                 guard let url else {
                     continuation.resume(throwing: error ?? ShareError.message("无法读取图片"))
                     return

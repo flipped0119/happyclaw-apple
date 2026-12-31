@@ -397,6 +397,8 @@ public struct ChatCollectionListModel {
     /// Stable mapping between `ChatMessage.id` and `ChatRowKeys` diffable item keys (`sendKey`).
     public var rowKeyByMessageId: [String: String] = [:]
     public var messageIdByRowKey: [String: String] = [:]
+    /// Extra top scroll room below the status bar when compact floating corner chrome replaces the nav bar.
+    public var extraTopInset: CGFloat = 0
 
     public init(
         itemIDs: [ChatCollectionItemID],
@@ -405,7 +407,8 @@ public struct ChatCollectionListModel {
         column: ChatCollectionColumn,
         foldRequest: ChatCollectionFoldRequest? = nil,
         rowKeyByMessageId: [String: String] = [:],
-        messageIdByRowKey: [String: String] = [:]
+        messageIdByRowKey: [String: String] = [:],
+        extraTopInset: CGFloat = 0
     ) {
         self.itemIDs = itemIDs
         self.content = content
@@ -414,6 +417,7 @@ public struct ChatCollectionListModel {
         self.foldRequest = foldRequest
         self.rowKeyByMessageId = rowKeyByMessageId
         self.messageIdByRowKey = messageIdByRowKey
+        self.extraTopInset = extraTopInset
     }
 }
 
@@ -430,6 +434,14 @@ public struct ChatCollectionCallbacks {
     public var resignComposerOnTap: () -> Bool
     /// Invoked once when the underlying `ChatMessageCollectionView` attaches to the coordinator.
     public var collectionViewDidAttach: ((ChatMessageCollectionView) -> Void)? = nil
+    /// Reports interactive vertical drag deltas `(deltaY, isUserDragging)` for compact floating chrome
+    /// auto-collapse debouncing without forcing outer view redraws on every scroll frame.
+    public var onUserVerticalDrag: ((CGFloat, Bool) -> Void)? = nil
+    /// Reports when the `loadOlder` sentinel row moves off screen so upward paging quota resets.
+    public var loadOlderDidDisappear: (() -> Void)? = nil
+    /// Reports when distance from the newest edge crosses `HCChatScrollRecoveryPolicy.streamingGlanceThreshold`
+    /// even if the coarse bottom bucket did not change.
+    public var streamingGlanceThresholdCrossed: (() -> Void)? = nil
 
     public init(
         scrollPhaseChanged: @escaping (HCChatScrollPolicy.ScrollPhaseKind, HCChatScrollPolicy.ScrollPhaseKind) -> Void,
@@ -438,7 +450,10 @@ public struct ChatCollectionCallbacks {
         loadOlderBecameVisible: @escaping () -> Void,
         isFollowingBottom: @escaping () -> Bool,
         resignComposerOnTap: @escaping () -> Bool,
-        collectionViewDidAttach: ((ChatMessageCollectionView) -> Void)? = nil
+        collectionViewDidAttach: ((ChatMessageCollectionView) -> Void)? = nil,
+        onUserVerticalDrag: ((CGFloat, Bool) -> Void)? = nil,
+        loadOlderDidDisappear: (() -> Void)? = nil,
+        streamingGlanceThresholdCrossed: (() -> Void)? = nil
     ) {
         self.scrollPhaseChanged = scrollPhaseChanged
         self.bucketChanged = bucketChanged
@@ -447,6 +462,9 @@ public struct ChatCollectionCallbacks {
         self.isFollowingBottom = isFollowingBottom
         self.resignComposerOnTap = resignComposerOnTap
         self.collectionViewDidAttach = collectionViewDidAttach
+        self.onUserVerticalDrag = onUserVerticalDrag
+        self.loadOlderDidDisappear = loadOlderDidDisappear
+        self.streamingGlanceThresholdCrossed = streamingGlanceThresholdCrossed
     }
 
     public static let inert = ChatCollectionCallbacks(
@@ -456,7 +474,10 @@ public struct ChatCollectionCallbacks {
         loadOlderBecameVisible: {},
         isFollowingBottom: { false },
         resignComposerOnTap: { false },
-        collectionViewDidAttach: nil
+        collectionViewDidAttach: nil,
+        onUserVerticalDrag: nil,
+        loadOlderDidDisappear: nil,
+        streamingGlanceThresholdCrossed: nil
     )
 }
 
@@ -498,6 +519,13 @@ public struct ChatCollectionList: UIViewRepresentable {
     }
 
     public func updateUIView(_ view: ChatMessageCollectionView, context: Context) {
+        if abs(view.contentInset.top - model.extraTopInset) > 0.5 {
+            let wasAtTop = view.contentOffset.y <= -view.adjustedContentInset.top + 1
+            view.contentInset.top = model.extraTopInset
+            if wasAtTop {
+                view.contentOffset.y = -view.adjustedContentInset.top
+            }
+        }
         context.coordinator.callbacks = callbacks
         context.coordinator.update(model: model, environment: context.environment)
     }

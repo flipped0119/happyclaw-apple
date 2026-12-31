@@ -253,7 +253,7 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
         let app = XCUIApplication.happyClaw()
         app.launchArguments = Self.launchArgs + extra
         app.launch()
-        XCTAssertTrue(app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 30), "Demo chat must render")
+        XCTAssertTrue(app.chatChromeAnchor.waitForExistence(timeout: 30), "Demo chat must render")
         XCTAssertTrue(app.chatMessageList.waitForExistence(timeout: 20), "Message list must exist")
         return app
     }
@@ -341,9 +341,11 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
     private func visibleBand(_ app: XCUIApplication) -> (top: CGFloat, bottom: CGFloat) {
         let list = app.chatMessageList.frame
         let nav = app.navigationBars.firstMatch
-        let navBottom = nav.exists ? nav.frame.maxY : list.minY
+        let compactTop = app.descendants(matching: .any).matching(identifier: "compact-floating-top-capsule").firstMatch
+        let navBottom = nav.exists ? nav.frame.maxY : (compactTop.exists ? compactTop.frame.maxY : list.minY)
         let input = app.descendants(matching: .any).matching(identifier: "chat-composer-input").firstMatch
-        let composerTop = input.exists ? input.frame.minY - 24 : list.maxY
+        let compactBottom = app.descendants(matching: .any).matching(identifier: "compact-floating-composer-capsule").firstMatch
+        let composerTop = input.exists ? input.frame.minY - 24 : (compactBottom.exists ? compactBottom.frame.minY - 12 : list.maxY)
         return (max(list.minY, navBottom) + 20, min(list.maxY, composerTop) - 20)
     }
 

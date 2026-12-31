@@ -72,7 +72,7 @@ final class HappyClawAppLockUITests: XCTestCase {
             : 0
         XCTAssertEqual(exposedMessages, 0, "Locked chat messages must be hidden from accessibility")
         // The gate disables everything behind it, and SwiftUI carries that into toolbar items.
-        let toolbarButton = app.buttons["工作区文件与 Git 变更"]
+        let toolbarButton = app.chatChromeAnchor
         XCTAssertFalse(
             toolbarButton.exists && toolbarButton.isEnabled && toolbarButton.isHittable,
             "Locked chat controls must be disabled or covered by the lock"
@@ -88,7 +88,7 @@ final class HappyClawAppLockUITests: XCTestCase {
         app.launchArguments = ["--demo", "--demo-long-history=400", "--reset-read-anchors", lockArgument]
         app.launch()
         XCTAssertTrue(
-            app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 30),
+            app.chatChromeAnchor.waitForExistence(timeout: 30),
             "Demo chat must render once the launch unlock succeeds"
         )
         return app
@@ -108,8 +108,8 @@ final class HappyClawAppLockUITests: XCTestCase {
     @MainActor
     private func assertChatHasVisibleMessage(_ app: XCUIApplication, _ context: String) {
         XCTAssertTrue(
-            app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 20),
-            "\(context): chat toolbar must be rendered (App Lock must have unlocked)"
+            app.chatChromeAnchor.waitForExistence(timeout: 20),
+            "\(context): chat chrome must be rendered (App Lock must have unlocked)"
         )
         let scroll = app.chatMessageList
         XCTAssertTrue(scroll.waitForExistence(timeout: 20), "\(context): message list must exist")

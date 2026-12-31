@@ -60,7 +60,7 @@ final class HappyClawScrollRestoreUITests: XCTestCase {
         app.launchArguments = ["--demo", "--demo-long-history=400", "--reset-read-anchors"]
         app.launch()
         XCTAssertTrue(
-            app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 30),
+            app.chatChromeAnchor.waitForExistence(timeout: 30),
             "Demo chat detail must render"
         )
 

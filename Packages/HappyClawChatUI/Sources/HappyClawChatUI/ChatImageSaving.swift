@@ -14,7 +14,7 @@ private enum PhotoLibraryBackend {
         guard status == .authorized else { return .denied }
         if let isIdentityValid, await isIdentityValid() == false { return .failed }
         do {
-            try await PHPhotoLibrary.shared().performChanges {
+            try await PHPhotoLibrary.shared().performChanges { @Sendable in
                 PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
             }
             return .saved

@@ -30,6 +30,8 @@ struct GlassChatComposer: View {
     #endif
     var isComposerFocused: Binding<Bool>
     var isKeyboardActive: Bool
+    var pendingCompactAttachAction: Binding<CompactAttachAction?> = .constant(nil)
+    var isComposerModalPresented: Binding<Bool> = .constant(false)
 
     @State var autocompleteSelection = 0
     @State var dismissedAutocompleteKey: String?
@@ -222,6 +224,14 @@ struct GlassChatComposer: View {
         return raw.components(separatedBy: "/").last ?? raw
     }
 
+    private var hasPresentedModal: Bool {
+        #if os(iOS)
+        showModelPicker || showPhotoPicker || showFileImporter || showCameraPicker || showPageEditor
+        #else
+        showModelPicker || showPhotoPicker || showFileImporter || showPageEditor
+        #endif
+    }
+
     private var remainingImageSlots: Int {
         max(1, 10 - scene.composerAttachments.count)
     }
@@ -234,17 +244,22 @@ struct GlassChatComposer: View {
     }
 
     var body: some View {
-        @Bindable var bindableScene = scene
         let streaming = runState.running
         let stopping = runState.stopping
         let queuedItems = scene.activeFollowUps
-        // Zero-allocation non-whitespace check avoids copying long drafts on every render.
-        let hasText = scene.composerText.contains { !$0.isWhitespace }
+        // Observe quantized O(1) draft boundaries instead of raw `composerText` so ordinary typing
+        // never triggers outer `GlassChatComposer.body` redraws.
+        let draftBoundaries = scene.composerDraftBoundaries
+        let hasText = !draftBoundaries.isEmpty
+        let offersPageEditor = draftBoundaries.offersPageEditor
         let hasAttachments = !scene.composerAttachments.isEmpty || !scene.composerPastedBlocks.isEmpty
         let canSend = hasText || hasAttachments
 
-        let autocompleteTrigger = activeAutocompleteTrigger
-        // Only read store skill/file catalogs when an autocomplete trigger is actually active.
+        // Only read `composerText` and store skill/file catalogs when a `/` or `@` candidate is
+        // actually present while focused.
+        let autocompleteTrigger = (draftBoundaries.hasAutocompleteCandidate && isComposerFocused.wrappedValue)
+            ? activeAutocompleteTrigger
+            : nil
         let autocompleteOptions = autocompleteTrigger.map {
             ComposerAutocompleteOverlay.choices(trigger: $0, store: store, scene: scene)
         } ?? []
@@ -280,7 +295,7 @@ struct GlassChatComposer: View {
         VStack(spacing: isKeyboardActive ? 0 : 6) {
             ComposerVoiceStatusBar(
                 voiceDictation: voiceDictation,
-                micHoldHint: micHoldHint
+                micHoldHint: nil
             )
 
             if showsAutocompleteOverlay, let autocompleteTrigger {
@@ -359,38 +374,18 @@ struct GlassChatComposer: View {
                             plusMenu(well: true)
                                 .transition(.opacity)
                         }
-                        composerTextField(
-                            text: $bindableScene.composerText,
+                        composerInputLeaf(
                             streaming: streaming,
                             stopping: stopping,
                             canSend: canSend,
                             isCapsule: isCapsule,
+                            offersPageEditor: offersPageEditor,
                             textLineLimit: textLineLimit,
                             textMinHeight: textMinHeight,
                             canNavigateAutocomplete: canNavigateAutocomplete,
                             showsAutocompleteOverlay: showsAutocompleteOverlay,
                             escapeCommandActive: escapeCommandActive
                         )
-                        .onChange(of: scene.composerText) { oldValue, newValue in
-                            autocompleteSelection = 0
-                            #if !canImport(UIKit) && canImport(AppKit)
-                            syncMacCaretSelection(for: newValue)
-                            #else
-                            if !HCComposerAutocompleteTrigger.containsTriggerCandidate(newValue) {
-                                composerCaretSelection = .endOfText
-                            }
-                            #endif
-                            dismissedAutocompleteKey = ComposerAutocompletePolicy.dismissedKey(
-                                afterTextChange: newValue,
-                                selection: composerCaretSelection,
-                                current: dismissedAutocompleteKey
-                            )
-                            voiceDictation.handleComposerTextChanged(from: oldValue, to: newValue)
-                            // A composer error clears once you type (Hermex #1695).
-                            if voiceDictation.errorMessage != nil, newValue.count > oldValue.count, voiceDictation.state == .idle {
-                                voiceDictation.dismissError()
-                            }
-                        }
                         .onChange(of: composerCaretSelection) { _, newSelection in
                             autocompleteSelection = 0
                             dismissedAutocompleteKey = ComposerAutocompletePolicy.dismissedKey(
@@ -438,10 +433,6 @@ struct GlassChatComposer: View {
                     if !isCapsule {
                         HStack(spacing: 4) {
                             plusMenu()
-                            if toolbarLayout.showsDismissKeyboardButton {
-                                dismissKeyboardButton
-                                    .transition(.opacity)
-                            }
                             modelControl(layout: toolbarLayout)
                             Spacer(minLength: 4)
                             trailingActions(streaming: streaming, stopping: stopping, canSend: canSend, compact: false, layout: toolbarLayout)
@@ -457,6 +448,9 @@ struct GlassChatComposer: View {
             // Glass while it floats over the messages; a flat card with a hairline once the docked
             // keyboard is up, when nothing scrolls behind it (persona #28160).
             .modifier(HCComposerSurface(flat: isKeyboardActive))
+            .accessibilityAction(named: Text("收起键盘")) {
+                dismissKeyboardViaAccessibility()
+            }
             #if os(macOS)
             .onDrop(of: [.image, .fileURL], isTargeted: nil) { providers in
                 handleMacImageDrop(providers)
@@ -467,11 +461,34 @@ struct GlassChatComposer: View {
             .animation(HCMotion.resolve(HCComposerMotion.keyboard, reduceMotion: reduceMotion), value: presentation)
         }
         .task { await trackPasteboardImages() }
+        .onChange(of: pendingCompactAttachAction.wrappedValue, initial: true) { _, action in
+            guard let action else { return }
+            isComposerModalPresented.wrappedValue = true
+            pendingCompactAttachAction.wrappedValue = nil
+            switch action {
+            case .uploadFile:
+                showFileImporter = true
+            case .photoLibrary:
+                showPhotoPicker = true
+            case .camera:
+                #if canImport(UIKit)
+                showCameraPicker = true
+                #endif
+            }
+        }
+        .onChange(of: hasPresentedModal) { _, presented in
+            if isComposerModalPresented.wrappedValue != presented {
+                isComposerModalPresented.wrappedValue = presented
+            }
+        }
         .sheet(isPresented: $showPageEditor, onDismiss: { isComposerFocused.wrappedValue = true }) {
             ComposerPageEditor(
-                text: $bindableScene.composerText,
+                text: Binding(
+                    get: { scene.composerText },
+                    set: { scene.composerText = $0 }
+                ),
                 placeholder: HCComposerPlaceholder.text(streaming: runState.running, steer: scene.composerFollowUpMode == .steer),
-                canSend: canSend && !scene.isSending,
+                canSend: (!scene.composerDraftBoundaries.isEmpty || !scene.composerAttachments.isEmpty || !scene.composerPastedBlocks.isEmpty) && !scene.isSending,
                 send: {
                     showPageEditor = false
                     triggerSendDraft()
@@ -502,6 +519,9 @@ struct GlassChatComposer: View {
         .onDisappear {
             releasePostSendCardHold()
             voiceDictation.cancel()
+            if isComposerModalPresented.wrappedValue {
+                isComposerModalPresented.wrappedValue = false
+            }
         }
         .onChange(of: selectedPhotoItems) { _, items in
             guard !items.isEmpty else { return }

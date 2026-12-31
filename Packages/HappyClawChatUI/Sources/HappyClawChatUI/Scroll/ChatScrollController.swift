@@ -24,6 +24,9 @@ public final class ChatScrollController {
     public private(set) var unseenCount = 0
     /// Bumped on every user jump to the bottom (drives the haptic in the view).
     public private(set) var scrollActionCount = 0
+    /// Bumped on every fresh user drag start so a view side-effect observer can retry visible
+    /// older-paging sentinels without storing a view-retaining closure on the controller.
+    public private(set) var olderPagingDragRetryCount = 0
     /// How many times the engine was asked to re-materialize a blank viewport.
     public private(set) var rebuildCount = 0
     public func noteRebuild() { rebuildCount += 1 }
@@ -73,6 +76,17 @@ public final class ChatScrollController {
     @ObservationIgnored public private(set) var mountedSessionKey: String?
     @ObservationIgnored public var arbitrator = HCChatSurfaceRecoveryArbitrator()
     @ObservationIgnored public var gate = HCChatForegroundGate()
+    /// Bounded automatic older-history paging budget: resets on fresh user drags or when the oldest
+    /// row moves off screen, preventing permanent upward pagination stalls.
+    @ObservationIgnored public var olderPagingBudget = HCChatOlderPagingBudget()
+    /// Optional host callback invoked when a fresh user drag begins so an already-visible `.loadOlder`
+    /// sentinel can immediately retry paging without waiting for a new `willDisplay` / `onAppear`.
+    @ObservationIgnored public var onOlderPagingDragRetry: (() -> Void)?
+    /// Captured pre-rebuild restoration plan carried across a remounting surface rebuild.
+    @ObservationIgnored public var pendingRebuildRestorePlan: HCChatScrollRecoveryPolicy.RebuildRestorePlan?
+    /// Tracks whether the user intentionally positioned the viewport slightly above the newest edge
+    /// during streaming (`< 100pt` glance) so offset-adjustment protection stays active.
+    @ObservationIgnored public var isUserPositionedGlance = false
 
     public init(clock: any Clock<Duration> = ContinuousClock()) {
         self.clock = clock
@@ -104,6 +118,7 @@ public final class ChatScrollController {
         switch intent.kind {
         case .user:
             cancelAll()
+            adapter?.cancelPendingCommands()
         case .placement:
             if case .foregroundRecover = intent {
                 cancelAll()
@@ -158,6 +173,8 @@ public final class ChatScrollController {
             }
         case .repinAfterMeasurement:
             guard followLatch.isFollowing,
+                  !isHoldingStreamingGlance,
+                  !isUserPositionedGlance,
                   repinBudget.consumeIfAllowed(contentHeight: adapter?.measuredContentHeight ?? 1) else { return }
             repinToBottom()
         }
@@ -204,19 +221,22 @@ public final class ChatScrollController {
         case .placementRequested:
             placementRequested()
         case .streamDeltaArrived:
+            disengageStreamingGlanceIfBeyondThreshold()
             // Assigning an unchanged value still notifies observers: once per streamed batch.
             if !hasUnseenBottomContent, environment.isStreaming(), !followLatch.isFollowing {
                 hasUnseenBottomContent = true
             }
         case let .streamingChanged(streaming):
+            let wasGlancing = isHoldingStreamingGlance || isUserPositionedGlance
             if streaming {
                 wasStreaming = true
                 clearSuppressNextTailAnimation()
             } else {
                 if wasStreaming { armSuppressNextTailAnimation() }
                 wasStreaming = false
+                isUserPositionedGlance = false
             }
-            guard followLatch.isFollowing, !isUserScrolling else { return }
+            guard followLatch.isFollowing, !isUserScrolling, !wasGlancing else { return }
             // Clear an exhausted re-pin budget when the stream ends and land flush, so a long
             // reply cannot finish parked slightly short of the bottom. Only skip when already flush
             // on stream END (on stream START SwiftUI may not have reported the new live row yet).
@@ -257,15 +277,18 @@ public final class ChatScrollController {
     public func mount(sessionKey: String?) {
         if let pending = pendingRecoveryRemount {
             pendingRecoveryRemount = nil
+            let plan = pendingRebuildRestorePlan
+            pendingRebuildRestorePlan = nil
             if sessionKey == mountedSessionKey {
                 // The surface a recovery rebuild remounted: same session, so the rebuild budget,
                 // the recovery window and any foreground verification carry over.
                 selectionGate.reset()
                 adapter?.resetMeasurements()
-                landAfterRebuild(reanchor: pending == .anchor)
+                landAfterRebuild(reanchor: pending == .anchor, plan: plan)
                 return
             }
         }
+        pendingRebuildRestorePlan = nil
         if let previousKey = mountedSessionKey, previousKey != sessionKey {
             rememberAnchor(sessionKey: previousKey, messages: environment.messagesForSession(previousKey))
         }
@@ -286,6 +309,8 @@ public final class ChatScrollController {
         isFarFromBottom = false
         isWithinReArmOfBottom = true
         isUserScrolling = false
+        isUserPositionedGlance = false
+        olderPagingBudget.reset()
         selectionGate.reset()
         repinBudget.reset()
         hasUnseenBottomContent = false
@@ -321,13 +346,26 @@ public final class ChatScrollController {
         case .none:
             break
         case .began:
+            olderPagingBudget.userDragged()
+            olderPagingDragRetryCount &+= 1
             perform(.reading)
+            onOlderPagingDragRetry?()
         case .ended:
             let isStranded = adapter?.viewportOverlapsContent == false
+            let distance = adapter?.distanceFromBottom
             let atBottom = !isStranded && (
                 isWithinReArmOfBottom
-                    || (adapter?.distanceFromBottom.map { $0 <= HCChatScrollPolicy.followReArmThreshold } ?? false)
+                    || (distance.map { $0 <= HCChatScrollPolicy.followReArmThreshold } ?? false)
             )
+            // Preserve streaming glance protection strictly while streaming when the user glanced
+            // slightly above the newest edge (`5pt < distance < 100pt`) without snapping to bottom.
+            if environment.isStreaming(), !isStranded, let distance,
+               distance > HCChatScrollRecoveryPolicy.rebuildSnapTolerance,
+               distance < HCChatScrollRecoveryPolicy.streamingGlanceThreshold {
+                isUserPositionedGlance = true
+            } else if atBottom || !environment.isStreaming() {
+                isUserPositionedGlance = false
+            }
             followLatch = HCChatScrollPolicy.resolveFollow(current: followLatch, event: .userScrollEnd(isAtBottom: atBottom))
             setNearBottom(followLatch.isFollowing)
             // Persist as soon as a gesture settles so a hard termination still restores.
@@ -337,6 +375,58 @@ public final class ChatScrollController {
             // viewport otherwise stays black until the user taps "scroll to bottom".
             if isStranded { perform(.recoverStranded) }
         }
+    }
+
+    /// True when the reader glanced slightly up (`< 100pt`) during streaming and offset-adjustment
+    /// protection must prevent newly streamed lines from jumping the viewport.
+    public var preservesStreamingGlanceOffset: Bool {
+        let distance = adapter?.distanceFromBottom ?? 0
+        return HCChatScrollRecoveryPolicy.preservesOffsetDuringStreamingGlance(
+            isFollowing: followLatch.isFollowing,
+            distanceFromBottom: distance,
+            isUserPositioned: isUserPositionedGlance,
+            isHolding: false,
+            isJumping: isProgrammaticJump
+        )
+    }
+
+    /// True ONLY when the reader intentionally paused slightly above the newest edge
+    /// (`5pt < distance < 100pt`) while streaming — never when flush at the bottom edge — so
+    /// collection layout preserves normal bottom following at the newest edge while keeping a
+    /// short streaming glance steady.
+    public var isHoldingStreamingGlance: Bool {
+        guard environment.isStreaming(), let distance = adapter?.distanceFromBottom else { return false }
+        return HCChatScrollRecoveryPolicy.isHoldingStreamingGlance(
+            isFollowing: followLatch.isFollowing,
+            distanceFromBottom: distance,
+            isUserPositioned: isUserPositionedGlance,
+            isHolding: false,
+            isJumping: isProgrammaticJump
+        )
+    }
+
+    /// True while layout passes must refrain from bottom-pinning an intentionally glanced reader
+    /// (both within `< 100pt` and on the exact frame content crosses `>= 100pt` before async
+    /// geometry reporting disengages `followLatch`).
+    public var suppressesBottomPinForGlance: Bool {
+        guard environment.isStreaming(),
+              followLatch.isFollowing,
+              isUserPositionedGlance,
+              !isProgrammaticJump,
+              let distance = adapter?.distanceFromBottom else { return false }
+        return distance > HCChatScrollRecoveryPolicy.rebuildSnapTolerance
+    }
+
+    /// Disengages `followLatch` once a streaming glance drifts past `streamingGlanceThreshold`
+    /// (`>= 100pt`), even when no coarse bottom bucket boundary was crossed (e.g. `90pt -> 110pt`).
+    public func disengageStreamingGlanceIfBeyondThreshold() {
+        guard isUserPositionedGlance,
+              !isUserScrolling,
+              let distance = adapter?.distanceFromBottom,
+              distance >= HCChatScrollRecoveryPolicy.streamingGlanceThreshold else { return }
+        isUserPositionedGlance = false
+        followLatch = HCChatScrollPolicy.resolveFollow(current: followLatch, event: .userScrollBegin)
+        setNearBottom(false)
     }
 
     public func bucketChanged(_ bucket: HCChatScrollPolicy.BottomBucket) {
@@ -360,7 +450,7 @@ public final class ChatScrollController {
                     isUserInteracting: true
                 )
             )
-        } else if bucket.isWithinReArm, !placement.isRestoringAnchor {
+        } else if bucket.isWithinReArm, !placement.isRestoringAnchor, adapter?.hasPendingRestore != true {
             next = HCChatScrollPolicy.resolveFollow(current: followLatch, event: .reset)
         } else {
             next = followLatch
@@ -368,10 +458,16 @@ public final class ChatScrollController {
         if followLatch != next { followLatch = next }
         setNearBottom(followLatch.isFollowing)
 
+        // If a reader who intentionally glanced slightly above bottom falls past the glance band
+        // while content grows, disengage following instead of yanking them back to the newest edge.
+        if !bucket.isWithinReArm {
+            disengageStreamingGlanceIfBeyondThreshold()
+        }
+
         // Late `LazyVStack` row measurement can push the bottom below a following viewport.
         if bucket.isWithinReArm {
             repinBudget.reset()
-        } else if HCChatScrollPolicy.shouldRepinToBottom(
+        } else if !isHoldingStreamingGlance, !isUserPositionedGlance, HCChatScrollPolicy.shouldRepinToBottom(
             isWithinReArm: bucket.isWithinReArm,
             isStranded: bucket.isStranded,
             isFollowingBottom: followLatch.isFollowing,
@@ -649,10 +745,18 @@ public final class ChatScrollController {
         followLatch = HCChatScrollPolicy.resolveFollow(current: followLatch, event: .reset)
         isNearBottom = true
         isFarFromBottom = false
+        isUserPositionedGlance = false
         if clearUnseen {
             hasUnseenBottomContent = false
             unseenCount = 0
         }
+    }
+
+    /// Marks the controller as settled off the bottom (e.g. after restoring a saved pre-rebuild gap).
+    func markReadingOffBottom() {
+        hasSettledInitialScroll = true
+        followLatch = HCChatScrollPolicy.resolveFollow(current: followLatch, event: .userScrollBegin)
+        isNearBottom = false
     }
 
     public func setNearBottom(_ near: Bool) {

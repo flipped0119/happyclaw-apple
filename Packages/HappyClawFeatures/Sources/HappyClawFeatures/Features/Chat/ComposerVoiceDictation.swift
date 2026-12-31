@@ -124,6 +124,17 @@ final class ComposerVoiceDictation {
         VoiceInputFormat.isUsable(sampleRate: sampleRate, channelCount: channelCount)
     }
 
+    /// Stops an active recording and submits audio for transcription (server engine)
+    /// or cleanly finishes live system dictation while keeping already-dictated text.
+    func stopAndTranscribe() {
+        guard state == .recording else { return }
+        let generation = sessionGeneration
+        activeTranscriptionTask?.cancel()
+        activeTranscriptionTask = Task { @MainActor [weak self] in
+            await self?.finishRecording(expectedGeneration: generation)
+        }
+    }
+
     func toggle(
         environment: AppEnvironment,
         scene: SceneSession? = nil,
@@ -134,11 +145,7 @@ final class ComposerVoiceDictation {
         case .requestingPermission:
             return
         case .recording:
-            let generation = sessionGeneration
-            activeTranscriptionTask?.cancel()
-            activeTranscriptionTask = Task { @MainActor [weak self] in
-                await self?.finishRecording(expectedGeneration: generation)
-            }
+            stopAndTranscribe()
         case .transcribing:
             cancel()
         case .idle:

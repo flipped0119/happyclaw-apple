@@ -229,4 +229,119 @@ fi
 #     no UserDefaults.synchronize(), no unpaused TimelineView(.animation), and .frame(in: .global) ratchet.
 python3 -I ci/check_perf_guards.py
 
+# 15. Zero @AppStorage regression guard (FLP-463): @AppStorage couples SwiftUI view identity to
+#     UserDefaults KVO notifications and bypasses AppEnvironment / PreferencesStore isolation.
+APPSTORAGE_MATCHES="$(
+  grep -rnE --include='*.swift' '(^|[^[:alnum:]_])@AppStorage([^[:alnum:]_]|$)' "${PROD_SWIFT_DIRS[@]}" 2>/dev/null \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
+)"
+if [[ -n "$APPSTORAGE_MATCHES" ]]; then
+  echo "ERROR: @AppStorage is forbidden in production sources (FLP-463). Use PreferencesStore or explicit UserDefaults read/write:" >&2
+  echo "$APPSTORAGE_MATCHES" >&2
+  exit 1
+fi
+
+# 16. Known system non-Sendable background callback closure guard (FLP-463):
+#     Under Swift 6 MainActor default isolation, unannotated closures passed to system background
+#     callbacks trap with `_dispatch_assert_queue_fail` at runtime. Require explicit `@Sendable`.
+#     Uses a multiline-aware Python scanner so identifiers containing `n`, multiline calls, or
+#     nested `@Sendable` closures cannot evade it.
+python3 -I - "${PROD_SWIFT_DIRS[@]}" <<'PY'
+import os, re, sys
+
+CALL_RE = re.compile(
+    r'(?:PHPhotoLibrary\.shared\(\)\.performChanges'
+    r'|SFSpeechRecognizer\.requestAuthorization'
+    r'|loadFileRepresentation\s*\(\s*forTypeIdentifier:'
+    r'|loadDataRepresentation\s*\(\s*forTypeIdentifier:)'
+)
+LINE_COMMENT_RE = re.compile(r'//[^\n]*')
+BLOCK_COMMENT_RE = re.compile(r'/\*.*?\*/', re.S)
+
+def strip_comments_preserving_lines(src: str) -> str:
+    src = BLOCK_COMMENT_RE.sub(lambda m: '\n' * m.group(0).count('\n'), src)
+    return LINE_COMMENT_RE.sub('', src)
+
+violations = []
+for root in sys.argv[1:]:
+    if not os.path.isdir(root):
+        continue
+    for dirpath, _, filenames in os.walk(root):
+        for fname in sorted(filenames):
+            if not fname.endswith('.swift'):
+                continue
+            path = os.path.join(dirpath, fname)
+            with open(path, 'r', encoding='utf-8', errors='replace') as fh:
+                raw = fh.read()
+            cleaned = strip_comments_preserving_lines(raw)
+            for match in CALL_RE.finditer(cleaned):
+                # Find the opening brace of the callback closure following the call (within 240 chars).
+                tail = cleaned[match.end():match.end() + 240]
+                brace = tail.find('{')
+                if brace == -1:
+                    continue
+                # Inspect only the outer callback closure's own signature header before any nested
+                # brace or the closure's `in` keyword, so a nested `Task { @Sendable in` inside an
+                # unannotated outer callback cannot bypass the guard.
+                after_brace = tail[brace + 1:]
+                nested = re.search(r'[{}]', after_brace)
+                pre_nested = after_brace[:nested.start()] if nested else after_brace
+                in_kw = re.search(r'\bin\b', pre_nested)
+                outer_header = pre_nested[:in_kw.start()] if in_kw else ''
+                if '@Sendable' not in outer_header:
+                    line_no = cleaned.count('\n', 0, match.start()) + 1
+                    snippet = raw.splitlines()[line_no - 1].strip()
+                    violations.append(f"{path}:{line_no}: {snippet}")
+
+if violations:
+    print("ERROR: System background callback closure must be explicitly annotated @Sendable (FLP-463):", file=sys.stderr)
+    print('\n'.join(violations), file=sys.stderr)
+    sys.exit(1)
+PY
+
+# 17. Swift 6 / Xcode 26-27 known compiler & runtime traps (FLP-463):
+#     a) UNUserNotificationCenterDelegate async methods crash/mismatch Obj-C dispatch on Xcode 26-27.
+UN_ASYNC_VIOLATIONS="$(
+  grep -rnE --include='*.swift' 'func[[:space:]]+userNotificationCenter\([^)]*\)[^\{]*\basync\b' "${PROD_SWIFT_DIRS[@]}" 2>/dev/null \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
+)"
+if [[ -n "$UN_ASYNC_VIOLATIONS" ]]; then
+  echo "ERROR: UNUserNotificationCenterDelegate async method is forbidden (use completionHandler variant):" >&2
+  echo "$UN_ASYNC_VIOLATIONS" >&2
+  exit 1
+fi
+
+#     b) Button(configuration).buttonStyle(.glass) miscompiles/breaks press rendering on iOS 26-27.
+BUTTON_CONFIG_GLASS_VIOLATIONS="$(
+  grep -rnE --include='*.swift' 'Button[[:space:]]*\([[:space:]]*configuration[[:space:]]*\)[[:space:]]*\.buttonStyle[[:space:]]*\([[:space:]]*\.glass' "${PROD_SWIFT_DIRS[@]}" 2>/dev/null \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
+)"
+if [[ -n "$BUTTON_CONFIG_GLASS_VIOLATIONS" ]]; then
+  echo "ERROR: Button(configuration).buttonStyle(.glass) is forbidden (use .hcLiquidGlass instead):" >&2
+  echo "$BUTTON_CONFIG_GLASS_VIOLATIONS" >&2
+  exit 1
+fi
+
+#     c) .toolbarVisibility(..., for: .tabBar) breaks compact push/pop tab-bar restoration; use .toolbar(..., for: .tabBar).
+TOOLBAR_VIS_TABBAR_VIOLATIONS="$(
+  grep -rnE --include='*.swift' '\.toolbarVisibility[[:space:]]*\([^)]*for:[[:space:]]*\.tabBar' "${PROD_SWIFT_DIRS[@]}" 2>/dev/null \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
+)"
+if [[ -n "$TOOLBAR_VIS_TABBAR_VIOLATIONS" ]]; then
+  echo "ERROR: .toolbarVisibility(..., for: .tabBar) is forbidden; use .toolbar(..., for: .tabBar):" >&2
+  echo "$TOOLBAR_VIS_TABBAR_VIOLATIONS" >&2
+  exit 1
+fi
+
+#     d) Binding(get:set:) passing a direct method tear-off instead of closures triggers MainActor isolation traps.
+BINDING_TEAROFF_VIOLATIONS="$(
+  grep -rnE --include='*.swift' 'Binding[[:space:]]*\([[:space:]]*get:[[:space:]]*[^\{[:space:]]|Binding[[:space:]]*\([^)]*,[[:space:]]*set:[[:space:]]*[^\{[:space:]]' "${PROD_SWIFT_DIRS[@]}" 2>/dev/null \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
+)"
+if [[ -n "$BINDING_TEAROFF_VIOLATIONS" ]]; then
+  echo "ERROR: Binding(get:set:) must pass explicit closures instead of @MainActor method tear-offs (FLP-463):" >&2
+  echo "$BINDING_TEAROFF_VIOLATIONS" >&2
+  exit 1
+fi
+
 echo "All engineering & crash-safety guards passed."

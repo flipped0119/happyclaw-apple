@@ -112,7 +112,12 @@ extension ChatFeatureView {
             }
             .overlay(alignment: .bottom) {
                 // Leaf view: scroll-state changes re-render only the overlay, not the whole list.
-                ChatScrollOverlay(scroll: scroll, showsLiveTurn: showsLiveTurn, horizontalPadding: horizontalPadding)
+                ChatScrollOverlay(
+                    scroll: scroll,
+                    showsLiveTurn: showsLiveTurn,
+                    horizontalPadding: horizontalPadding,
+                    hideJumpButton: isCompactFloatingCollapsed
+                )
             }
             .onAppear {
                 viewport.proxy = proxy
@@ -124,7 +129,7 @@ extension ChatFeatureView {
     /// Keep the end of the content in view while it grows: only while following the bottom, and
     /// not while a tapped row's disclosure settles (`ChatRowPin`).
     var followsBottomOnSizeChange: Bool {
-        scroll.followLatch.isFollowing && !rowPin.isSettling
+        scroll.followLatch.isFollowing && !rowPin.isSettling && !scroll.suppressesBottomPinForGlance
     }
 
     /// A surface appeared: point the controller at its adapter and land.
@@ -230,9 +235,12 @@ extension ChatFeatureView {
                 isRestoringAnchor: scroll.isRestoringAnchor,
                 oldestId: oldestId,
                 lastAutoLoadedOldestId: lastAutoPaginatedOldestId
-            ) else { return }
+            ), scroll.olderPagingBudget.begin(hasMore: scene.activeHasMoreMessages || renderedStartIndex > 0, isLoading: scene.isLoadingOlderMessages) else { return }
             lastAutoPaginatedOldestId = oldestId
-            loadOlderMessagesKeepingPosition()
+            loadOlderMessagesKeepingPosition(usingClaimedBudget: true)
+        }
+        .onDisappear {
+            scroll.olderPagingBudget.oldestEdgeCleared()
         }
     }
 }

@@ -26,7 +26,9 @@ struct ComposerAlmaUXPolicyTests {
         #expect(narrow.actionButtonSpacing >= 6)
 
         let wide = Toolbar.resolve(isCompactWidth: false, isKeyboardActive: true, isStreaming: true, hasDraft: true)
-        #expect(wide.showsDismissKeyboardButton)
+        // FLP-463 removed the redundant standalone dismiss-keyboard toolbar button; dismissal
+        // stays available via conversation tap, interactive scroll-dismiss, and VoiceOver action.
+        #expect(!wide.showsDismissKeyboardButton)
         #expect(wide.modelControlStyle == .regular)
         #expect(wide.showsEffortControl)
         #expect(wide.stopButtonStyle == .secondaryOutlined)
@@ -46,7 +48,7 @@ struct ComposerAlmaUXPolicyTests {
         let empty = Toolbar.resolve(
             isCompactWidth: true, isKeyboardActive: true, isStreaming: true, hasDraft: false, isSteerMode: true
         )
-        #expect(empty.showsDismissKeyboardButton)
+        #expect(!empty.showsDismissKeyboardButton)
         #expect(empty.stopButtonStyle == .prominent)
         #expect(empty.actionButtonSpacing == 0)
         #expect(empty.sendButtonGlyph == .arrowUp)

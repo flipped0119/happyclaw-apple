@@ -30,6 +30,7 @@ public final class ChatCollectionListCoordinator: NSObject, UICollectionViewDele
     private var phase: HCChatScrollPolicy.ScrollPhaseKind = .idle
     private var reportedBucket: HCChatScrollPolicy.BottomBucket?
     private var reportedUnderTopBar: Bool?
+    private var reportedBeyondStreamingGlance = false
     private var geometryReportScheduled = false
     /// Rows were inserted or removed since accessibility last re-read the list.
     private var needsAccessibilityRefresh = false
@@ -46,6 +47,7 @@ public final class ChatCollectionListCoordinator: NSObject, UICollectionViewDele
     private let tapResigner = ChatConversationTapResigner.Coordinator(resignIfNeeded: { false })
     /// Code-block folds this list has landed (`ChatCollectionFoldRequest`).
     private var foldLanding = ChatCollectionFoldLanding()
+    private var lastDragOffsetY: CGFloat?
 
     public func attach(_ collectionView: ChatMessageCollectionView, adapter: CollectionChatViewportAdapter) {
         self.collectionView = collectionView
@@ -365,6 +367,13 @@ public final class ChatCollectionListCoordinator: NSObject, UICollectionViewDele
             reportedUnderTopBar = underTopBar
             callbacks.contentUnderTopBarChanged(underTopBar)
         }
+        let beyondStreamingGlance = geometry.distanceFromBottom >= HCChatScrollRecoveryPolicy.streamingGlanceThreshold
+        if beyondStreamingGlance != reportedBeyondStreamingGlance {
+            reportedBeyondStreamingGlance = beyondStreamingGlance
+            if beyondStreamingGlance {
+                callbacks.streamingGlanceThresholdCrossed?()
+            }
+        }
         // Skip an off-bottom bucket only when the collection view ALREADY has a pending layout pass
         // that will synchronously pin the bottom; never swallow an off-bottom state once layout settled
         // (e.g. after a programmatic animation ended while a cell grew), or recovery would stall.
@@ -415,7 +424,12 @@ public final class ChatCollectionListCoordinator: NSObject, UICollectionViewDele
     }
 
     public func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-        if let id = (cell as? ChatCollectionCell)?.itemID { configured[id] = nil }
+        if let id = (cell as? ChatCollectionCell)?.itemID {
+            configured[id] = nil
+            if id == .loadOlder {
+                DispatchQueue.main.async { [weak self] in self?.callbacks.loadOlderDidDisappear?() }
+            }
+        }
     }
 
     public func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool { false }
@@ -424,10 +438,26 @@ public final class ChatCollectionListCoordinator: NSObject, UICollectionViewDele
 
     public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         self.collectionView?.isAnimatingProgrammaticScroll = false
+        lastDragOffsetY = scrollView.contentOffset.y
+        callbacks.onUserVerticalDrag?(0, true)
         setPhase(.interacting)
     }
 
+    public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard scrollView.isDragging else { return }
+        let currentY = scrollView.contentOffset.y
+        if let previousY = lastDragOffsetY {
+            let delta = currentY - previousY
+            if abs(delta) > 0.25 {
+                callbacks.onUserVerticalDrag?(delta, true)
+            }
+        }
+        lastDragOffsetY = currentY
+    }
+
     public func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        lastDragOffsetY = nil
+        callbacks.onUserVerticalDrag?(0, false)
         setPhase(decelerate ? .decelerating : .idle)
         if !decelerate { scheduleGeometryReport() }
     }

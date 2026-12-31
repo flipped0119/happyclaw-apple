@@ -323,6 +323,20 @@ struct AppearanceSettingsView: View {
                 BrandAccentPicker(selection: $preferences.appearance.brandAccentPreset)
                     .listRowBackground(palette.groupedCard)
 
+                Toggle(isOn: $preferences.appearance.compactFloatingChrome) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("紧凑屏幕浮动胶囊栏")
+                        Text("仅在窄屏 iPhone 生效：角落液态玻璃胶囊与滚动自动收起输入栏，iPad 与常规宽度不受影响")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .onChange(of: preferences.appearance.compactFloatingChrome) { _, _ in
+                    HCHaptics.selection()
+                }
+                .listRowBackground(palette.groupedCard)
+                .accessibilityIdentifier("appearance-compact-floating-chrome-toggle")
+
                 Toggle(isOn: $preferences.appearance.reduceGlassEffects) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("减少液态玻璃特效（省电模式）")

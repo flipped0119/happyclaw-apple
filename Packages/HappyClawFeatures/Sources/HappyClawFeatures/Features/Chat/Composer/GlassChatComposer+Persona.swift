@@ -87,25 +87,15 @@ extension GlassChatComposer {
         )
     }
 
-    // MARK: Hide keyboard
+    // MARK: Hide keyboard (VoiceOver custom action; standalone toolbar button removed in FLP-463)
 
-    var dismissKeyboardButton: some View {
-        Button {
-            HCHaptics.light()
-            releasePostSendCardHold()
-            isComposerFocused.wrappedValue = false
-            #if canImport(UIKit)
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            #endif
-        } label: {
-            Image(systemName: "keyboard.chevron.compact.down")
-                .hcScaledFont(size: 20, weight: .medium)
-                .foregroundStyle(palette.textPrimary.opacity(0.78))
-                .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("收起键盘")
+    func dismissKeyboardViaAccessibility() {
+        HCHaptics.light()
+        releasePostSendCardHold()
+        isComposerFocused.wrappedValue = false
+        #if canImport(UIKit)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        #endif
     }
 
     // MARK: Page editor
@@ -124,84 +114,6 @@ extension GlassChatComposer {
         .buttonStyle(.plain)
         .padding(.top, -2)
         .accessibilityLabel("全屏编辑")
-    }
-
-    // MARK: Mic
-
-    func toggleDictation() {
-        voiceDictation.toggle(environment: scene.environment, scene: scene, currentText: scene.composerText) { nextText in
-            scene.composerText = nextText
-        }
-    }
-
-    /// Tap: start or stop dictation. Hold: dictate while held, release to transcribe;
-    /// slide up while holding to lock it on.
-    var micControl: some View {
-        let hold = LongPressGesture(minimumDuration: HCMicHoldPhase.minimumHold)
-            .sequenced(before: DragGesture(minimumDistance: 0))
-            .onChanged { value in
-                guard case let .second(true, drag) = value else { return }
-                if micHold == .idle {
-                    micHold = .holding
-                    HCHaptics.medium()
-                    if voiceDictation.state == .idle { toggleDictation() }
-                }
-                if micHold == .holding, let drag, drag.translation.height < -HCMicHoldPhase.lockDistance {
-                    micHold = .locked
-                    HCHaptics.success()
-                }
-            }
-            .onEnded { _ in
-                guard micHold == .holding else { return }
-                micHold = .idle
-                if voiceDictation.isRecording || voiceDictation.state == .requestingPermission { toggleDictation() }
-            }
-        let tap = TapGesture().onEnded {
-            HCHaptics.medium()
-            micHold = .idle
-            toggleDictation()
-        }
-
-        return micFace
-            .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
-            .contentShape(Circle())
-            .offset(y: micHold == .holding ? -6 : 0)
-            .scaleEffect(micHold == .holding ? 1.15 : 1)
-            .animation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion), value: micHold)
-            .gesture(hold.exclusively(before: tap))
-            .onChange(of: voiceDictation.state) { _, state in
-                if state == .idle || state == .transcribing { micHold = .idle }
-            }
-            .accessibilityElement()
-            .accessibilityAddTraits(.isButton)
-            .accessibilityLabel(voiceDictation.isRecording ? "停止并转写语音" : (voiceDictation.state != .idle ? "取消语音输入" : "语音输入（按住说话，上滑锁定）"))
-            .accessibilityAction { toggleDictation() }
-    }
-
-    @ViewBuilder
-    private var micFace: some View {
-        if voiceDictation.isTranscribing {
-            ProgressView()
-                .controlSize(.small)
-                .tint(palette.accent)
-                .frame(width: HCComposerMetrics.well, height: HCComposerMetrics.well)
-        } else {
-            Image(systemName: voiceDictation.isRecording ? (micHold == .locked ? "stop.fill" : "waveform") : "mic")
-                .hcScaledFont(size: voiceDictation.isRecording ? 15 : 21, weight: .medium)
-                .foregroundStyle(voiceDictation.isRecording ? .white : palette.textPrimary.opacity(0.78))
-                .hcSymbolPulse(isActive: voiceDictation.isRecording)
-                .frame(width: HCComposerMetrics.well, height: HCComposerMetrics.well)
-                .background(Circle().fill(voiceDictation.isRecording ? palette.danger : Color.clear))
-        }
-    }
-
-    /// What the recording bar says about the hold.
-    var micHoldHint: String? {
-        switch micHold {
-        case .idle: return nil
-        case .holding: return "松开转写 · 上滑锁定"
-        case .locked: return "已锁定 · 轻点停止"
-        }
     }
 
     // MARK: Voice engine (was the mic's context menu; the mic's long press now dictates)

@@ -117,6 +117,7 @@ extension ChatScrollController {
 
     public func repinMayContinue(_ token: UInt64) -> Bool {
         !Task.isCancelled && repinToken == token && followLatch.isFollowing && !isUserScrolling
+            && !isHoldingStreamingGlance && !isUserPositionedGlance
             && !placement.isSettlingToBottom && !isProgrammaticJump && !placement.isRestoringAnchor
     }
 
@@ -192,22 +193,72 @@ extension ChatScrollController {
 
     // MARK: - Surface rebuild
 
-    /// Re-materializes a blank viewport and lands again: on the newest message, or on the
-    /// reader's remembered row when `reanchor` is set. An engine that remounts lands on its
-    /// `.mount` instead (see `ChatListViewportAdapter.rebuildSurface()`).
+    /// Re-materializes a blank viewport and lands again: on the newest message, or using the
+    /// height-aware rebuild restoration plan (direct gap or remembered row) when `reanchor` is set.
+    /// An engine that remounts lands on its `.mount` instead (see `ChatListViewportAdapter.rebuildSurface()`).
     public func rebuild(reanchor: Bool) {
+        let wasFollowing = followLatch.isFollowing
+        let restorePlan: HCChatScrollRecoveryPolicy.RebuildRestorePlan?
+        if reanchor,
+           let adapter,
+           adapter.viewportOverlapsContent != false,
+           let contentHeight = adapter.measuredContentHeight,
+           contentHeight > 0,
+           (adapter.viewportHeight.map { $0 <= 0 || CGFloat(contentHeight) > $0 } ?? true),
+           let savedGap = adapter.distanceFromBottom,
+           savedGap >= 0,
+           (adapter.hasVisibleRows || savedGap > HCChatScrollRecoveryPolicy.rebuildSnapTolerance) {
+            let rememberedAnchor: String? = environment.activeSessionKey().flatMap { key in
+                if case let .anchor(id) = environment.initialPlacement(key) { return id }
+                return nil
+            }
+            let anchorID = rememberedAnchor ?? adapter.topVisibleId(in: environment.messages())
+            restorePlan = HCChatScrollRecoveryPolicy.planRebuildRestore(
+                savedGap: savedGap,
+                wasFollowing: wasFollowing,
+                viewportHeight: adapter.viewportHeight ?? 0,
+                anchorID: anchorID
+            )
+        } else {
+            restorePlan = nil
+        }
+
         cancelPlacementWork(keepVerification: reanchor)
         if !reanchor { markFollowingBottom(clearUnseen: false) }
         noteRebuild()
         guard let adapter else { return }
         if adapter.rebuildSurface() {
             pendingRecoveryRemount = reanchor ? .anchor : .bottom
+            pendingRebuildRestorePlan = restorePlan
             return
         }
-        landAfterRebuild(reanchor: reanchor)
+        landAfterRebuild(reanchor: reanchor, plan: restorePlan)
     }
 
-    public func landAfterRebuild(reanchor: Bool) {
+    public func landAfterRebuild(
+        reanchor: Bool,
+        plan: HCChatScrollRecoveryPolicy.RebuildRestorePlan? = nil
+    ) {
+        if let plan {
+            switch plan {
+            case .snapToNewest:
+                markFollowingBottom(clearUnseen: false)
+                settleInitialScrollToBottom()
+            case let .directOffset(gap, fallbackAnchorID):
+                markReadingOffBottom()
+                if adapter?.restoreSavedGap(gap, fallbackAnchorID: fallbackAnchorID) == true {
+                    return
+                }
+                if let fallbackAnchorID {
+                    settleToRememberedAnchor(fallbackAnchorID)
+                } else {
+                    applyInitialPlacement()
+                }
+            case let .anchorRow(anchorID):
+                settleToRememberedAnchor(anchorID)
+            }
+            return
+        }
         if reanchor {
             applyInitialPlacement()
         } else {

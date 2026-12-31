@@ -286,6 +286,9 @@ public struct AppearancePreferences: Codable, Sendable, Equatable {
     /// (Shift+Return inserts a newline on macOS; multi-line paste always keeps newlines).
     /// When false, Return always inserts a newline and messages are sent via the explicit Send button.
     public var returnKeySendsMessage: Bool
+    /// When true (default), compact-width chat screens (`horizontalSizeClass == .compact`) use
+    /// minimalist floating corner Liquid Glass capsules and auto-collapse the empty composer on scroll.
+    public var compactFloatingChrome: Bool
 
     public static let codeFontSizeRange: ClosedRange<Double> = 10 ... 24
 
@@ -303,7 +306,8 @@ public struct AppearancePreferences: Codable, Sendable, Equatable {
         brandAccentPreset: HCBrandAccentPreset = .themeDefault,
         assistantIconStyle: HCAssistantIconStyle = .classic,
         reduceGlassEffects: Bool = false,
-        returnKeySendsMessage: Bool = true
+        returnKeySendsMessage: Bool = true,
+        compactFloatingChrome: Bool = true
     ) {
         self.colorScheme = colorScheme
         self.separateLightDarkThemes = separateLightDarkThemes
@@ -319,6 +323,7 @@ public struct AppearancePreferences: Codable, Sendable, Equatable {
         self.assistantIconStyle = assistantIconStyle
         self.reduceGlassEffects = reduceGlassEffects
         self.returnKeySendsMessage = returnKeySendsMessage
+        self.compactFloatingChrome = compactFloatingChrome
     }
 
     public func resolvedScheme(isDark: Bool) -> HappyClawColorScheme {
@@ -341,6 +346,7 @@ public struct AppearancePreferences: Codable, Sendable, Equatable {
         case assistantIconStyle
         case reduceGlassEffects
         case returnKeySendsMessage
+        case compactFloatingChrome
     }
 
     public init(from decoder: Decoder) throws {
@@ -362,5 +368,6 @@ public struct AppearancePreferences: Codable, Sendable, Equatable {
         assistantIconStyle = try c.decodeIfPresent(HCAssistantIconStyle.self, forKey: .assistantIconStyle) ?? .classic
         reduceGlassEffects = try c.decodeIfPresent(Bool.self, forKey: .reduceGlassEffects) ?? false
         returnKeySendsMessage = try c.decodeIfPresent(Bool.self, forKey: .returnKeySendsMessage) ?? true
+        compactFloatingChrome = try c.decodeIfPresent(Bool.self, forKey: .compactFloatingChrome) ?? true
     }
 }

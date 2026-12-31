@@ -14,8 +14,8 @@ final class HappyClawSessionPagingUITests: XCTestCase {
     @MainActor
     private func openConversationList(in app: XCUIApplication) -> XCUIElement {
         if UIDevice.current.userInterfaceIdiom != .pad {
-            let back = app.navigationBars.buttons.element(boundBy: 0)
-            if back.waitForExistence(timeout: 12) {
+            let back = app.waitForChatBackButton(timeout: 12)
+            if back.exists {
                 back.tap()
             }
         } else if !app.collectionViews["sidebar-list"].waitForExistence(timeout: 6) {

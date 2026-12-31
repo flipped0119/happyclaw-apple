@@ -358,7 +358,7 @@ private struct EquatableStepsTraceLeaf: View, Equatable {
             steps: steps,
             title: title,
             stateScope: stateScope,
-            isExpanded: Binding(get: { isExpanded }, set: setExpanded)
+            isExpanded: Binding(get: { isExpanded }, set: { setExpanded($0) })
         )
     }
 }

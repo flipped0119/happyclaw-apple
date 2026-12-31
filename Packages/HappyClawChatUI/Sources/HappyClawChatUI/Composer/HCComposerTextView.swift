@@ -235,12 +235,21 @@ public struct HCComposerTextView: UIViewRepresentable {
         /// Set by `sizeThatFits`; applied outside layout because UIKit forbids it mid-pass.
         public var desiredScrollEnabled: Bool?
         private var syncScheduled = false
+        public private(set) var focusTransitionGeneration: UInt64 = 0
 
         public init(_ parent: HCComposerTextView) { self.parent = parent }
 
-        /// Coalesces focus and scroll changes into one hop after the current SwiftUI pass.
-        /// The hop reads the latest binding instead of a captured intent, so a focus→unfocus
-        /// pair within one frame can no longer land out of order, and only one hop is queued.
+        public func cancelPendingFocusTransitions() {
+            focusTransitionGeneration &+= 1
+            syncScheduled = false
+        }
+
+        /// Coalesces focus and scroll changes into one `RunLoop.main.perform` hop outside SwiftUI's
+        /// `updateUIView` / `didMoveToWindow` AttributeGraph transaction.
+        /// Calling `becomeFirstResponder()` or `resignFirstResponder()` synchronously inside
+        /// `AG::Graph::UpdateStack::update()` re-enters SwiftUI's responder bridge and can deadlock.
+        /// The hop reads the latest binding instead of a captured intent, and generation guards
+        /// ensure stale queued focus transitions are cancelled cleanly on opposite transitions.
         public func requestSync(_ view: HCComposerUITextView) {
             guard !syncScheduled, HCComposerFocusPolicy.needsSync(
                 wantsFocus: parent.isFocused, isFirstResponder: view.isFirstResponder, inWindow: view.window != nil,
@@ -248,10 +257,14 @@ public struct HCComposerTextView: UIViewRepresentable {
                 pendingEndEditingSync: pendingEndEditingSync
             ) else { return }
             syncScheduled = true
-            DispatchQueue.main.async { [weak self, weak view] in
-                guard let self else { return }
-                self.syncScheduled = false
-                if let view { self.applySync(view) }
+            focusTransitionGeneration &+= 1
+            let generation = focusTransitionGeneration
+            RunLoop.main.perform(inModes: [.common]) { [weak self, weak view] in
+                MainActor.assumeIsolated {
+                    guard let self, self.focusTransitionGeneration == generation else { return }
+                    self.syncScheduled = false
+                    if let view { self.applySync(view) }
+                }
             }
         }
 
@@ -273,7 +286,14 @@ public struct HCComposerTextView: UIViewRepresentable {
             if parent.text != textView.text { parent.text = textView.text }
             syncSelectionIfNeeded(textView)
             if let view = textView as? HCComposerUITextView { updatePlaceholderVisibility(view) }
-            if textView.isScrollEnabled { scrollCaretToVisible(textView) }
+            let skipSingleLine = HCComposerSingleLineScrollPolicy.shouldSkipLayoutAndScroll(
+                isScrollEnabled: textView.isScrollEnabled,
+                text: textView.text ?? "",
+                hasMarkedText: textView.markedTextRange != nil
+            )
+            if !skipSingleLine, textView.isScrollEnabled {
+                scrollCaretToVisible(textView)
+            }
         }
 
         fileprivate func updatePlaceholderVisibility(_ view: HCComposerUITextView) {
@@ -282,6 +302,13 @@ public struct HCComposerTextView: UIViewRepresentable {
         }
 
         public func scrollCaretToVisible(_ textView: UITextView) {
+            if HCComposerSingleLineScrollPolicy.shouldSkipLayoutAndScroll(
+                isScrollEnabled: textView.isScrollEnabled,
+                text: textView.text ?? "",
+                hasMarkedText: textView.markedTextRange != nil
+            ) {
+                return
+            }
             let count = (textView.text as NSString?)?.length ?? 0
             let selection = textView.selectedRange
             let location = min(max(0, selection.location), count)
@@ -328,22 +355,26 @@ public struct HCComposerTextView: UIViewRepresentable {
         }
 
         public func textViewDidBeginEditing(_ textView: UITextView) {
+            cancelPendingFocusTransitions()
             endEditingGeneration &+= 1
             pendingEndEditingSync = false
             if !parent.isFocused { parent.isFocused = true }
         }
 
         public func textViewDidEndEditing(_ textView: UITextView) {
+            cancelPendingFocusTransitions()
             if parent.isFocused {
                 pendingEndEditingSync = true
                 endEditingGeneration &+= 1
                 let generation = endEditingGeneration
                 parent.isFocused = false
-                DispatchQueue.main.async { [weak self, weak textView] in
-                    guard let self, self.endEditingGeneration == generation, self.pendingEndEditingSync else { return }
-                    self.pendingEndEditingSync = false
-                    if let composerView = textView as? HCComposerUITextView {
-                        self.requestSync(composerView)
+                RunLoop.main.perform(inModes: [.common]) { [weak self, weak textView] in
+                    MainActor.assumeIsolated {
+                        guard let self, self.endEditingGeneration == generation, self.pendingEndEditingSync else { return }
+                        self.pendingEndEditingSync = false
+                        if let composerView = textView as? HCComposerUITextView {
+                            self.requestSync(composerView)
+                        }
                     }
                 }
             } else {

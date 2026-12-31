@@ -74,8 +74,8 @@ final class HappyClawLiveResumeUITests: XCTestCase {
 
         // Back button, scrolled up first so the remembered anchor is not the bottom.
         scrollUp(app)
-        let back = app.navigationBars.buttons.element(boundBy: 0)
-        XCTAssertTrue(back.waitForExistence(timeout: 10))
+        let back = app.waitForChatBackButton(timeout: 10)
+        XCTAssertTrue(back.exists)
         back.tap()
         assertSessionRowVisible(sessionRow, "After the back button")
         sessionRow.tap()
@@ -113,7 +113,7 @@ final class HappyClawLiveResumeUITests: XCTestCase {
         let app = XCUIApplication.happyClaw()
         app.launchArguments = args
         app.launch()
-        XCTAssertTrue(app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 30), "Demo chat must render")
+        XCTAssertTrue(app.chatChromeAnchor.waitForExistence(timeout: 30), "Demo chat must render")
         return app
     }
 

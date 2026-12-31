@@ -21,7 +21,7 @@ extension ChatFeatureView {
                 ChatActiveRunnerBanner(showsLiveTurn: showsLiveTurn)
                 // Reads the live reducer (todos); a leaf of its own keeps that per-token dependency
                 // out of this page's body, and `.id` isolates manual collapse state per session.
-                ChatActiveTodosStrip()
+                ChatActiveTodosStrip(isKeyboardActive: isKeyboardActive)
                     .id(scene.activeSessionKey)
                 if isSearchBarVisible {
                     inChatSearchBar()
@@ -43,18 +43,80 @@ extension ChatFeatureView {
                     // Mount composer & bottom docks in `.safeAreaInset(edge: .bottom)` outside `.id`
                     // so session switches preserve composer focus while `ScrollView` extends beneath
                     // the translucent Liquid Glass capsule without occluding the tail message.
+                    // Keep `BackgroundWorkDockView` and approval banner outside the compact collapse
+                    // branch so collapsing the composer never destroys inline worker follow-up drafts.
                     .safeAreaInset(edge: .bottom, spacing: 0) {
-                        composerBottomDock
+                        chatBottomInsetContainer
                     }
+                    #if canImport(UIKit)
+                    .overlay(alignment: .top) {
+                        if isCompactFloatingEligible {
+                            HCTopFog(color: palette.canvas)
+                        }
+                    }
+                    .overlay(alignment: .topLeading) {
+                        if isCompactFloatingEligible {
+                            ChatCompactTopCapsule(
+                                onToggleSearch: { toggleChatSearchBar() },
+                                onToggleInspector: { toggleInspector() },
+                                onOpenInspectorFromMenu: { openInspectorFromMenu() }
+                            )
+                            .padding(.leading, 12)
+                            .padding(.top, 4)
+                            .transition(.opacity)
+                        }
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        if isCompactFloatingCollapsed {
+                            ChatCompactBottomCluster(
+                                scroll: scroll,
+                                onStop: { Task { await scene.stopActiveSession() } },
+                                onAttachAction: { action in
+                                    withAnimation(HCMotion.resolve(HCMotion.composerChrome, reduceMotion: reduceMotion)) {
+                                        compactFloating.expandAndAttach(action)
+                                    }
+                                },
+                                onExpand: {
+                                    withAnimation(HCMotion.resolve(HCMotion.composerChrome, reduceMotion: reduceMotion)) {
+                                        compactFloating.expandAndFocus()
+                                    }
+                                    isComposerFocused = true
+                                }
+                            )
+                            .padding(.trailing, 14)
+                            .padding(.bottom, 10)
+                            .transition(.scale(scale: 0.92).combined(with: .opacity))
+                        }
+                    }
+                    #endif
             }
             .background(palette.canvas.ignoresSafeArea())
             .onGeometryChange(for: CGFloat.self) { Self.macOnlyHeight($0) } action: { chatColumnHeight = $0 }
             .background { ChatLiveTurnObserver(state: $liveTurn) { scroll.handle(.streamDeltaArrived) } }
-            .modifier(ChatPageSideEffectsModifier(scroll: scroll, isComposerFocused: $isComposerFocused))
+            #if canImport(UIKit)
+            .background {
+                ChatCompactFloatingObservers(controller: compactFloating) {
+                    _ = compactFloating.handleFocusOrDraftSettled(inputs: compactFloatingInputs)
+                }
+            }
+            .onChange(of: isKeyboardActive) { wasActive, nowActive in
+                if wasActive && !nowActive {
+                    withAnimation(HCMotion.resolve(HCMotion.composerChrome, reduceMotion: reduceMotion)) {
+                        _ = compactFloating.handleFocusOrDraftSettled(inputs: compactFloatingInputs)
+                    }
+                }
+            }
+            #endif
+            .modifier(ChatPageSideEffectsModifier(
+                scroll: scroll,
+                isComposerFocused: $isComposerFocused,
+                onOlderPagingDragRetry: { retryOlderPagingOnDragStart() }
+            ))
             .onChange(of: scene.activeSessionKey) { oldKey, _ in
                 // Save the outgoing session's reading row (unless the mount already did), then
                 // clear search/pagination chrome for the new session.
                 scroll.handle(.sessionWillChange(oldKey: oldKey))
+                compactFloating.resetForConversationSwitch(incoming: currentCompactFloatingBlockerSnapshot())
                 lastAutoPaginatedOldestId = nil
                 afterWindowChange = nil
                 // Every session opens on the newest page; a window pinned while reading this
@@ -93,11 +155,12 @@ extension ChatFeatureView {
             }
     }
 
-    private var composerBottomDock: some View {
+    private var chatBottomInsetContainer: some View {
         VStack(spacing: 0) {
             // Unified background work dock (delegated Workers + SDK background tasks) above composer.
-            // Self-hiding and observation-isolated so unrelated sessions/1Hz ticks never redraw chat.
-            BackgroundWorkDockView()
+            // Self-hiding and observation-isolated, and kept mounted across compact composer collapse
+            // so inline worker follow-up drafts and expansion state are never destroyed.
+            BackgroundWorkDockView(isKeyboardActive: isKeyboardActive)
                 .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
                 .padding(.horizontal, horizontalPadding)
                 .frame(maxWidth: .infinity)
@@ -106,9 +169,25 @@ extension ChatFeatureView {
             // unsubscribed from full `workItems` updates while keeping approvals pinned above composer.
             WorkItemApprovalComposerBanner(horizontalPadding: composerHorizontalPadding)
 
+            if isCompactFloatingCollapsed {
+                Color.clear
+                    .frame(height: 60)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            } else {
+                composerBottomDock
+            }
+        }
+    }
+
+    private var composerBottomDock: some View {
+        @Bindable var bindableCompactFloating = compactFloating
+        return VStack(spacing: 0) {
             GlassChatComposer(
                 isComposerFocused: $isComposerFocused,
-                isKeyboardActive: isKeyboardActive
+                isKeyboardActive: isKeyboardActive,
+                pendingCompactAttachAction: $bindableCompactFloating.pendingAttachAction,
+                isComposerModalPresented: $bindableCompactFloating.isComposerModalPresented
             )
             .frame(maxWidth: HCReadingColumnPolicy.composerMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
             .padding(.horizontal, composerHorizontalPadding)
@@ -123,6 +202,27 @@ extension ChatFeatureView {
             .animation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion), value: scene.activeFollowUps.count)
         }
         .background { ChatComposerDockBackground() }
+    }
+
+    private func currentCompactFloatingBlockerSnapshot() -> HCCompactFloatingController.BlockerSnapshot {
+        let workItemsStore = scene.accountSession?.workItemsStore
+        let workspaceJid = scene.selectedWorkspaceJid
+        let workspaceItems = workspaceJid.flatMap { workItemsStore?.itemsByWorkspace[$0] } ?? []
+        let hasBlockingApproval = !WorkItemApprovalBannerPolicy.candidates(
+            needsMeItems: workItemsStore?.needsMeItems ?? [],
+            workspaceItems: workspaceItems,
+            activeWorkspaceJid: workspaceJid,
+            activeSessionId: scene.selectedSessionId
+        ).isEmpty
+        return HCCompactFloatingController.BlockerSnapshot(
+            sessionKey: scene.activeSessionKey,
+            hasDraft: !scene.composerDraftBoundaries.isEmpty,
+            hasAttachments: !scene.composerAttachments.isEmpty || !scene.composerPastedBlocks.isEmpty,
+            hasQueuedItems: !scene.activeFollowUps.isEmpty,
+            hasReplyQuote: scene.replyingToMessage != nil,
+            hasBlockingFooter: hasBlockingApproval,
+            isVoiceDictationActive: scene.voiceDictation.isBusyOrActive || scene.voiceDictation.errorMessage != nil
+        )
     }
 }
 
@@ -146,6 +246,7 @@ private struct ChatPageSideEffectsModifier: ViewModifier {
     @Environment(AppStore.self) private var store
     let scroll: ChatScrollController
     @Binding var isComposerFocused: Bool
+    let onOlderPagingDragRetry: () -> Void
 
     private var appLock: AppLockCoordinator { AppLockCoordinator.shared }
 
@@ -153,6 +254,9 @@ private struct ChatPageSideEffectsModifier: ViewModifier {
         content
             .onChange(of: scroll.scrollActionCount) { _, _ in
                 HCHaptics.light()
+            }
+            .onChange(of: scroll.olderPagingDragRetryCount) { _, _ in
+                onOlderPagingDragRetry()
             }
             .onChange(of: scenePhase, initial: true) { _, phase in
                 switch phase {
@@ -197,7 +301,7 @@ extension ChatFeatureView {
                     in: keyed, sessionKey: scene.activeSessionKey,
                     isPending: { store.pendingOutgoing[$0] != nil }
                 )
-                let rowContext = ChatMessageRowState.Context(store: store, scene: scene)
+                let rowContext = ChatMessageRowState.Context(store: store, scene: scene, messages: Array(rendered))
                 ForEach(keyed) { row in
                     let message = row.message
                     messageRowView(message, state: rowContext.state(for: message), rowKey: row.id)
@@ -244,7 +348,7 @@ extension ChatFeatureView {
                 .id(SwiftUIChatViewportAdapter.bottomAnchorId)
         }
         .padding(.horizontal, horizontalPadding)
-        .padding(.top, 10)
+        .padding(.top, isCompactFloatingEligible ? 58 : 10)
         .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
         .frame(maxWidth: .infinity)
         .coordinateSpace(.named(Self.contentSpace))
@@ -341,6 +445,7 @@ struct ChatScrollOverlay: View {
     let scroll: ChatScrollController
     let showsLiveTurn: Bool
     let horizontalPadding: CGFloat
+    var hideJumpButton: Bool = false
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var overlayGlassNS
@@ -349,7 +454,7 @@ struct ChatScrollOverlay: View {
         // Only float RunStatusBar when the user scrolled away from the live turn at the bottom,
         // preventing overlap with `StreamingTurnRow`'s own inline status indicator.
         let showFloatingStatus = showsLiveTurn && !scroll.isNearBottom
-        let showsJumpButton = scroll.showsJumpToBottom
+        let showsJumpButton = !hideJumpButton && scroll.showsJumpToBottom
         let isAnyControlVisible = showFloatingStatus || showsJumpButton
         // Keep `HCGlassEffectGroup` permanently mounted so Liquid Glass morphs cleanly between
         // states instead of tearing down and recreating the `GlassEffectContainer`.
