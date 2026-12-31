@@ -262,6 +262,7 @@ struct HCWorkspaceEntityQuery: EntityStringQuery, Sendable {
         guard !appLock.effectiveIsLocked,
               let session = environment?.currentSession,
               !session.isClosed,
+              session.hasVerifiedOwnership,
               case .connected = session.store.connectionState else {
             return []
         }
@@ -343,6 +344,7 @@ struct HCSessionEntityQuery: EntityStringQuery, Sendable {
         guard !appLock.effectiveIsLocked,
               let session = environment?.currentSession,
               !session.isClosed,
+              session.hasVerifiedOwnership,
               case .connected = session.store.connectionState else {
             return []
         }
@@ -449,6 +451,7 @@ final class HCSpotlightEntityIndexCoordinator {
               !appLock.isEnabled,
               let session = environment?.currentSession,
               !session.isClosed,
+              session.hasVerifiedOwnership,
               case .connected = session.store.connectionState else {
             return nil
         }

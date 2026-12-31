@@ -77,6 +77,7 @@ struct HCPendingInboxCardSnapshot: Sendable, Equatable {
         }
         guard let session = environment?.currentSession,
               !session.isClosed,
+              session.hasVerifiedOwnership,
               case .connected = session.store.connectionState else {
             return HCPendingInboxCardSnapshot(
                 state: .signedOut,
@@ -132,6 +133,7 @@ struct HCRefreshPendingInboxIntent: AppIntent {
         guard !AppLockCoordinator.shared.effectiveIsLocked,
               let session = AppEnvironment.active?.currentSession,
               !session.isClosed,
+              session.hasVerifiedOwnership,
               case .connected = session.store.connectionState else {
             return .result()
         }

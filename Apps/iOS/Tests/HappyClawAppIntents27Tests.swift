@@ -487,17 +487,19 @@ struct HappyClawAppIntents27Tests {
                 throwNeedsForeground: { _ in
                     throw HappyClawIntentRouter.IntentFailure.appLocked
                 },
-                runRoute: { route, accountID, identityGen in
+                runRoute: { route, accountID, identityGen, requireRestored in
                     runAttempts += 1
                     observedAccountID = accountID
                     observedIdentityGen = identityGen
+                    #expect(requireRestored == false)
                     try await HappyClawIntentRouter.run(
                         route,
                         send: true,
                         appLock: fixture.appLock,
                         environment: fixture.environment,
                         expectedAccountID: accountID,
-                        expectedIdentityGeneration: identityGen
+                        expectedIdentityGeneration: identityGen,
+                        requireRestoredSession: requireRestored
                     )
                 }
             )
@@ -528,7 +530,7 @@ struct HappyClawAppIntents27Tests {
                     throwNeedsForeground: { _ in
                         throw HappyClawIntentRouter.IntentFailure.appLocked
                     },
-                    runRoute: { _, _, _ in
+                    runRoute: { _, _, _, _ in
                         midFlightRuns += 1
                         throw simulatedFailure
                     }
@@ -540,6 +542,83 @@ struct HappyClawAppIntents27Tests {
             #expect(midFlightContinuations == 0)
             #expect(midFlightRuns == 1)
         }
+
+        // 4. Deferred-restore continuation (no mounted session before continuation, locked cold launch)
+        //    MUST set requireRestoredSession == true and reject an arbitrary interactive login/session.
+        _ = fixture.environment.closeCurrentSession(reason: .signOut())
+        fixture.appLock.lockIfEnabled()
+        var deferredRequireRestored = false
+        do {
+            try await StartHappyClawTask.executeWithContinuation(
+                route: route,
+                isForeground: false,
+                canContinueInForeground: true,
+                environment: fixture.environment,
+                appLock: fixture.appLock,
+                requestForegroundContinuation: { _ in
+                    await fixture.appLock.unlock()
+                    // Simulate interactive login / non-restored session (restoredAccountSessionID == nil).
+                    _ = fixture.environment.enterDemoSession()
+                },
+                throwNeedsForeground: { _ in
+                    throw HappyClawIntentRouter.IntentFailure.appLocked
+                },
+                runRoute: { route, accountID, identityGen, requireRestored in
+                    deferredRequireRestored = requireRestored
+                    try await HappyClawIntentRouter.run(
+                        route,
+                        send: true,
+                        appLock: fixture.appLock,
+                        environment: fixture.environment,
+                        expectedAccountID: accountID,
+                        expectedIdentityGeneration: identityGen,
+                        requireRestoredSession: requireRestored
+                    )
+                }
+            )
+            Issue.record("Expected deferred-restore continuation to reject interactive non-restored session")
+        } catch let failure as HappyClawIntentRouter.IntentFailure {
+            #expect(failure == .unavailable)
+        }
+        #expect(deferredRequireRestored == true)
+
+        _ = fixture.environment.closeCurrentSession(reason: .signOut())
+    }
+
+    @Test("持久化会话未完成归属校验前禁止向 App Entities、Spotlight 与 Snippet 暴露缓存数据")
+    func unverifiedPersistentSessionDoesNotExposeCachedEntitiesOrSnippet() async throws {
+        let fixture = try makeIsolatedFixture()
+        defer { fixture.defaults.removePersistentDomain(forName: fixture.suiteName) }
+
+        // Create a persistent (non-ephemeral) session whose disk cache hydrated `.connected`
+        // while `ownershipState` is still `.unverifiedRestoring`.
+        let (_, persistent) = fixture.environment.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: "https://example.happyclaw.test",
+            username: "alice"
+        )
+        #expect(!persistent.isEphemeral)
+        #expect(!persistent.hasVerifiedOwnership)
+        persistent.store.connectionState = .connected(demo: false)
+        persistent.store.workspaces = [
+            WorkspaceGroup(jid: "web:secret", name: "机密工作区", folder: "secret", isHome: true)
+        ]
+        persistent.store.sessionsByWorkspace["web:secret"] = [
+            SessionInfo(
+                id: "s-secret",
+                name: "未校验缓存会话",
+                createdAt: "2026-12-31T00:00:00Z",
+                lastMessagePreview: "敏感预览"
+            )
+        ]
+
+        #expect(HCWorkspaceEntityQuery.snapshotEntities(in: fixture.environment, appLock: fixture.appLock).isEmpty)
+        #expect(HCSessionEntityQuery.snapshotEntities(in: fixture.environment, appLock: fixture.appLock).isEmpty)
+        #expect(HCSpotlightEntityIndexCoordinator.captureAuthorizedBinding(in: fixture.environment, appLock: fixture.appLock) == nil)
+        let snippet = HCPendingInboxCardSnapshot.capture(in: fixture.environment, appLock: fixture.appLock)
+        #expect(snippet.state == .signedOut)
+        #expect(snippet.topItems.isEmpty)
 
         _ = fixture.environment.closeCurrentSession(reason: .signOut())
     }

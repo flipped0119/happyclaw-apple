@@ -17,14 +17,16 @@ extension AppEnvironment {
         appLock: AppLockCoordinator? = nil,
         expectedAccountID: AccountSessionID? = nil,
         expectedIdentityGeneration: UUID? = nil,
+        requireRestoredSession: Bool = false,
         trigger: HCSystemRouteTrigger? = nil,
         maxWaitIterations: Int = 100,
         waitStep: @MainActor () async throws -> Void = { try await Task.sleep(for: .milliseconds(100)) }
     ) async -> IntentRouteOutcome {
         let lock = appLock ?? .shared
         guard !lock.effectiveIsLocked else { return .appLocked }
-        let waitingForDeferredRestore = expectedAccountID == nil && currentSession == nil && awaitingProtectedData
-        var boundAccountID = expectedAccountID ?? currentSession?.id
+        let waitingForDeferredRestore = (requireRestoredSession && expectedAccountID == nil)
+            || (expectedAccountID == nil && currentSession == nil && awaitingProtectedData)
+        var boundAccountID: AccountSessionID? = waitingForDeferredRestore ? nil : (expectedAccountID ?? currentSession?.id)
         let boundIdentityGeneration: UUID?
         if let expectedIdentityGeneration {
             boundIdentityGeneration = expectedIdentityGeneration

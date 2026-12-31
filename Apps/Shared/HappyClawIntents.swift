@@ -16,6 +16,7 @@ enum HappyClawIntentRouter {
         environment explicitEnvironment: AppEnvironment? = nil,
         expectedAccountID: AccountSessionID? = nil,
         expectedIdentityGeneration: UUID? = nil,
+        requireRestoredSession: Bool = false,
         trigger: HCSystemRouteTrigger? = nil
     ) async throws {
         let appLock = appLock ?? .shared
@@ -29,6 +30,7 @@ enum HappyClawIntentRouter {
             appLock: appLock,
             expectedAccountID: expectedAccountID,
             expectedIdentityGeneration: expectedIdentityGeneration,
+            requireRestoredSession: requireRestoredSession,
             trigger: trigger
         ) {
         case .succeeded: return
@@ -149,7 +151,7 @@ struct StartHappyClawTask: AppIntent {
         appLock: AppLockCoordinator = .shared,
         requestForegroundContinuation: @MainActor (IntentDialog) async throws -> Void,
         throwNeedsForeground: @MainActor (IntentDialog) throws -> Never,
-        runRoute: @MainActor (HCSystemRoute, AccountSessionID?, UUID?) async throws -> Void
+        runRoute: @MainActor (HCSystemRoute, AccountSessionID?, UUID?, Bool) async throws -> Void
     ) async throws {
         let decision = evaluatePreflight(
             isForeground: isForeground,
@@ -157,11 +159,13 @@ struct StartHappyClawTask: AppIntent {
             appLock: appLock
         )
         let pinnedBinding: AccountBinding?
+        let requireRestoredSession: Bool
         switch decision {
         case let .failImmediately(failure):
             throw failure
         case let .executeImmediately(binding):
             pinnedBinding = binding
+            requireRestoredSession = false
         case let .continueInForeground(failure, binding):
             let dialog = foregroundContinuationDialog(for: failure)
             guard canContinueInForeground else {
@@ -169,10 +173,19 @@ struct StartHappyClawTask: AppIntent {
             }
             try await requestForegroundContinuation(dialog)
             pinnedBinding = binding
+            // When no session was mounted before continuation (e.g., awaitingProtectedData or locked
+            // cold launch), only accept the saved account restored automatically — never an arbitrary
+            // interactive login or replacement account.
+            requireRestoredSession = (binding == nil)
         }
         // Execute the send AT MOST ONCE against the pinned account binding. Any mid-flight failure
         // (after session creation or message enqueue may have started) is never automatically replayed.
-        try await runRoute(route, pinnedBinding?.accountID, pinnedBinding?.identityGeneration)
+        try await runRoute(
+            route,
+            pinnedBinding?.accountID,
+            pinnedBinding?.identityGeneration,
+            requireRestoredSession
+        )
     }
 
     @MainActor func perform() async throws -> some IntentResult {
@@ -187,12 +200,13 @@ struct StartHappyClawTask: AppIntent {
             throwNeedsForeground: { dialog in
                 throw needsToContinueInForegroundError(dialog, alwaysConfirm: false)
             },
-            runRoute: { route, expectedAccountID, expectedIdentityGeneration in
+            runRoute: { route, expectedAccountID, expectedIdentityGeneration, requireRestoredSession in
                 try await HappyClawIntentRouter.run(
                     route,
                     send: true,
                     expectedAccountID: expectedAccountID,
-                    expectedIdentityGeneration: expectedIdentityGeneration
+                    expectedIdentityGeneration: expectedIdentityGeneration,
+                    requireRestoredSession: requireRestoredSession
                 )
             }
         )
