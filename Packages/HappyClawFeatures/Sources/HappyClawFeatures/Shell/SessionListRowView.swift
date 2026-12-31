@@ -20,6 +20,12 @@ struct SessionListRowCallbacks {
     var onOpenWorkItemQueue: (() -> Void)? = nil
     /// Non-blocking touch-down prefetch hook triggered while the finger rests on the row.
     var onPressPrefetch: (@MainActor (SessionRowViewState) -> Void)? = nil
+    /// Available custom sidebar groups for one-step single-slot transitions.
+    var customGroups: [HCSidebarCustomGroup] = []
+    /// Moves the session into a custom group (`groupId`) or removes it (`nil`).
+    var onMoveToGroup: ((SessionRowViewState, String?) -> Void)? = nil
+    /// Opens the new-group prompt to create a custom group and move this session in one step.
+    var onCreateGroupAndMove: ((SessionRowViewState) -> Void)? = nil
 }
 
 /// Pure content of a conversation row (button + label + touch-down prefetch) without `List` cell

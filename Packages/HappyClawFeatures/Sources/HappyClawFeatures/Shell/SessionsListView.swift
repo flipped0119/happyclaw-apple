@@ -50,6 +50,9 @@ struct SessionsListContentView: View {
     let scene: SceneSession
     @Environment(\.hcPalette) var palette
     @Environment(\.accessibilityReduceMotion) var reduceMotion
+    @Environment(\.hcIsSidebarVisible) var isSidebarVisible
+    @Environment(\.hcIsSectionActive) var isSectionActive
+    @Environment(\.hcDuoTrailingActionRailShown) var duoTrailingActionRailShown
     @Binding var preferredCompactColumn: NavigationSplitViewColumn
     var onOpenCompactSession: ((String, String) -> Void)?
 
@@ -76,6 +79,9 @@ struct SessionsListContentView: View {
     @State var listWidth: CGFloat = 0
 
     @State var sessionPendingDelete: (workspaceJid: String, session: SessionInfo)?
+    @State var sessionProtectedFromDelete: (workspaceJid: String, session: SessionInfo, groupName: String)?
+    @State var sessionPendingCreateGroup: (workspaceJid: String, session: SessionInfo)?
+    @State var newCustomGroupNameDraft = ""
     @State var sessionPendingRename: (workspaceJid: String, session: SessionInfo)?
     @State var sessionRenameDraft = ""
     /// This list's claim on the (possibly shared) feed model's observation.
@@ -133,7 +139,15 @@ struct SessionsListContentView: View {
             onTogglePin: { row in
                 guard let full = feedModel.session(for: row.id) else { return }
                 HCHaptics.medium()
-                Task { await store.togglePinSession(workspaceJid: full.workspaceJid, session: full.session) }
+                let prefs = workspaceSidebarPrefs
+                Task {
+                    await SidebarCustomGroupCoordinator.togglePinSession(
+                        workspaceJid: full.workspaceJid,
+                        session: full.session,
+                        store: store,
+                        prefs: prefs
+                    )
+                }
             },
             onRename: { row in
                 guard let full = feedModel.session(for: row.id) else { return }
@@ -153,7 +167,7 @@ struct SessionsListContentView: View {
             },
             onDelete: { row in
                 guard let full = feedModel.session(for: row.id) else { return }
-                sessionPendingDelete = (full.workspaceJid, full.session)
+                requestDeleteSession(workspaceJid: full.workspaceJid, session: full.session)
             },
             onStopWorkItem: { itemId in
                 Task { [account = scene.accountSession] in await account?.stopWorkItemFromList(id: itemId) }
@@ -161,8 +175,41 @@ struct SessionsListContentView: View {
             onOpenWorkItemQueue: { scene.openPlatformDestination(.workItems) },
             onPressPrefetch: { row in
                 scene.prefetchSessionOnPress(workspaceJid: row.workspaceJid, sessionId: row.sessionId)
+            },
+            customGroups: workspaceSidebarPrefs?.customGroups ?? [],
+            onMoveToGroup: { row, groupId in
+                guard let full = feedModel.session(for: row.id), let prefs = workspaceSidebarPrefs else { return }
+                HCHaptics.selection()
+                Task {
+                    await SidebarCustomGroupCoordinator.moveSessionToGroup(
+                        workspaceJid: full.workspaceJid,
+                        session: full.session,
+                        groupId: groupId,
+                        store: store,
+                        prefs: prefs
+                    )
+                }
+            },
+            onCreateGroupAndMove: { row in
+                guard let full = feedModel.session(for: row.id) else { return }
+                newCustomGroupNameDraft = ""
+                sessionPendingCreateGroup = (full.workspaceJid, full.session)
             }
         )
+    }
+
+    func requestDeleteSession(workspaceJid: String, session: SessionInfo) {
+        switch SidebarCustomGroupCoordinator.deleteEligibility(
+            workspaceJid: workspaceJid,
+            session: session,
+            prefs: workspaceSidebarPrefs
+        ) {
+        case .allowed:
+            sessionPendingDelete = (workspaceJid, session)
+        case let .protectedInCustomGroup(groupName):
+            HCHaptics.warning()
+            sessionProtectedFromDelete = (workspaceJid, session, groupName)
+        }
     }
 
     private var workItemFoldCallbacks: WorkItemFoldCallbacks {
@@ -285,8 +332,12 @@ struct SessionsListContentView: View {
             } else {
                 scene.conversationFeedModel = feedModel
             }
+            feedModel.setSidebarVisible(isSidebarVisible && isSectionActive)
             feedModel.start()
             feedModel.beginObserving(observationToken)
+        }
+        .onChange(of: isSidebarVisible && isSectionActive) { _, visible in
+            feedModel.setSidebarVisible(visible)
         }
         .onDisappear {
             feedModel.endObserving(observationToken)
@@ -317,11 +368,54 @@ struct SessionsListContentView: View {
             titleVisibility: .visible
         ) { target in
             Button("删除会话", role: .destructive) {
+                let key = SessionAddress.runtimeJid(workspaceJid: target.workspaceJid, sessionId: target.session.id)
+                workspaceSidebarPrefs?.removeSessionMetadata(for: key)
                 Task { await store.deleteSession(workspaceJid: target.workspaceJid, sessionId: target.session.id) }
             }
             Button("取消", role: .cancel) {}
         } message: { _ in
             Text("该会话的对话记录将被删除，不会影响工作区文件与持久记忆。")
+        }
+        .hcAlert("无法删除会话", item: $sessionProtectedFromDelete) { target in
+            Button("移出分组") {
+                guard let prefs = workspaceSidebarPrefs else { return }
+                Task {
+                    await SidebarCustomGroupCoordinator.moveSessionToGroup(
+                        workspaceJid: target.workspaceJid,
+                        session: target.session,
+                        groupId: nil,
+                        store: store,
+                        prefs: prefs
+                    )
+                }
+            }
+            Button("归档会话") {
+                let key = SessionAddress.runtimeJid(workspaceJid: target.workspaceJid, sessionId: target.session.id)
+                workspaceSidebarPrefs?.setSessionArchived(true, for: key)
+                store.showToast("已归档会话「\(target.session.name)」")
+            }
+            Button("取消", role: .cancel) {}
+        } message: { target in
+            Text(HCSidebarSessionRemovalPolicy.protectionMessage(groupName: target.groupName))
+        }
+        .hcAlert("新建分组", item: $sessionPendingCreateGroup) { target in
+            TextField("分组名称（最多 32 字）", text: $newCustomGroupNameDraft)
+            Button("取消", role: .cancel) {}
+            Button("创建并移入") {
+                guard let prefs = workspaceSidebarPrefs,
+                      let group = prefs.createCustomGroup(named: newCustomGroupNameDraft) else { return }
+                Task {
+                    await SidebarCustomGroupCoordinator.moveSessionToGroup(
+                        workspaceJid: target.workspaceJid,
+                        session: target.session,
+                        groupId: group.id,
+                        store: store,
+                        prefs: prefs
+                    )
+                }
+            }
+        } message: { _ in
+            Text("创建自定义分组并将该会话直接移入其中（若原已置顶将自动取消置顶）。")
         }
         .hcAlert("重命名会话", item: $sessionPendingRename) { target in
             TextField("会话名称（最多 40 字）", text: $sessionRenameDraft)
@@ -500,7 +594,10 @@ struct SessionsListContentView: View {
                         sectionEntries(section, callbacks: callbacks, foldCallbacks: foldCallbacks, triggerId: triggerId)
                     } header: {
                         sectionHeader(section)
-                            .accessibilityIdentifier("chat-list-section-\(section.bucket.rawValue)")
+                            .accessibilityIdentifier(
+                                section.customGroupId.map { "chat-list-section-group-\($0)" }
+                                    ?? "chat-list-section-\(section.bucket.rawValue)"
+                            )
                             .accessibilityAddTraits(.isHeader)
                     }
                 }
@@ -509,7 +606,10 @@ struct SessionsListContentView: View {
                     Section {
                         // Plain list: header as an ordinary row so it does not stick.
                         sectionHeader(section)
-                            .accessibilityIdentifier("chat-list-section-\(section.bucket.rawValue)")
+                            .accessibilityIdentifier(
+                                section.customGroupId.map { "chat-list-section-group-\($0)" }
+                                    ?? "chat-list-section-\(section.bucket.rawValue)"
+                            )
                             .accessibilityAddTraits(.isHeader)
                             .listRowInsets(EdgeInsets(top: 0, leading: sidebarStyle.leadingInset, bottom: 0, trailing: 16))
                             .listRowBackground(feedRowBackground)

@@ -88,13 +88,15 @@ extension SessionFeedModel {
                 stageLabel: needsYou ? item.map { WorkItemPolicy.presentation(for: $0).stageLabel } : nil
             )
         }
+        let runtimeKey = SessionAddress.runtimeJid(workspaceJid: row.workspaceJid, sessionId: row.session.id)
         let rowState = liveInput.makeRowViewState(
             for: row,
             showWorkspaceTag: showWorkspaceTag,
             boundaries: boundaries,
             calendar: calendar,
             worker: worker,
-            hasWorkItemFold: !children.isEmpty
+            hasWorkItemFold: !children.isEmpty,
+            customGroup: activeCustomGroupPrefs?.customGroup(forSessionKey: runtimeKey)
         )
         guard !children.isEmpty else { return [.row(rowState)] }
         let lines = liveInput.makeWorkItemFoldEntries(

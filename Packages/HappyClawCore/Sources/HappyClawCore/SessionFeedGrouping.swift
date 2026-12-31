@@ -13,6 +13,8 @@ public enum SessionFeedGrouping {
         /// Conversations waiting on your answer, lifted above everything (Hermex). Only the list
         /// view adds it; grouping never produces it. Sorts first despite its raw value.
         case needsYou
+        /// User-defined custom sidebar group section; projected after Pinned and before time buckets.
+        case customGroup
 
         public var title: String {
             switch self {
@@ -22,11 +24,22 @@ public enum SessionFeedGrouping {
             case .lastSevenDays: return "7 天内"
             case .earlier: return "更早"
             case .needsYou: return "等你回复"
+            case .customGroup: return "自定义分组"
             }
         }
 
         public static func < (lhs: Bucket, rhs: Bucket) -> Bool {
-            func order(_ b: Bucket) -> Int { b == .needsYou ? -1 : b.rawValue }
+            func order(_ b: Bucket) -> Int {
+                switch b {
+                case .needsYou: return -1
+                case .pinned: return 0
+                case .customGroup: return 1
+                case .today: return 2
+                case .yesterday: return 3
+                case .lastSevenDays: return 4
+                case .earlier: return 5
+                }
+            }
             return order(lhs) < order(rhs)
         }
     }

@@ -359,6 +359,42 @@ private struct SessionFeedEntryActions: ViewModifier {
                         } label: {
                             Label(state.isPinned ? "取消置顶" : "置顶", systemImage: state.isPinned ? "pin.slash" : "pin")
                         }
+                        if let onMoveToGroup = callbacks.onMoveToGroup {
+                            Menu {
+                                ForEach(callbacks.customGroups) { group in
+                                    Button {
+                                        onMoveToGroup(state, group.id)
+                                    } label: {
+                                        if state.customGroupId == group.id {
+                                            Label(group.name, systemImage: "checkmark")
+                                        } else {
+                                            Label(group.name, systemImage: "folder")
+                                        }
+                                    }
+                                }
+                                if state.customGroupId != nil {
+                                    if !callbacks.customGroups.isEmpty { Divider() }
+                                    Button {
+                                        onMoveToGroup(state, nil)
+                                    } label: {
+                                        Label("移出分组", systemImage: "folder.badge.minus")
+                                    }
+                                }
+                                if let onCreateGroupAndMove = callbacks.onCreateGroupAndMove {
+                                    if !callbacks.customGroups.isEmpty || state.customGroupId != nil { Divider() }
+                                    Button {
+                                        onCreateGroupAndMove(state)
+                                    } label: {
+                                        Label("新建分组…", systemImage: "folder.badge.plus")
+                                    }
+                                }
+                            } label: {
+                                Label(
+                                    state.customGroupName.map { "分组：\($0)" } ?? "移入分组",
+                                    systemImage: "folder"
+                                )
+                            }
+                        }
                         Button {
                             callbacks.onRename(state)
                         } label: {

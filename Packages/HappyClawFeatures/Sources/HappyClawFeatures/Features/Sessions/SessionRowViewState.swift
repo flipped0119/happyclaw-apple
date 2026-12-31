@@ -84,6 +84,9 @@ public struct SessionRowViewState: Identifiable, Equatable, Sendable {
     }
     /// Fold lines for background-task workers follow this row in the same group.
     public var hasWorkItemFold = false
+    /// Custom sidebar group membership (nil when ungrouped or pinned).
+    public var customGroupId: String? = nil
+    public var customGroupName: String? = nil
 
     public var isActiveOrStopping: Bool {
         trailingStatus == .running || trailingStatus == .stopping
@@ -147,9 +150,15 @@ public enum SessionFeedRenderedEntry: Identifiable, Equatable, Sendable {
 public struct SessionFeedRenderedSection: Identifiable, Equatable, Sendable {
     public let bucket: SessionFeedGrouping.Bucket
     public let title: String
+    public let customGroupId: String?
     public var entries: [SessionFeedRenderedEntry]
 
-    public var id: SessionFeedGrouping.Bucket { bucket }
+    public var id: String {
+        if let customGroupId {
+            return "group::\(customGroupId)"
+        }
+        return "bucket::\(bucket.rawValue)"
+    }
 
     /// Number of conversation rows (automation group rows excluded) shown in the section header.
     public var rowCount: Int {
@@ -159,9 +168,15 @@ public struct SessionFeedRenderedSection: Identifiable, Equatable, Sendable {
         }
     }
 
-    public init(bucket: SessionFeedGrouping.Bucket, entries: [SessionFeedRenderedEntry]) {
+    public init(
+        bucket: SessionFeedGrouping.Bucket,
+        title: String? = nil,
+        customGroupId: String? = nil,
+        entries: [SessionFeedRenderedEntry]
+    ) {
         self.bucket = bucket
-        self.title = bucket.title
+        self.title = title ?? bucket.title
+        self.customGroupId = customGroupId
         self.entries = entries
     }
 }
@@ -231,7 +246,8 @@ struct SessionRowLiveInput: Equatable, Sendable {
         boundaries: SessionTimeDisplay.Boundaries,
         calendar: Calendar,
         worker: SessionRowWorkerInfo? = nil,
-        hasWorkItemFold: Bool = false
+        hasWorkItemFold: Bool = false,
+        customGroup: HCSidebarCustomGroup? = nil
     ) -> SessionRowViewState {
         let runtimeKey = SessionAddress.runtimeJid(workspaceJid: row.workspaceJid, sessionId: row.session.id)
         let status = trailingStatus(for: row, runtimeKey: runtimeKey)
@@ -240,6 +256,7 @@ struct SessionRowLiveInput: Equatable, Sendable {
             : SessionTimestampCache.shared.time(of: row.session)
         let timeLabel = SessionTimeDisplay.relativeFormat(timestamp: timestamp, boundaries: boundaries, calendar: calendar)
         let preview = SessionPreviewText.plain(row.session.lastMessagePreview)
+        let effectiveGroup = row.session.isPinned ? nil : customGroup
         return SessionRowViewState(
             id: row.id,
             runtimeKey: runtimeKey,
@@ -262,7 +279,9 @@ struct SessionRowLiveInput: Equatable, Sendable {
                 sessionId: row.session.id
             ),
             worker: worker,
-            hasWorkItemFold: hasWorkItemFold
+            hasWorkItemFold: hasWorkItemFold,
+            customGroupId: effectiveGroup?.id,
+            customGroupName: effectiveGroup?.name
         )
     }
 }
@@ -302,9 +321,92 @@ extension SessionFeedRenderedSection {
             for unit in units(section.entries) {
                 if waits(unit) { lifted += unit } else { kept += unit }
             }
-            if !kept.isEmpty { rest.append(SessionFeedRenderedSection(bucket: section.bucket, entries: kept)) }
+            if !kept.isEmpty {
+                rest.append(SessionFeedRenderedSection(
+                    bucket: section.bucket,
+                    title: section.title,
+                    customGroupId: section.customGroupId,
+                    entries: kept
+                ))
+            }
         }
         guard !lifted.isEmpty else { return sections }
         return [SessionFeedRenderedSection(bucket: .needsYou, entries: lifted)] + rest
+    }
+
+    /// Re-projects rendered sections with custom sidebar groups while preserving strict single-slot
+    /// exclusivity across Pinned, Custom Groups, and Recent time sections (zero duplicates).
+    /// Folded work-item child lines stay attached to their parent row unit.
+    public static func projectingCustomGroups(
+        _ sections: [SessionFeedRenderedSection],
+        groups: [HCSidebarCustomGroup],
+        assignedGroupId: (String) -> String?
+    ) -> [SessionFeedRenderedSection] {
+        guard !groups.isEmpty else { return sections }
+        let definedIds = Set(groups.map(\.id))
+
+        func units(_ entries: [SessionFeedRenderedEntry]) -> [[SessionFeedRenderedEntry]] {
+            var result: [[SessionFeedRenderedEntry]] = []
+            for entry in entries {
+                if case .workItem = entry, !result.isEmpty {
+                    result[result.count - 1].append(entry)
+                } else {
+                    result.append([entry])
+                }
+            }
+            return result
+        }
+
+        var pinnedSections: [SessionFeedRenderedSection] = []
+        var customEntriesByGroupId: [String: [SessionFeedRenderedEntry]] = [:]
+        var recentSections: [SessionFeedRenderedSection] = []
+        var seenRowRuntimeKeys = Set<String>()
+
+        for section in sections {
+            var keptForSection: [SessionFeedRenderedEntry] = []
+            for unit in units(section.entries) {
+                guard case let .row(rowState)? = unit.first else {
+                    keptForSection += unit
+                    continue
+                }
+                guard seenRowRuntimeKeys.insert(rowState.runtimeKey).inserted else { continue }
+                let slot = HCSidebarSlotProjection.resolveSlot(
+                    isPinned: rowState.isPinned,
+                    customGroupId: assignedGroupId(rowState.runtimeKey),
+                    definedGroupIds: definedIds
+                )
+                switch slot {
+                case .pinned:
+                    keptForSection += unit
+                case let .customGroup(groupId):
+                    customEntriesByGroupId[groupId, default: []] += unit
+                case .recent:
+                    keptForSection += unit
+                }
+            }
+            guard !keptForSection.isEmpty else { continue }
+            let rebuilt = SessionFeedRenderedSection(
+                bucket: section.bucket,
+                title: section.title,
+                customGroupId: section.customGroupId,
+                entries: keptForSection
+            )
+            if section.bucket == .pinned || section.bucket == .needsYou {
+                pinnedSections.append(rebuilt)
+            } else {
+                recentSections.append(rebuilt)
+            }
+        }
+
+        let customSections: [SessionFeedRenderedSection] = groups.compactMap { group in
+            guard let entries = customEntriesByGroupId[group.id], !entries.isEmpty else { return nil }
+            return SessionFeedRenderedSection(
+                bucket: .customGroup,
+                title: group.name,
+                customGroupId: group.id,
+                entries: entries
+            )
+        }
+        return pinnedSections + customSections + recentSections
     }
 }

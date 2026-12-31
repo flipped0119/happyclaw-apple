@@ -77,6 +77,12 @@ public final class SessionFeedModel {
     private var filterContinueTask: Task<Void, Never>?
     /// Total loaded rows currently shown in search results.
     public private(set) var loadedRowCountInScope: Int = 0
+    /// Whether the sidebar host displaying this model is currently revealed.
+    /// While `false`, upstream state changes mark `isDirty = true` without rebuilding `renderedSections`.
+    public internal(set) var isSidebarVisible: Bool = true
+    /// Deferred rebuild flag set when updates arrive while the sidebar is closed/hidden;
+    /// flushed synchronously on the reveal frame via `setSidebarVisible(true)`.
+    public internal(set) var isDirty: Bool = false
 
     #if DEBUG
     /// Diagnostic counters verifying that scrolling/streaming take incremental fast paths.
@@ -88,24 +94,27 @@ public final class SessionFeedModel {
 
     @ObservationIgnored let store: AppStore
     @ObservationIgnored weak var sceneSession: SceneSession?
+    @ObservationIgnored public var customGroupPrefsOverride: WorkspaceSidebarPrefsStore? = nil
     @ObservationIgnored let userDefaults: UserDefaults
     @ObservationIgnored private var fillTask: Task<Void, Never>?
     @ObservationIgnored private var fillGeneration = 0
-    @ObservationIgnored private var didRestoreSavedScope = false
-    @ObservationIgnored private(set) var isObserving = false
-    @ObservationIgnored private var observationGeneration: UInt64 = 0
-    @ObservationIgnored private var dayChangeTask: Task<Void, Never>?
-    @ObservationIgnored private var cachedIdentityNamespace: String = ""
+    @ObservationIgnored var didRestoreSavedScope = false
+    @ObservationIgnored var isObserving = false
+    @ObservationIgnored var observationGeneration: UInt64 = 0
+    @ObservationIgnored var dayChangeTask: Task<Void, Never>?
+    @ObservationIgnored var cachedIdentityNamespace: String = ""
+    /// Views showing this model, by token.
+    @ObservationIgnored var observers: Set<UUID> = []
 
     // Incremental build caches (kept outside Observation to avoid spurious invalidations)
-    @ObservationIgnored private var cachedSnapshot: SessionFeed.Snapshot?
+    @ObservationIgnored var cachedSnapshot: SessionFeed.Snapshot?
     @ObservationIgnored var cachedPrefixRows: [SessionFeed.Row] = []
     @ObservationIgnored var cachedRowById: [String: SessionFeed.Row] = [:]
     @ObservationIgnored private var cachedSourceKey: SourceKey?
     @ObservationIgnored private var cachedLimit: Int = 0
     @ObservationIgnored private var cachedLiveInput = SessionRowLiveInput()
     @ObservationIgnored private var cachedBoundaries: SessionTimeDisplay.Boundaries?
-    @ObservationIgnored private var cachedMinuteBucket: Int = -1
+    @ObservationIgnored var cachedMinuteBucket: Int = -1
     @ObservationIgnored private var cachedCalendar: Calendar = .current
     /// The last full rebuild listed worker rows (folded or tagged), so the tail-append path,
     /// which knows neither, must not run.
@@ -138,6 +147,11 @@ public final class SessionFeedModel {
         let workItemsRevision: UInt64
         let workItemFold: WorkItemFoldExpansion
         let busyWorkItemIds: Set<String>
+        let customGroupsRevision: UInt64
+    }
+
+    var activeCustomGroupPrefs: WorkspaceSidebarPrefsStore? {
+        customGroupPrefsOverride ?? sceneSession?.accountSession?.workspaceSidebarPrefs
     }
 
     public init(
@@ -287,6 +301,9 @@ public final class SessionFeedModel {
         let workItemsRevision = workItemsStore.allItemsRevision
         let workItemIndex = workItemIndex(revision: workItemsRevision, store: workItemsStore)
         let busyWorkItemIds = workItemsStore.busyItemIDs
+        let groupPrefs = activeCustomGroupPrefs
+        let customGroupsRevision = groupPrefs?.groupsRevision ?? 0
+        let hasCustomGroups = !(groupPrefs?.customGroups.isEmpty ?? true)
 
         let sourceKey = SourceKey(
             sessionsRevision: revision,
@@ -298,7 +315,8 @@ public final class SessionFeedModel {
             sharedData: ObjectIdentifier(store.sharedData),
             workItemsRevision: workItemsRevision,
             workItemFold: workItemFold,
-            busyWorkItemIds: busyWorkItemIds
+            busyWorkItemIds: busyWorkItemIds,
+            customGroupsRevision: customGroupsRevision
         )
         let minuteBucket = Int(now.timeIntervalSince1970 / 60)
         let timeBucketChanged = minuteBucket != cachedMinuteBucket || calendar != cachedCalendar || cachedBoundaries == nil
@@ -331,6 +349,7 @@ public final class SessionFeedModel {
            !isSearching,
            statusFilter == .all,
            !cachedHasWorkerRows,
+           !hasCustomGroups,
            let snap = cachedSnapshot {
             let newPrefix = SessionFeed.prefix(snap.rows, lines: limit)
             if newPrefix.count > cachedPrefixRows.count {
@@ -442,7 +461,7 @@ public final class SessionFeedModel {
         let foldInput = WorkItemFoldRenderInput(
             fold: fold, index: workItemIndex, expansion: workItemFold, busyItemIds: busyWorkItemIds
         )
-        renderedSections = grouped.map { section in
+        let builtSections: [SessionFeedRenderedSection] = grouped.map { section in
             let entries: [SessionFeedRenderedEntry] = section.entries.flatMap { entry -> [SessionFeedRenderedEntry] in
                 switch entry {
                 case .row(let row):
@@ -456,6 +475,16 @@ public final class SessionFeedModel {
             }
             return SessionFeedRenderedSection(bucket: section.bucket, entries: entries)
         }
+        if let groupPrefs, !groupPrefs.customGroups.isEmpty, filter == .all, !isSearching, scope != .pinned {
+            renderedSections = SessionFeedRenderedSection.projectingCustomGroups(
+                builtSections,
+                groups: groupPrefs.customGroups,
+                assignedGroupId: { groupPrefs.customGroupId(forSessionKey: $0) }
+            )
+        } else {
+            renderedSections = builtSections
+        }
+        isDirty = false
 
         cachedSnapshot = snap
         cachedPrefixRows = prefixRows
@@ -490,99 +519,6 @@ public final class SessionFeedModel {
         guard rowId == prefetchTriggerId else { return }
         needMore()
         sync(now: now, calendar: calendar)
-    }
-
-    /// Begins coarse-grained observation of `AppStore` properties relevant to the session list,
-    /// isolating the view tree from per-delta stream flushes and message buffer edits.
-    /// Each start/stop bumps `observationGeneration` so any previously suspended
-    /// `withObservationTracking` closure becomes a no-op and never accumulates duplicate chains.
-    public func startObserving() {
-        guard !isObserving else { return }
-        isObserving = true
-        observationGeneration &+= 1
-        let generation = observationGeneration
-        cachedIdentityNamespace = store.sharedData.identityNamespace
-        restoreSavedScopeIfNeeded()
-        sync()
-        scheduleObservationPass(generation: generation)
-        dayChangeTask?.cancel()
-        dayChangeTask = Task { @MainActor [weak self] in
-            for await _ in NotificationCenter.default.notifications(named: .NSCalendarDayChanged) {
-                guard let self, self.isObserving, generation == self.observationGeneration else { break }
-                self.cachedMinuteBucket = -1
-                self.sync()
-            }
-        }
-    }
-
-    /// Views showing this model, by token. One model can outlive its list (the window keeps it
-    /// across section switches), and a rebuilt list may appear before the old one disappears, so
-    /// observation stops only when the last of them is gone.
-    @ObservationIgnored private var observers: Set<UUID> = []
-
-    func beginObserving(_ token: UUID) {
-        observers.insert(token)
-        startObserving()
-    }
-
-    /// The window drops this model (account rebind): no view will end its claim.
-    func invalidate() {
-        observers.removeAll()
-        stopObserving()
-    }
-
-    func endObserving(_ token: UUID) {
-        observers.remove(token)
-        if observers.isEmpty { stopObserving() }
-    }
-
-    public func stopObserving() {
-        isObserving = false
-        observationGeneration &+= 1
-        dayChangeTask?.cancel()
-        dayChangeTask = nil
-    }
-
-    private func scheduleObservationPass(generation: UInt64) {
-        guard isObserving, generation == observationGeneration else { return }
-        withObservationTracking {
-            _ = store.workspaces
-            _ = store.sessionsByWorkspace
-            _ = store.sessionPageStateByWorkspace
-            if let sceneSession {
-                _ = sceneSession.selectedWorkspaceJid
-                _ = sceneSession.selectedSessionId
-            } else {
-                _ = store.selectedWorkspaceJid
-                _ = store.selectedSessionId
-            }
-            let shared = store.sharedData
-            _ = shared.streamingSessionKeys
-            _ = shared.waitingQuestionSessionKeys
-            _ = shared.workItemsStore.waitingAnswerKeys
-            _ = shared.workItemsStore.allItems
-            _ = shared.workItemsStore.busyItemIDs
-            _ = shared.runnerStates
-            _ = shared.hasSyncedActiveRunSnapshot
-            _ = shared.stoppingSessionKeys
-            _ = shared.usageLimitWaits
-            _ = shared.systemUnreadCompletedAt
-            _ = shared.systemRunFailures
-            _ = shared.identityNamespace
-        } onChange: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, self.isObserving, generation == self.observationGeneration else { return }
-                let ns = self.store.sharedData.identityNamespace
-                if ns != self.cachedIdentityNamespace {
-                    self.cachedIdentityNamespace = ns
-                    self.didRestoreSavedScope = false
-                    self.restoreSavedScopeIfNeeded()
-                    self.restart()
-                }
-                self.sync()
-                self.scheduleObservationPass(generation: generation)
-            }
-        }
     }
 
     /// Expands a folded automation group, or folds it again.

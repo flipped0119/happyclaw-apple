@@ -173,7 +173,8 @@ extension SessionFeedModel {
                             boundaries: boundaries,
                             calendar: calendar,
                             worker: existing.worker,
-                            hasWorkItemFold: existing.hasWorkItemFold
+                            hasWorkItemFold: existing.hasWorkItemFold,
+                            customGroup: activeCustomGroupPrefs?.customGroup(forSessionKey: existing.runtimeKey)
                         )
                         if updated != existing {
                             sections[sIdx].entries[eIdx] = .row(updated)
