@@ -298,4 +298,49 @@ struct ShellChromePolicyTests {
         #expect(scene.selectedPlatformDestination == .workItems)
         #expect(scene.platformDetailPath.isEmpty, "设置深链必须清空旧的详情栈")
     }
+
+    @MainActor
+    @Test("Opening Settings sheet cancels dictation, survives internal redirect & background seeding, and dismisses on explicit same-tab route")
+    func settingsSheetDictationRedirectSeedingAndExplicitRoute() throws {
+        let suite = "io.happyclaw.tests.settings-sheet-lifecycle.\(UUID().uuidString)"
+        let defaults = try #require(TestDefaults.suite(named: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let env = AppEnvironment(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            autoRestore: false,
+            enableWebSocket: false,
+            registerAsActive: false,
+            wireSystemServices: false
+        )
+        let session = env.enterDemoSession()
+        let scene = env.makeSceneSession(isMainWindow: true)
+        defer { scene.disconnect() }
+
+        // 1. Presenting Settings sheet directly cancels active dictation and blocks off-chat starts.
+        scene.selectedTab = .chat
+        scene.voiceDictation.state = .recording
+        scene.settingsSheetPresented = true
+        #expect(scene.voiceDictation.state == .idle, "打开设置 Sheet 必须取消正在进行的语音听写")
+
+        scene.voiceDictation.toggle(environment: env, scene: scene, currentText: "") { _ in }
+        #expect(scene.voiceDictation.state == .idle, "设置 Sheet 展开期间禁止重新启动语音听写")
+
+        // 2. Internal redirect from .platform back to underlying .chat keeps the sheet open.
+        scene.selectedTab = .platform
+        scene.applyRegularSettingsTabRedirect(.chat)
+        #expect(scene.selectedTab == .chat)
+        #expect(scene.settingsSheetPresented, "内部回切底层 tab 不应关闭设置 Sheet")
+
+        // 3. Background session seeding (switchToChat: false) keeps Settings and Inbox sheets open.
+        let ws = try #require(session.store.workspaces.first)
+        let target = try #require(session.store.sessionsByWorkspace[ws.jid]?.first)
+        _ = scene.applySessionSelection(workspaceJid: ws.jid, sessionId: target.id, switchToChat: false)
+        #expect(scene.settingsSheetPresented, "后台会话 seeding 不应误关设置 Sheet")
+
+        // 4. Explicit navigation to the same underlying tab (.chat -> .chat) dismisses Settings sheet.
+        scene.selectedTab = .chat
+        #expect(!scene.settingsSheetPresented, "显式路由回当前底层分区必须关闭设置 Sheet")
+    }
 }

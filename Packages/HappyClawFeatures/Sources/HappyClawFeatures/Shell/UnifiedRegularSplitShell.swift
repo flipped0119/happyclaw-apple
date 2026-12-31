@@ -177,12 +177,6 @@ struct UnifiedRegularSplitShell: View {
             if !scene.chatDetailPath.isEmpty {
                 scene.chatDetailPath = []
             }
-            if scene.settingsSheetPresented {
-                scene.settingsSheetPresented = false
-            }
-            if scene.chatInboxPresented {
-                scene.chatInboxPresented = false
-            }
         }
         .onChange(of: scene.openChatDetailTrigger) { _, _ in
             if scene.settingsSheetPresented {
@@ -289,7 +283,11 @@ struct UnifiedRegularSplitShell: View {
             scene.settingsSheetPresented = next.nextSettingsSheetPresented
         }
         if scene.selectedTab != next.nextSelectedTab {
-            scene.selectedTab = next.nextSelectedTab
+            if next.nextSettingsSheetPresented {
+                scene.applyRegularSettingsTabRedirect(next.nextSelectedTab)
+            } else {
+                scene.selectedTab = next.nextSelectedTab
+            }
         }
     }
 

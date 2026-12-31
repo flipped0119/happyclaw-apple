@@ -82,6 +82,8 @@ public final class SceneSession: Identifiable {
         }
     }
 
+    @ObservationIgnored private var isReconcilingRegularSettingsTab = false
+
     public var selectedTab: AppTab = .chat {
         didSet {
             let previousSection = HCShellChromePolicy.section(for: oldValue)
@@ -89,13 +91,22 @@ public final class SceneSession: Identifiable {
             if previousSection != nextSection, nextSection != .chat {
                 voiceDictation.cancel()
             }
+            if !isReconcilingRegularSettingsTab, nextSection != .platform, settingsSheetPresented {
+                settingsSheetPresented = false
+            }
         }
     }
     public var inspectorPresented = false
     public var chatInboxPresented = false
     /// Native large Settings Sheet presented over the regular-width unified split shell so opening
     /// Settings never unmounts the active chat transcript, scroll position, or composer draft.
-    public var settingsSheetPresented = false
+    public var settingsSheetPresented = false {
+        didSet {
+            if settingsSheetPresented && !oldValue {
+                voiceDictation.cancel()
+            }
+        }
+    }
     /// Bound to the unified sidebar's `.searchable(isPresented:)` so collapsed rail Search can
     /// expand the sidebar and focus search directly without layout jumps on first keystroke.
     public var sidebarSearchPresented = false
@@ -567,6 +578,15 @@ public final class SceneSession: Identifiable {
         }
         selectedTab = .chat
         chatInboxPresented = true
+    }
+
+    /// Restores the underlying detail tab after presenting the regular-width Settings Sheet so
+    /// `selectedTab.didSet` treats the assignment as an internal redirect rather than an explicit
+    /// section navigation request that should dismiss the sheet.
+    func applyRegularSettingsTabRedirect(_ tab: AppTab) {
+        isReconcilingRegularSettingsTab = true
+        defer { isReconcilingRegularSettingsTab = false }
+        selectedTab = tab
     }
 
     public func openPlatformDestination(_ destination: PlatformDestination) {

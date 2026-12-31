@@ -49,8 +49,13 @@ struct PlatformHubView: View {
                     set: { next in
                         let changed = scene.selectedPlatformDestination != next
                         scene.selectedPlatformDestination = next
-                        if changed && !scene.platformDetailPath.isEmpty {
-                            scene.platformDetailPath = []
+                        if changed {
+                            if !scene.platformDetailPath.isEmpty {
+                                scene.platformDetailPath = []
+                            }
+                            if !scene.platformPath.isEmpty {
+                                scene.platformPath = []
+                            }
                         }
                     }
                 )

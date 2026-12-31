@@ -266,7 +266,7 @@ private struct MainShellView: View {
             } else if !wasRegular && nowRegular {
                 if HCShellChromePolicy.section(for: scene.selectedTab) == .platform {
                     scene.settingsSheetPresented = true
-                    scene.selectedTab = .chat
+                    scene.applyRegularSettingsTabRedirect(.chat)
                 }
             }
         }
