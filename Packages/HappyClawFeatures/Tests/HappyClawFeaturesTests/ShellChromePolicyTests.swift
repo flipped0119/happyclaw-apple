@@ -217,4 +217,71 @@ struct ShellChromePolicyTests {
         #expect(scene.conversationFeedModel == nil)
         #expect(SessionsListContentView.feedModel(store: store, scene: scene) !== first)
     }
+
+    @Test("Programmatic .platform tab opens Settings sheet and survives self-redirect back to underlying detail tab")
+    func programmaticSettingsSheetSurvivesSelfRedirect() {
+        // 1. User is on Chat and triggers Settings via shortcut or openPlatformDestination (.chat -> .platform).
+        let opened = HCShellChromePolicy.reconcileRegularTabChange(
+            from: .chat,
+            to: .platform,
+            lastDetailSection: .chat,
+            settingsSheetPresented: false
+        )
+        #expect(opened.nextSettingsSheetPresented == true)
+        #expect(opened.nextSelectedTab == .chat)
+        #expect(opened.nextLastDetailSection == .chat)
+
+        // 2. Immediate onChange follow-up from restoring selectedTab back to .chat (.platform -> .chat)
+        // must keep settingsSheetPresented == true instead of dismissing the sheet.
+        let redirected = HCShellChromePolicy.reconcileRegularTabChange(
+            from: .platform,
+            to: .chat,
+            lastDetailSection: opened.nextLastDetailSection,
+            settingsSheetPresented: opened.nextSettingsSheetPresented
+        )
+        #expect(redirected.nextSettingsSheetPresented == true)
+        #expect(redirected.nextSelectedTab == .chat)
+
+        // 3. Explicit switch to another detail section (.chat -> .agents) while sheet is open dismisses it.
+        let switched = HCShellChromePolicy.reconcileRegularTabChange(
+            from: .chat,
+            to: .agents,
+            lastDetailSection: .chat,
+            settingsSheetPresented: true
+        )
+        #expect(switched.nextSettingsSheetPresented == false)
+        #expect(switched.nextLastDetailSection == .agents)
+    }
+
+    @MainActor
+    @Test("Jumping to a session from Settings dismisses settingsSheetPresented and clears stale chatDetailPath")
+    func jumpToSessionFromSettingsDismissesSheetAndClearsDetailPath() throws {
+        let suite = "io.happyclaw.tests.settings-jump.\(UUID().uuidString)"
+        let defaults = try #require(TestDefaults.suite(named: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let env = AppEnvironment(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            autoRestore: false,
+            enableWebSocket: false,
+            registerAsActive: false,
+            wireSystemServices: false
+        )
+        let session = env.enterDemoSession()
+        let scene = env.makeSceneSession(isMainWindow: true)
+        defer { scene.disconnect() }
+
+        let ws = try #require(session.store.workspaces.first)
+        let target = try #require(session.store.sessionsByWorkspace[ws.jid]?.first)
+        scene.settingsSheetPresented = true
+        scene.chatInboxPresented = true
+        scene.chatDetailPath = [.workItem(id: "wi-stale")]
+
+        _ = scene.applySessionSelection(workspaceJid: ws.jid, sessionId: target.id, switchToChat: true)
+        #expect(scene.selectedTab == .chat)
+        #expect(!scene.settingsSheetPresented, "从设置内跳转会话必须显式关闭设置 Sheet")
+        #expect(!scene.chatInboxPresented, "跳转会话同时关闭收件箱 Sheet")
+        #expect(scene.chatDetailPath.isEmpty, "切换会话清空过期的工作项详情路径")
+    }
 }

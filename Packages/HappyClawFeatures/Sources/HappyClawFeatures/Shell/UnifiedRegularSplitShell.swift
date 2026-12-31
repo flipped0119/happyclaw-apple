@@ -167,15 +167,29 @@ struct UnifiedRegularSplitShell: View {
         }
         .onAppear {
             scene.seedSelectionSynchronouslyIfPossible()
-            reconcileSelectedTabForRegular(scene.selectedTab)
+            reconcileSelectedTabForRegular(from: scene.selectedTab, to: scene.selectedTab)
             enforceInspectorSidebarProtectionIfNeeded()
         }
-        .onChange(of: scene.selectedTab) { _, newTab in
-            reconcileSelectedTabForRegular(newTab)
+        .onChange(of: scene.selectedTab) { oldTab, newTab in
+            reconcileSelectedTabForRegular(from: oldTab, to: newTab)
         }
         .onChange(of: scene.activeSessionKey) { _, _ in
             if !scene.chatDetailPath.isEmpty {
                 scene.chatDetailPath = []
+            }
+            if scene.settingsSheetPresented {
+                scene.settingsSheetPresented = false
+            }
+            if scene.chatInboxPresented {
+                scene.chatInboxPresented = false
+            }
+        }
+        .onChange(of: scene.openChatDetailTrigger) { _, _ in
+            if scene.settingsSheetPresented {
+                scene.settingsSheetPresented = false
+            }
+            if scene.chatInboxPresented {
+                scene.chatInboxPresented = false
             }
         }
         .onChange(of: scene.inspectorPresented) { _, _ in
@@ -242,24 +256,25 @@ struct UnifiedRegularSplitShell: View {
             return
         }
         lastDetailSection = normalized
+        if scene.settingsSheetPresented {
+            scene.settingsSheetPresented = false
+        }
         scene.selectedTab = normalized
     }
 
-    private func reconcileSelectedTabForRegular(_ tab: AppTab) {
-        let normalized = HCShellChromePolicy.section(for: tab)
-        if normalized == .platform {
-            if !scene.settingsSheetPresented {
-                scene.settingsSheetPresented = true
-            }
-            // Restore underlying detail tab so Chat stays mounted and ready when Settings closes.
-            if scene.selectedTab != lastDetailSection {
-                scene.selectedTab = lastDetailSection
-            }
-        } else {
-            lastDetailSection = normalized
-            if scene.settingsSheetPresented {
-                scene.settingsSheetPresented = false
-            }
+    private func reconcileSelectedTabForRegular(from oldTab: AppTab, to newTab: AppTab) {
+        let next = HCShellChromePolicy.reconcileRegularTabChange(
+            from: oldTab,
+            to: newTab,
+            lastDetailSection: lastDetailSection,
+            settingsSheetPresented: scene.settingsSheetPresented
+        )
+        lastDetailSection = next.nextLastDetailSection
+        if scene.settingsSheetPresented != next.nextSettingsSheetPresented {
+            scene.settingsSheetPresented = next.nextSettingsSheetPresented
+        }
+        if scene.selectedTab != next.nextSelectedTab {
+            scene.selectedTab = next.nextSelectedTab
         }
     }
 
@@ -275,10 +290,17 @@ struct UnifiedRegularSplitShell: View {
     }
 
     private func openNewSessionSheet() {
-        if let wsJid = scene.selectedWorkspaceJid ?? store.workspaces.first?.jid {
-            scene.selectedTab = .chat
-            scene.newSessionWorkspaceJid = wsJid
+        guard let wsJid = HCDuoAdaptiveLayoutPolicy.resolvedRailNewSessionWorkspaceJid(
+            feedTargetWorkspaceJid: scene.conversationFeedModel?.activeTargetWorkspace?.jid,
+            sceneSelectedWorkspaceJid: scene.selectedWorkspace?.jid,
+            storeSelectedWorkspaceJid: store.selectedWorkspace?.jid,
+            firstWorkspaceJid: store.workspaces.first?.jid
+        ) else { return }
+        if scene.settingsSheetPresented {
+            scene.settingsSheetPresented = false
         }
+        scene.selectedTab = .chat
+        scene.newSessionWorkspaceJid = wsJid
     }
 
     /// Codex Resizability P1 #1: when container width is below 1100pt and the Inspector opens,

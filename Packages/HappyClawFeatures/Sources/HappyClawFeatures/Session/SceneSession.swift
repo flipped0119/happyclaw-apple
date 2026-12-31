@@ -551,11 +551,20 @@ public final class SceneSession: Identifiable {
 
     public func openChatDetail() {
         selectedTab = .chat
+        if settingsSheetPresented {
+            settingsSheetPresented = false
+        }
+        if chatInboxPresented {
+            chatInboxPresented = false
+        }
         pendingOpenChatDetail = true
         openChatDetailTrigger &+= 1
     }
 
     public func openInbox() {
+        if settingsSheetPresented {
+            settingsSheetPresented = false
+        }
         selectedTab = .chat
         chatInboxPresented = true
     }
@@ -573,6 +582,9 @@ public final class SceneSession: Identifiable {
         guard !isAppLocked else {
             showQuickSwitcher = false
             return
+        }
+        if settingsSheetPresented {
+            settingsSheetPresented = false
         }
         selectedTab = .chat
         showQuickSwitcher = true

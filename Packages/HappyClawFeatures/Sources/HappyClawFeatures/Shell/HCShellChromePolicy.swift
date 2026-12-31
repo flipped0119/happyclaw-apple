@@ -73,6 +73,47 @@ enum HCShellChromePolicy: Equatable, Sendable {
         }
     }
 
+    struct RegularTabReconciliation: Equatable, Sendable {
+        let nextSelectedTab: AppTab
+        let nextLastDetailSection: AppTab
+        let nextSettingsSheetPresented: Bool
+    }
+
+    /// Reconciles programmatic `scene.selectedTab` transitions inside the unified regular split
+    /// shell without immediately dismissing the Settings Sheet on the self-redirect back from
+    /// `.platform` to `lastDetailSection`.
+    static func reconcileRegularTabChange(
+        from oldTab: AppTab,
+        to newTab: AppTab,
+        lastDetailSection: AppTab,
+        settingsSheetPresented: Bool
+    ) -> RegularTabReconciliation {
+        let normalizedOld = section(for: oldTab)
+        let normalizedNew = section(for: newTab)
+        let normalizedLast = regularDetailSection(for: lastDetailSection, lastDetailSection: .chat)
+
+        if normalizedNew == .platform {
+            return RegularTabReconciliation(
+                nextSelectedTab: normalizedLast,
+                nextLastDetailSection: normalizedLast,
+                nextSettingsSheetPresented: true
+            )
+        }
+        if normalizedOld == .platform && normalizedNew == normalizedLast {
+            // Self-redirect after presenting the Settings Sheet: keep the sheet open.
+            return RegularTabReconciliation(
+                nextSelectedTab: normalizedNew,
+                nextLastDetailSection: normalizedLast,
+                nextSettingsSheetPresented: settingsSheetPresented
+            )
+        }
+        return RegularTabReconciliation(
+            nextSelectedTab: normalizedNew,
+            nextLastDetailSection: normalizedNew,
+            nextSettingsSheetPresented: false
+        )
+    }
+
     /// Sections offered by the compact `TabView` and keyboard shortcuts, in tab order.
     static let sectionTabs: [AppTab] = [.chat, .agents, .automations, .platform]
 

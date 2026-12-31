@@ -189,9 +189,14 @@ final class HappyClawSmokeUITests: XCTestCase {
         XCTAssertTrue(neutralSwatch.isHittable, "Neutral palette swatch '极简石墨' must be hittable on iPad")
         neutralSwatch.tap()
 
-        let chatTab = app.buttons["section-bar-chat"].firstMatch
-        XCTAssertTrue(chatTab.waitForExistence(timeout: 5), "Chat tab must exist on iPad")
-        chatTab.tap()
+        let closeSettings = app.buttons["settings-sheet-close"].firstMatch
+        if closeSettings.waitForExistence(timeout: 3), closeSettings.isHittable {
+            closeSettings.tap()
+        } else {
+            let chatTab = app.buttons["section-bar-chat"].firstMatch
+            XCTAssertTrue(chatTab.waitForExistence(timeout: 5), "Chat tab must exist on iPad")
+            chatTab.tap()
+        }
         XCTAssertTrue(filesBtn.waitForExistence(timeout: 6), "Returning to Chat tab on iPad must render cleanly")
         XCTAssertEqual(app.state, .runningForeground, "iPad app must remain alive in foreground after full smoke flow")
     }
@@ -200,6 +205,11 @@ final class HappyClawSmokeUITests: XCTestCase {
     @MainActor
     private func revealSidebarIfNeeded(_ app: XCUIApplication) {
         guard !app.buttons["section-bar-agents"].waitForExistence(timeout: 2) else { return }
+        let railExpand = app.buttons["collapsed-rail-expand"].firstMatch
+        if railExpand.waitForExistence(timeout: 3), railExpand.isHittable {
+            railExpand.tap()
+            return
+        }
         let show = app.buttons.matching(NSPredicate(format: "label IN %@", ["显示边栏", "显示侧边栏", "Show Sidebar"])).firstMatch
         if show.waitForExistence(timeout: 4) { show.tap() }
     }

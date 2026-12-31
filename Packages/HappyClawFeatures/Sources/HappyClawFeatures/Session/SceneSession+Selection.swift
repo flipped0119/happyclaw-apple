@@ -55,6 +55,9 @@ extension SceneSession {
         if !isDisconnected {
             environment.sceneRegistry.updateVisibleSession(scene: id, sessionKey: activeSessionKey, isMainWindow: isMainWindow)
         }
+        if !chatDetailPath.isEmpty {
+            chatDetailPath = []
+        }
         expandedWorkspaces.insert(workspaceJid)
         if persistDefaults, backing.persistsSessionState {
             // Persisted as account-scoped "most recently active window" (last-writer-wins) state:
