@@ -194,6 +194,13 @@ struct SessionsListContentView: View {
                 guard let full = feedModel.session(for: row.id) else { return }
                 newCustomGroupNameDraft = ""
                 sessionPendingCreateGroup = (full.workspaceJid, full.session)
+            },
+            onToggleArchive: { row in
+                guard let prefs = workspaceSidebarPrefs else { return }
+                HCHaptics.selection()
+                let nextArchived = !row.isArchived
+                prefs.setSessionArchived(nextArchived, for: row.runtimeKey)
+                store.showToast(nextArchived ? "已归档会话「\(row.title)」" : "已取消归档「\(row.title)」")
             }
         )
     }
@@ -368,9 +375,18 @@ struct SessionsListContentView: View {
             titleVisibility: .visible
         ) { target in
             Button("删除会话", role: .destructive) {
-                let key = SessionAddress.runtimeJid(workspaceJid: target.workspaceJid, sessionId: target.session.id)
-                workspaceSidebarPrefs?.removeSessionMetadata(for: key)
-                Task { await store.deleteSession(workspaceJid: target.workspaceJid, sessionId: target.session.id) }
+                let latestSession = store.sessionsByWorkspace[target.workspaceJid]?.first { $0.id == target.session.id } ?? target.session
+                switch SidebarCustomGroupCoordinator.deleteEligibility(
+                    workspaceJid: target.workspaceJid,
+                    session: latestSession,
+                    prefs: workspaceSidebarPrefs
+                ) {
+                case .allowed:
+                    Task { await store.deleteSession(workspaceJid: target.workspaceJid, sessionId: target.session.id) }
+                case let .protectedInCustomGroup(groupName):
+                    HCHaptics.warning()
+                    sessionProtectedFromDelete = (target.workspaceJid, latestSession, groupName)
+                }
             }
             Button("取消", role: .cancel) {}
         } message: { _ in

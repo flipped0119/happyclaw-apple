@@ -10,15 +10,17 @@ extension SessionFeedModel {
         guard !isObserving else { return }
         isObserving = true
         observationGeneration &+= 1
-        let generation = observationGeneration
+        observationPassGeneration &+= 1
+        let lifecycleGeneration = observationGeneration
+        let passGeneration = observationPassGeneration
         cachedIdentityNamespace = store.sharedData.identityNamespace
         restoreSavedScopeIfNeeded()
         sync()
-        scheduleObservationPass(generation: generation)
+        scheduleObservationPass(generation: passGeneration)
         dayChangeTask?.cancel()
         dayChangeTask = Task { @MainActor [weak self] in
             for await _ in NotificationCenter.default.notifications(named: .NSCalendarDayChanged) {
-                guard let self, self.isObserving, generation == self.observationGeneration else { break }
+                guard let self, self.isObserving, lifecycleGeneration == self.observationGeneration else { break }
                 self.cachedMinuteBucket = -1
                 if !self.isSidebarVisible {
                     self.isDirty = true
@@ -60,8 +62,8 @@ extension SessionFeedModel {
                 sync(now: now, calendar: calendar)
             }
             if isObserving {
-                observationGeneration &+= 1
-                scheduleObservationPass(generation: observationGeneration)
+                observationPassGeneration &+= 1
+                scheduleObservationPass(generation: observationPassGeneration)
             }
         }
     }
@@ -69,12 +71,13 @@ extension SessionFeedModel {
     public func stopObserving() {
         isObserving = false
         observationGeneration &+= 1
+        observationPassGeneration &+= 1
         dayChangeTask?.cancel()
         dayChangeTask = nil
     }
 
     private func scheduleObservationPass(generation: UInt64) {
-        guard isObserving, generation == observationGeneration else { return }
+        guard isObserving, generation == observationPassGeneration else { return }
         withObservationTracking {
             _ = store.workspaces
             _ = store.sessionsByWorkspace
@@ -104,7 +107,7 @@ extension SessionFeedModel {
             _ = shared.identityNamespace
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self, self.isObserving, generation == self.observationGeneration else { return }
+                guard let self, self.isObserving, generation == self.observationPassGeneration else { return }
                 let ns = self.store.sharedData.identityNamespace
                 if ns != self.cachedIdentityNamespace {
                     self.cachedIdentityNamespace = ns

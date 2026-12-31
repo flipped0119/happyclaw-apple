@@ -295,16 +295,24 @@ struct FLP464FeaturesTests {
             enabledInPreferences: false, posture: .wideRegular, toolbarVerticalEdge: .trailing, isMac: false
         ))
 
-        // Opted ON + unfolded landscape Duo -> active on trailing edge, hides sidebar footer, omits duplicates.
+        // Opted ON + unfolded landscape Duo -> active on trailing edge, omits .platform from sidebar chrome
+        // while keeping Chat, Agents, and Automations 1-tap reachable, and omits duplicated actions.
         let edge = HCDuoAdaptiveLayoutPolicy.trailingActionRailEdge(
             enabledInPreferences: true, posture: .wideRegular, toolbarVerticalEdge: .trailing, isMac: false
         )
         #expect(edge == .trailing)
-        #expect(HCDuoAdaptiveLayoutPolicy.hidesSidebarBottomFooter(showsTrailingActionRail: true))
+        #expect(HCDuoAdaptiveLayoutPolicy.omitsPlatformTabFromSidebarChrome(showsTrailingActionRail: true))
         #expect(HCDuoAdaptiveLayoutPolicy.omitsDuplicatedSidebarActions(showsTrailingActionRail: true))
-        #expect(!HCShellChromePolicy.showsSidebarSectionBar(
-            usesSectionShell: true, hidesChatTabBar: false, hidesForTrailingActionRail: true
-        ))
+        #expect(HCShellChromePolicy.showsSidebarSectionBar(usesSectionShell: true, hidesChatTabBar: false))
+        let sidebarTabs = HCShellChromePolicy.sectionTabs(omitsPlatformForTrailingRail: true)
+        #expect(sidebarTabs == [.chat, .agents, .automations])
+        #expect(!sidebarTabs.contains(.platform))
+        #expect(HCDuoAdaptiveLayoutPolicy.resolvedRailNewSessionWorkspaceJid(
+            feedTargetWorkspaceJid: "ws:feed-scope",
+            sceneSelectedWorkspaceJid: "ws:detail-open",
+            storeSelectedWorkspaceJid: "ws:store",
+            firstWorkspaceJid: "ws:first"
+        ) == "ws:feed-scope")
 
         // Unfolded portrait Duo -> nil.
         #expect(!HCDuoAdaptiveLayoutPolicy.showsTrailingActionRail(
@@ -404,5 +412,327 @@ struct FLP464FeaturesTests {
         #expect(prefs.customGroupId(forSessionKey: runtimeKey) == nil)
         let finalSession = try #require(ctx.store.sessionsByWorkspace[ws.jid]?.first { $0.id == session.id })
         #expect(finalSession.isPinned == true)
+    }
+
+    // MARK: - 6. Review Hardening Regressions (P1 Fixes)
+
+    @Test("Stage 2 full hydration replaces tail when message IDs match but content differs")
+    func fullHydrationReplacesStaleTailContentWithMatchingIDs() async throws {
+        let ctx = try makeIsolatedStore()
+        defer {
+            ctx.defaults.removePersistentDomain(forName: ctx.suiteName)
+            try? FileManager.default.removeItem(at: ctx.cacheDir)
+        }
+        let sessionKey = "ws:content-diff#agent:s1"
+        let staleTail = [ChatMessage(
+            id: "m-1", chatJid: sessionKey, sender: "assistant", senderName: "Bot",
+            content: "stale tail text", timestamp: "2026-12-31T10:00:00Z", isFromMe: true
+        )]
+        let fresherFull = [ChatMessage(
+            id: "m-1", chatJid: sessionKey, sender: "assistant", senderName: "Bot",
+            content: "updated local-store text", timestamp: "2026-12-31T10:00:00Z", isFromMe: true
+        )]
+        await SessionMessageCacheCoordinator.hydrateCachedMessagesAsync(
+            for: sessionKey,
+            tailLoader: { _, _ in staleTail },
+            loader: { _, _ in fresherFull },
+            store: ctx.store
+        )
+        #expect(ctx.store.messagesBySessionKey[sessionKey]?.first?.content == "updated local-store text")
+    }
+
+    @Test("Eviction invalidates delta baseline, preserves tombstones, allows disk rehydration, and protects pending disk writes")
+    func evictionLedgerInvalidationAndPendingPersistProtection() async throws {
+        let ctx = try makeIsolatedStore()
+        defer {
+            ctx.defaults.removePersistentDomain(forName: ctx.suiteName)
+            try? FileManager.default.removeItem(at: ctx.cacheDir)
+        }
+        let shared = ctx.store.sharedData
+        let evictedKey = "ws:evict#agent:cold"
+        let pendingWriteKey = "ws:evict#agent:pending-write"
+
+        let msg1 = makeMessage(id: "m-1", sessionKey: evictedKey, index: 1)
+        let tombstoned = makeMessage(id: "m-del", sessionKey: evictedKey, index: 2)
+        let ticket = shared.threadLedger.beginFetch(for: evictedKey, at: Date())
+        _ = shared.threadLedger.reconcileSnapshot(
+            prev: nil, snapshot: [msg1], requestedAt: Date(), for: evictedKey, ticket: ticket
+        )
+        shared.threadLedger.addTombstone(tombstoned.id, for: evictedKey)
+        shared.threadLedger.lastFullPageAtBySessionKey[evictedKey] = Date()
+        let staleTicket = shared.threadLedger.beginFetch(for: evictedKey, at: Date())
+
+        shared.messagesBySessionKey = [
+            evictedKey: [msg1],
+            pendingWriteKey: [makeMessage(id: "pw-1", sessionKey: pendingWriteKey, index: 3)],
+        ]
+        SessionCacheMemoryManager.markPersistPending(pendingWriteKey, in: shared)
+
+        let dropped = SessionCacheMemoryManager.purgeRefetchableCaches(in: shared)
+        #expect(dropped == [evictedKey])
+        #expect(shared.messagesBySessionKey[evictedKey] == nil)
+        #expect(shared.messagesBySessionKey[pendingWriteKey] != nil)
+        // Delta baseline invalidated so post-eviction live message cannot trigger a partial delta cursor.
+        #expect(shared.threadLedger.lastFullPageAtBySessionKey[evictedKey] == nil)
+        // Pre-eviction in-flight fetch ticket is rejected as stale.
+        let staleResult = shared.threadLedger.reconcileSnapshot(
+            prev: nil, snapshot: [msg1], requestedAt: Date(), for: evictedKey, ticket: staleTicket
+        )
+        #expect(staleResult.isStale)
+
+        // Disk rehydration works after eviction while still filtering out tombstoned messages.
+        await SessionMessageCacheCoordinator.hydrateCachedMessagesAsync(
+            for: evictedKey,
+            tailLoader: { _, _ in [msg1, tombstoned] },
+            loader: { _, _ in [msg1, tombstoned] },
+            store: ctx.store
+        )
+        #expect(ctx.store.messagesBySessionKey[evictedKey]?.map(\.id) == ["m-1"])
+        SessionCacheMemoryManager.clearPersistPending(pendingWriteKey, in: shared)
+        SessionCacheMemoryManager.reset(for: shared)
+    }
+
+    @Test("Dual-store outbox restore preserves unconfirmed delivery restriction when merging manifest into SQLite entries")
+    func dualStoreOutboxMergePreservesUnconfirmedState() throws {
+        let suiteName = "io.happyclaw.flp464.outbox.\(UUID().uuidString)"
+        let defaults = try #require(TestDefaults.suite(named: suiteName))
+        let outboxDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hc-flp464-outbox-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: outboxDir, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: outboxDir)
+        }
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            outboxDirectory: outboxDir,
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        let now = Date()
+        let owner = "user-dual-outbox"
+        store.activateOwnershipNamespace("https://example.test::\(owner)")
+        let user = UserPublic(id: owner, username: owner)
+        store.reconcileAuthenticatedAccountUser(user)
+        #expect(store.maySubmitOutbox)
+
+        // Persist an in-flight dispatched message to the manifest (simulating crash mid-request).
+        let manifestMsg = PendingOutgoingMessage(
+            id: "cid-unconfirmed-1",
+            sessionKey: "ws:1#agent:s1",
+            content: "hello once",
+            attachments: [],
+            mode: .queue,
+            timestamp: "2026-12-31T10:00:00Z",
+            createdAt: now.addingTimeInterval(-10),
+            isSending: true,
+            canAutoRetry: true,
+            hasDispatched: true
+        )
+        let resolvedOutboxDir = try #require(store.outboxDirectory)
+        #expect(HCMessageOutboxStore.saveSync([manifestMsg], in: resolvedOutboxDir, ownerUserId: owner))
+
+        // First restore SQLite LocalOutboxEntry (which retains canAutoRetry = true).
+        let sqliteEntry = LocalOutboxEntry(
+            clientMessageId: "cid-unconfirmed-1",
+            sessionKey: "ws:1#agent:s1",
+            content: "hello once",
+            mode: .queue,
+            timestamp: "2026-12-31T10:00:00Z",
+            createdAt: now.addingTimeInterval(-10),
+            error: nil,
+            autoRetryCount: 0,
+            canAutoRetry: true,
+            attachmentRefs: [],
+            hasDispatched: true
+        )
+        store.restoreOwnedOutbox([sqliteEntry])
+        #expect(store.pendingOutgoing["cid-unconfirmed-1"]?.canAutoRetry == true)
+
+        // Then merge manifest into existing entries (exact production order in AccountOwnershipGuard).
+        store.loadPersistedOutbox(now: now, mergeIntoExisting: true)
+        let merged = try #require(store.pendingOutgoing["cid-unconfirmed-1"])
+        #expect(merged.canAutoRetry == false)
+        #expect(merged.error?.contains("避免重复发送") == true)
+    }
+
+    @Test("Direct store.togglePinSession clears custom group, fenced rollback prevents stale overwrite, and archive is visible & reversible")
+    func directPinSingleSlotFencedRollbackAndReversibleArchive() async throws {
+        let ctx = try makeIsolatedStore()
+        defer {
+            ctx.defaults.removePersistentDomain(forName: ctx.suiteName)
+            try? FileManager.default.removeItem(at: ctx.cacheDir)
+        }
+        let account = AccountSession(
+            transports: ctx.store.transports,
+            store: ctx.store
+        )
+        defer { _ = account.close(reason: .signOut()) }
+        let prefs = account.workspaceSidebarPrefs
+        let groupA = try #require(prefs.createCustomGroup(named: "分组 A"))
+        let groupB = try #require(prefs.createCustomGroup(named: "分组 B"))
+
+        let ws = try #require(ctx.store.workspaces.first(where: { ws in
+            (ctx.store.sessionsByWorkspace[ws.jid] ?? []).contains(where: { !$0.isPinned })
+        }))
+        let session = try #require(ctx.store.sessionsByWorkspace[ws.jid]?.first(where: { !$0.isPinned }))
+        let runtimeKey = SessionAddress.runtimeJid(workspaceJid: ws.jid, sessionId: session.id)
+
+        // 1. Direct AppStore.togglePinSession clears custom group membership (covers Chat/QuickSwitcher/WindowCommands).
+        prefs.assignSession(runtimeKey, toGroup: groupA.id)
+        #expect(prefs.customGroupId(forSessionKey: runtimeKey) == groupA.id)
+        await ctx.store.togglePinSession(workspaceJid: ws.jid, session: session)
+        let pinned = try #require(ctx.store.sessionsByWorkspace[ws.jid]?.first { $0.id == session.id })
+        #expect(pinned.isPinned == true)
+        #expect(prefs.customGroupId(forSessionKey: runtimeKey) == nil)
+
+        // 2. Archive moves session into trailing `.archived` section; unarchiving or moving to a group restores protection.
+        let movedToB = await SidebarCustomGroupCoordinator.moveSessionToGroup(
+            workspaceJid: ws.jid, session: pinned, groupId: groupB.id, store: ctx.store, prefs: prefs
+        )
+        #expect(movedToB)
+        let grouped = try #require(ctx.store.sessionsByWorkspace[ws.jid]?.first { $0.id == session.id })
+        prefs.setSessionArchived(true, for: runtimeKey)
+        let feed = SessionFeedModel(store: ctx.store, promotePinned: true, userDefaults: ctx.defaults)
+        feed.customGroupPrefsOverride = prefs
+        feed.sync()
+        let archivedSection = try #require(feed.renderedSections.first { $0.bucket == .archived })
+        #expect(archivedSection.entries.contains {
+            if case let .row(row) = $0 { return row.runtimeKey == runtimeKey && row.isArchived }
+            return false
+        })
+        #expect(SidebarCustomGroupCoordinator.deleteEligibility(workspaceJid: ws.jid, session: grouped, prefs: prefs) == .allowed)
+
+        // Assigning an archived session to a custom group automatically unarchives and restores delete protection.
+        prefs.assignSession(runtimeKey, toGroup: groupA.id)
+        #expect(!prefs.isSessionArchived(runtimeKey))
+        #expect(SidebarCustomGroupCoordinator.deleteEligibility(
+            workspaceJid: ws.jid, session: grouped, prefs: prefs
+        ) == .protectedInCustomGroup(groupName: "分组 A"))
+    }
+
+    @Test("Automation run assigned to a custom group stays projected in its group when automation fold is collapsed")
+    func customGroupProjectsAutomationRunsBeforeFolding() throws {
+        let ctx = try makeIsolatedStore()
+        defer {
+            ctx.defaults.removePersistentDomain(forName: ctx.suiteName)
+            try? FileManager.default.removeItem(at: ctx.cacheDir)
+        }
+        let ws = try #require(ctx.store.workspaces.first)
+        let autoGrouped = SessionInfo(
+            id: "auto-in-group",
+            name: "Daily Digest",
+            createdAt: "2026-12-31T09:00:00Z",
+            lastActiveAt: "2026-12-31T09:05:00Z",
+            sourceKind: "automation"
+        )
+        let autoFolded = SessionInfo(
+            id: "auto-folded",
+            name: "Hourly Sync",
+            createdAt: "2026-12-31T09:10:00Z",
+            lastActiveAt: "2026-12-31T09:15:00Z",
+            sourceKind: "automation"
+        )
+        ctx.store.sessionsByWorkspace[ws.jid] = [autoGrouped, autoFolded]
+
+        let prefs = WorkspaceSidebarPrefsStore(userDefaults: ctx.defaults, namespace: ctx.store.identityNamespace, isPersistent: true)
+        let group = try #require(prefs.createCustomGroup(named: "巡检"))
+        let groupedKey = SessionAddress.runtimeJid(workspaceJid: ws.jid, sessionId: autoGrouped.id)
+        prefs.assignSession(groupedKey, toGroup: group.id)
+
+        let feed = SessionFeedModel(store: ctx.store, promotePinned: true, userDefaults: ctx.defaults)
+        feed.customGroupPrefsOverride = prefs
+        feed.setScope(.workspace(ws.jid))
+        // Automation groups remain collapsed (`expandedGroupIds` empty).
+        feed.sync(now: Date(timeIntervalSince1970: 1_798_711_200))
+
+        let customSection = try #require(feed.renderedSections.first { $0.customGroupId == group.id })
+        #expect(customSection.entries.contains {
+            if case let .row(row) = $0 { return row.runtimeKey == groupedKey }
+            return false
+        })
+        let autoCounts = feed.renderedSections.flatMap(\.entries).compactMap { entry -> Int? in
+            if case let .automationGroup(g) = entry { return g.count }
+            return nil
+        }
+        // Only the unassigned automation run stays in the collapsed automation group.
+        #expect(autoCounts.reduce(0, +) == 1)
+    }
+
+    @Test("Day-change observation survives sidebar hide/reveal cycles and AccountSession wires foreground housekeeping gate")
+    func dayChangeSurvivesSidebarToggleAndHousekeepingGateWired() async throws {
+        let ctx = try makeIsolatedStore()
+        defer {
+            ctx.defaults.removePersistentDomain(forName: ctx.suiteName)
+            try? FileManager.default.removeItem(at: ctx.cacheDir)
+        }
+        let account = AccountSession(
+            transports: ctx.store.transports,
+            store: ctx.store
+        )
+        defer { _ = account.close(reason: .signOut()) }
+        #expect(account.mountedSyncCoordinator.onForegroundHousekeeping != nil)
+
+        let model = SessionFeedModel(store: ctx.store, userDefaults: ctx.defaults)
+        model.startObserving()
+        defer { model.stopObserving() }
+        // Let the detached dayChangeTask begin awaiting NotificationCenter notifications.
+        for _ in 0..<5 { await Task.yield() }
+
+        model.setSidebarVisible(false)
+        model.setSidebarVisible(true)
+        let beforeDayChange = model.syncCallCount
+
+        NotificationCenter.default.post(name: .NSCalendarDayChanged, object: nil)
+        for _ in 0..<50 where model.syncCallCount == beforeDayChange {
+            await Task.yield()
+        }
+        #expect(model.syncCallCount > beforeDayChange)
+    }
+
+    @Test("Superseded pin rollback does not overwrite a newer group move and failed delete preserves sidebar metadata")
+    func fencedPinRollbackAndFailedDeletePreservesMetadata() async throws {
+        let ctx = try makeIsolatedStore()
+        defer {
+            ctx.defaults.removePersistentDomain(forName: ctx.suiteName)
+            try? FileManager.default.removeItem(at: ctx.cacheDir)
+        }
+        let account = AccountSession(
+            transports: ctx.store.transports,
+            store: ctx.store
+        )
+        defer { _ = account.close(reason: .signOut()) }
+        let prefs = account.workspaceSidebarPrefs
+        let groupA = try #require(prefs.createCustomGroup(named: "旧分组 A"))
+        let groupB = try #require(prefs.createCustomGroup(named: "新分组 B"))
+
+        let ws = try #require(ctx.store.workspaces.first(where: { ws in
+            (ctx.store.sessionsByWorkspace[ws.jid] ?? []).contains(where: { !$0.isPinned })
+        }))
+        let session = try #require(ctx.store.sessionsByWorkspace[ws.jid]?.first(where: { !$0.isPinned }))
+        let runtimeKey = SessionAddress.runtimeJid(workspaceJid: ws.jid, sessionId: session.id)
+        prefs.assignSession(runtimeKey, toGroup: groupA.id)
+
+        // Start a direct pin group clear token (as AppStore.togglePinSession does before awaiting network),
+        // then supersede it with a move to group B before the older pin fails and attempts rollback.
+        let clear = try #require(SidebarCustomGroupCoordinator.beginDirectPinGroupClear(for: runtimeKey, in: prefs))
+        let moved = await SidebarCustomGroupCoordinator.moveSessionToGroup(
+            workspaceJid: ws.jid, session: session, groupId: groupB.id, store: ctx.store, prefs: prefs
+        )
+        #expect(moved)
+        #expect(prefs.customGroupId(forSessionKey: runtimeKey) == groupB.id)
+
+        SidebarCustomGroupCoordinator.rollbackDirectPinGroupClear(
+            token: clear.token, previousGroupId: clear.previousGroupId, for: runtimeKey, in: prefs
+        )
+        // Older pin rollback must be fenced and never overwrite group B back to group A.
+        #expect(prefs.customGroupId(forSessionKey: runtimeKey) == groupB.id)
+
+        // Failed delete (offline / no apiClient) must preserve sidebar group metadata.
+        ctx.store.apiClient = nil
+        await ctx.store.deleteSession(workspaceJid: ws.jid, sessionId: session.id)
+        #expect(prefs.customGroupId(forSessionKey: runtimeKey) == groupB.id)
     }
 }

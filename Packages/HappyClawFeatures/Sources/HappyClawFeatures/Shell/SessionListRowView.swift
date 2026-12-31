@@ -26,6 +26,8 @@ struct SessionListRowCallbacks {
     var onMoveToGroup: ((SessionRowViewState, String?) -> Void)? = nil
     /// Opens the new-group prompt to create a custom group and move this session in one step.
     var onCreateGroupAndMove: ((SessionRowViewState) -> Void)? = nil
+    /// Toggles local archive state for a session (moving it to/from the trailing "已归档" section).
+    var onToggleArchive: ((SessionRowViewState) -> Void)? = nil
 }
 
 /// Pure content of a conversation row (button + label + touch-down prefetch) without `List` cell
@@ -85,6 +87,12 @@ struct SessionListRowContentView: View {
                 Image(systemName: "arrow.2.circlepath")
                     .hcFont(.micro, weight: .medium)
                     .foregroundStyle(palette.textMuted)
+            }
+            if state.isArchived {
+                Image(systemName: "archivebox")
+                    .hcFont(.micro, weight: .medium)
+                    .foregroundStyle(palette.textMuted)
+                    .accessibilityLabel("已归档")
             }
             if state.workItemTag != nil {
                 Image(systemName: "square.stack.3d.up")
@@ -150,6 +158,12 @@ struct SessionListRowContentView: View {
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(palette.textMuted)
                         .accessibilityLabel("自动化运行")
+                }
+                if state.isArchived {
+                    Image(systemName: "archivebox")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(palette.textMuted)
+                        .accessibilityLabel("已归档")
                 }
                 if state.workItemTag != nil {
                     Image(systemName: "square.stack.3d.up")

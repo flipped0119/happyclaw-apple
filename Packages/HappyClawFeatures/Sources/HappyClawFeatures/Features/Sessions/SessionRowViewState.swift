@@ -84,9 +84,11 @@ public struct SessionRowViewState: Identifiable, Equatable, Sendable {
     }
     /// Fold lines for background-task workers follow this row in the same group.
     public var hasWorkItemFold = false
-    /// Custom sidebar group membership (nil when ungrouped or pinned).
+    /// Custom sidebar group membership (nil when ungrouped, pinned, or archived).
     public var customGroupId: String? = nil
     public var customGroupName: String? = nil
+    /// Whether this conversation is locally archived into the trailing "已归档" section.
+    public var isArchived: Bool = false
 
     public var isActiveOrStopping: Bool {
         trailingStatus == .running || trailingStatus == .stopping
@@ -247,7 +249,8 @@ struct SessionRowLiveInput: Equatable, Sendable {
         calendar: Calendar,
         worker: SessionRowWorkerInfo? = nil,
         hasWorkItemFold: Bool = false,
-        customGroup: HCSidebarCustomGroup? = nil
+        customGroup: HCSidebarCustomGroup? = nil,
+        isArchived: Bool = false
     ) -> SessionRowViewState {
         let runtimeKey = SessionAddress.runtimeJid(workspaceJid: row.workspaceJid, sessionId: row.session.id)
         let status = trailingStatus(for: row, runtimeKey: runtimeKey)
@@ -256,7 +259,7 @@ struct SessionRowLiveInput: Equatable, Sendable {
             : SessionTimestampCache.shared.time(of: row.session)
         let timeLabel = SessionTimeDisplay.relativeFormat(timestamp: timestamp, boundaries: boundaries, calendar: calendar)
         let preview = SessionPreviewText.plain(row.session.lastMessagePreview)
-        let effectiveGroup = row.session.isPinned ? nil : customGroup
+        let effectiveGroup = (row.session.isPinned || isArchived) ? nil : customGroup
         return SessionRowViewState(
             id: row.id,
             runtimeKey: runtimeKey,
@@ -281,7 +284,8 @@ struct SessionRowLiveInput: Equatable, Sendable {
             worker: worker,
             hasWorkItemFold: hasWorkItemFold,
             customGroupId: effectiveGroup?.id,
-            customGroupName: effectiveGroup?.name
+            customGroupName: effectiveGroup?.name,
+            isArchived: isArchived
         )
     }
 }
@@ -334,15 +338,15 @@ extension SessionFeedRenderedSection {
         return [SessionFeedRenderedSection(bucket: .needsYou, entries: lifted)] + rest
     }
 
-    /// Re-projects rendered sections with custom sidebar groups while preserving strict single-slot
-    /// exclusivity across Pinned, Custom Groups, and Recent time sections (zero duplicates).
-    /// Folded work-item child lines stay attached to their parent row unit.
+    /// Re-projects rendered sections with custom sidebar groups and locally archived sessions while
+    /// preserving strict single-slot exclusivity across Pinned, Custom Groups, Recent, and Archived
+    /// (zero duplicates). Folded work-item child lines stay attached to their parent row unit.
     public static func projectingCustomGroups(
         _ sections: [SessionFeedRenderedSection],
         groups: [HCSidebarCustomGroup],
-        assignedGroupId: (String) -> String?
+        assignedGroupId: (String) -> String?,
+        isArchived: (String) -> Bool = { _ in false }
     ) -> [SessionFeedRenderedSection] {
-        guard !groups.isEmpty else { return sections }
         let definedIds = Set(groups.map(\.id))
 
         func units(_ entries: [SessionFeedRenderedEntry]) -> [[SessionFeedRenderedEntry]] {
@@ -360,6 +364,7 @@ extension SessionFeedRenderedSection {
         var pinnedSections: [SessionFeedRenderedSection] = []
         var customEntriesByGroupId: [String: [SessionFeedRenderedEntry]] = [:]
         var recentSections: [SessionFeedRenderedSection] = []
+        var archivedEntries: [SessionFeedRenderedEntry] = []
         var seenRowRuntimeKeys = Set<String>()
 
         for section in sections {
@@ -370,6 +375,10 @@ extension SessionFeedRenderedSection {
                     continue
                 }
                 guard seenRowRuntimeKeys.insert(rowState.runtimeKey).inserted else { continue }
+                if isArchived(rowState.runtimeKey) {
+                    archivedEntries += unit
+                    continue
+                }
                 let slot = HCSidebarSlotProjection.resolveSlot(
                     isPinned: rowState.isPinned,
                     customGroupId: assignedGroupId(rowState.runtimeKey),
@@ -407,6 +416,13 @@ extension SessionFeedRenderedSection {
                 entries: entries
             )
         }
-        return pinnedSections + customSections + recentSections
+        var result = pinnedSections + customSections + recentSections
+        if !archivedEntries.isEmpty {
+            result.append(SessionFeedRenderedSection(
+                bucket: .archived,
+                entries: archivedEntries
+            ))
+        }
+        return result
     }
 }

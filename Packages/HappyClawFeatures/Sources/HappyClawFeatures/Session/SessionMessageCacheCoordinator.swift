@@ -40,6 +40,16 @@ enum SessionMessageCacheCoordinator {
         store.messageCacheHydrateTasks.removeValue(forKey: sessionKey)?.cancel()
     }
 
+    private static func recordMemoryAccess(_ sessionKey: String, store: AppStore) {
+        SessionCacheMemoryManager.recordMessageSessionAccess(sessionKey, in: store.sharedData) { [weak store] evicted in
+            guard let store else { return }
+            for key in evicted {
+                store.cachePlaceholderIdsBySessionKey.removeValue(forKey: key)
+                store.messageCacheHydrateTasks.removeValue(forKey: key)?.cancel()
+            }
+        }
+    }
+
     static func hydrateCachedMessagesAsync(
         for sessionKey: String,
         tailLoader: (@Sendable (String, URL?) async -> [ChatMessage]?)? = nil,
@@ -48,7 +58,7 @@ enum SessionMessageCacheCoordinator {
     ) async {
         guard loader != nil || tailLoader != nil || (store.persistsSessionState && store.enableMessageDiskCache) else { return }
         if store.messagesBySessionKey[sessionKey] != nil {
-            SessionCacheMemoryManager.recordMessageSessionAccess(sessionKey, in: store.sharedData)
+            recordMemoryAccess(sessionKey, store: store)
             return
         }
         let scope = store.taskScope
@@ -92,7 +102,7 @@ enum SessionMessageCacheCoordinator {
                     appliedTailIds = ids
                     store.cachePlaceholderIdsBySessionKey[sessionKey] = ids
                     store.messagesBySessionKey[sessionKey] = seededTail
-                    SessionCacheMemoryManager.recordMessageSessionAccess(sessionKey, in: store.sharedData)
+                    recordMemoryAccess(sessionKey, store: store)
                     if store.activeSessionKey == sessionKey { store.requestContentPlacement() }
                     store.appEnvironment?.requestContentPlacement(for: sessionKey)
                 }
@@ -121,11 +131,6 @@ enum SessionMessageCacheCoordinator {
         guard currentMessages == nil || holdsOnlyOurTail else { return }
 
         let persistedOnly = SessionMessageDiskCachePolicy.persistableMessages(from: cached)
-        if holdsOnlyOurTail,
-           let currentMessages,
-           persistedOnly.map(\.id) == currentMessages.map(\.id) {
-            return
-        }
         guard let seeded = store.sharedData.threadLedger.applyCacheSnapshot(
             persistedOnly,
             for: sessionKey,
@@ -133,9 +138,12 @@ enum SessionMessageCacheCoordinator {
             sinceAppliedSeq: startAppliedSeq,
             sinceLiveWriteSeq: startLiveWriteSeq
         ) else { return }
+        if holdsOnlyOurTail, let currentMessages, seeded == currentMessages {
+            return
+        }
         store.cachePlaceholderIdsBySessionKey[sessionKey] = Set(seeded.map(\.id))
         store.messagesBySessionKey[sessionKey] = seeded
-        SessionCacheMemoryManager.recordMessageSessionAccess(sessionKey, in: store.sharedData)
+        recordMemoryAccess(sessionKey, store: store)
         if store.activeSessionKey == sessionKey { store.requestContentPlacement() }
         store.appEnvironment?.requestContentPlacement(for: sessionKey)
     }
@@ -170,10 +178,16 @@ enum SessionMessageCacheCoordinator {
     }
 
     static func persistCachedMessages(for sessionKey: String, store: AppStore) {
-        guard store.persistsSessionState, store.enableMessageDiskCache, let dir = store.stateCacheDirectory else { return }
+        guard store.persistsSessionState, store.enableMessageDiskCache, let dir = store.stateCacheDirectory else {
+            SessionCacheMemoryManager.clearPersistPending(sessionKey, in: store.sharedData)
+            return
+        }
         store.messageCachePersistTasks[sessionKey]?.cancel()
         store.messageCachePersistTasks[sessionKey] = nil
-        let source = store.messagesBySessionKey[sessionKey] ?? []
+        SessionCacheMemoryManager.clearPersistPending(sessionKey, in: store.sharedData)
+        // If rows were already evicted from memory (`nil`), never treat the absence as an empty
+        // conversation and wipe valid disk cache files.
+        guard let source = store.messagesBySessionKey[sessionKey] else { return }
         let snapshot = SessionMessageDiskCachePolicy.persistableMessages(
             from: source,
             limit: SessionMessageDiskCachePolicy.fullSnapshotLimit
@@ -182,9 +196,9 @@ enum SessionMessageCacheCoordinator {
         let tail = SessionMessageDiskCachePolicy.tailMessages(from: snapshot)
         let key = sessionMessagesCacheKey(for: sessionKey, store: store)
         store.lastMessageCachePersistAt[sessionKey] = .now
-        SessionCacheMemoryManager.recordMessageSessionAccess(sessionKey, in: store.sharedData)
         HCStateCache.saveTailIfChanged(key, value: tail, in: dir)
         HCStateCache.saveIfChanged(key, value: snapshot, in: dir)
+        recordMemoryAccess(sessionKey, store: store)
     }
 
     /// Live (streaming) updates write at most once per `MessageCacheWritePolicy.minimumGap` per session:
@@ -198,10 +212,23 @@ enum SessionMessageCacheCoordinator {
         )
         let scope = store.taskScope
         let startUserEpoch = store.sharedData.messageCacheUserEpoch
+        SessionCacheMemoryManager.markPersistPending(sessionKey, in: store.sharedData)
         store.messageCachePersistTasks[sessionKey] = store.taskScope.spawnKeyed("persist-cache:\(sessionKey)") { [weak store] in
-            try? await Task.sleep(for: wait)
+            do {
+                try await Task.sleep(for: wait)
+            } catch {
+                if let store, store.messageCachePersistTasks[sessionKey] == nil {
+                    SessionCacheMemoryManager.clearPersistPending(sessionKey, in: store.sharedData)
+                }
+                return
+            }
             guard !Task.isCancelled, let store, scope.isActive,
-                  store.sharedData.messageCacheUserEpoch == startUserEpoch else { return }
+                  store.sharedData.messageCacheUserEpoch == startUserEpoch else {
+                if let store, store.messageCachePersistTasks[sessionKey] == nil {
+                    SessionCacheMemoryManager.clearPersistPending(sessionKey, in: store.sharedData)
+                }
+                return
+            }
             store.messageCachePersistTasks[sessionKey] = nil
             persistCachedMessages(for: sessionKey, store: store)
         }
@@ -219,6 +246,7 @@ enum SessionMessageCacheCoordinator {
     static func evictCachedMessages(for sessionKey: String, store: AppStore) {
         store.messageCachePersistTasks[sessionKey]?.cancel()
         store.messageCachePersistTasks[sessionKey] = nil
+        SessionCacheMemoryManager.clearPersistPending(sessionKey, in: store.sharedData)
         guard store.persistsSessionState, store.enableMessageDiskCache, let dir = store.stateCacheDirectory else { return }
         HCStateCache.remove(sessionMessagesCacheKey(for: sessionKey, store: store), in: dir)
     }

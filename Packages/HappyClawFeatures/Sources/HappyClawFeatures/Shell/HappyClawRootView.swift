@@ -339,11 +339,20 @@ private struct ChatWorkbenchView: View {
     }
 
     private var targetNewSessionWorkspaceJid: String? {
-        scene.selectedWorkspaceJid ?? store.selectedWorkspaceJid ?? store.workspaces.first?.jid
+        HCDuoAdaptiveLayoutPolicy.resolvedRailNewSessionWorkspaceJid(
+            feedTargetWorkspaceJid: scene.conversationFeedModel?.activeTargetWorkspace?.jid,
+            sceneSelectedWorkspaceJid: scene.selectedWorkspace?.jid,
+            storeSelectedWorkspaceJid: store.selectedWorkspace?.jid,
+            firstWorkspaceJid: store.workspaces.first?.jid
+        )
+    }
+
+    private var canCreateSessionFromRail: Bool {
+        !store.isCreatingSession && targetNewSessionWorkspaceJid != nil
     }
 
     private func triggerNewSessionFromRail() {
-        guard let jid = targetNewSessionWorkspaceJid else { return }
+        guard canCreateSessionFromRail, let jid = targetNewSessionWorkspaceJid else { return }
         scene.newSessionWorkspaceJid = jid
     }
 
@@ -419,6 +428,7 @@ private struct ChatWorkbenchView: View {
                     if isCollapsedToIconRail {
                         DuoCollapsedIconRail(
                             showsTrailingActionRail: showsTrailingActionRail,
+                            canCreateSession: canCreateSessionFromRail,
                             onExpandSidebar: {
                                 withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
                                     isCollapsedToIconRail = false
@@ -443,11 +453,14 @@ private struct ChatWorkbenchView: View {
                         .hcSafeAreaBar(edge: .bottom, spacing: 0) {
                             if HCShellChromePolicy.showsSidebarSectionBar(
                                 usesSectionShell: usesSectionShell,
-                                hidesChatTabBar: hidesTabBar,
-                                hidesForTrailingActionRail: HCDuoAdaptiveLayoutPolicy.hidesSidebarBottomFooter(
-                                    showsTrailingActionRail: showsTrailingActionRail
+                                hidesChatTabBar: hidesTabBar
+                            ) {
+                                HCSectionBar(
+                                    omitsPlatform: HCDuoAdaptiveLayoutPolicy.omitsPlatformTabFromSidebarChrome(
+                                        showsTrailingActionRail: showsTrailingActionRail
+                                    )
                                 )
-                            ) { HCSectionBar() }
+                            }
                         }
                         .overlay(alignment: .trailing) {
                             DuoSplitDividerHandle(
@@ -489,7 +502,7 @@ private struct ChatWorkbenchView: View {
                     if showsTrailingActionRail {
                         DuoTrailingActionRail(
                             pendingInboxCount: store.pendingInboxBadgeCount,
-                            canCreateSession: targetNewSessionWorkspaceJid != nil,
+                            canCreateSession: canCreateSessionFromRail,
                             onNewChat: triggerNewSessionFromRail,
                             onSearch: triggerSearchFromRail,
                             onSettings: { scene.selectedTab = .platform }

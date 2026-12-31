@@ -209,51 +209,31 @@ extension AppStore {
         guard AppLockActionGate.allows(self) else { return }
         HCHaptics.medium()
         let targetPinned = !session.isPinned
+        let pinKey = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: session.id)
+        let pinClear = targetPinned ? SidebarCustomGroupCoordinator.beginDirectPinGroupClear(for: pinKey, in: accountSession?.workspaceSidebarPrefs) : nil
         let previous = sessionsByWorkspace[workspaceJid] ?? []
-        let pinKey = "\(workspaceJid)#agent:\(session.id)"
-        let optimisticUpdatedAt = max(
-            Date().timeIntervalSince1970,
-            (pinnedSessionsByKey[pinKey]?.updatedAt ?? 0) + 0.001
-        )
+        let optimisticUpdatedAt = max(Date().timeIntervalSince1970, (pinnedSessionsByKey[pinKey]?.updatedAt ?? 0) + 0.001)
         let optimisticTimestamp = targetPinned ? HCISO8601.plain.string(from: Date()) : nil
-        let updated = previous.map { $0.id == session.id ? $0.withPinnedAt(optimisticTimestamp) : $0 }
-        sessionsByWorkspace[workspaceJid] = SessionOrdering.sort(updated)
-        pinnedSessionsByKey[pinKey] = SyncedSessionPin(
-            pinned: targetPinned,
-            pinnedAt: optimisticTimestamp,
-            updatedAt: optimisticUpdatedAt
-        )
+        sessionsByWorkspace[workspaceJid] = SessionOrdering.sort(previous.map { $0.id == session.id ? $0.withPinnedAt(optimisticTimestamp) : $0 })
+        pinnedSessionsByKey[pinKey] = SyncedSessionPin(pinned: targetPinned, pinnedAt: optimisticTimestamp, updatedAt: optimisticUpdatedAt)
         // Persist only settled pins so a locked failure needs no cache rollback.
         do {
             guard let client = apiClient else { throw HappyClawAPIError.unauthorized }
             let serverPinnedAt = try await client.setSessionPinned(workspaceJid: workspaceJid, sessionId: session.id, pinned: targetPinned)
             guard scope.isActive, AppLockActionGate.allows(self), pinnedSessionsByKey[pinKey]?.updatedAt == optimisticUpdatedAt else { return }
-            let synced = (sessionsByWorkspace[workspaceJid] ?? []).map {
-                $0.id == session.id ? $0.withPinnedAt(serverPinnedAt) : $0
-            }
-            sessionsByWorkspace[workspaceJid] = SessionOrdering.sort(synced)
+            sessionsByWorkspace[workspaceJid] = SessionOrdering.sort((sessionsByWorkspace[workspaceJid] ?? []).map { $0.id == session.id ? $0.withPinnedAt(serverPinnedAt) : $0 })
             let confirmedTs = max(Date().timeIntervalSince1970, optimisticUpdatedAt + 0.001)
-            pinnedSessionsByKey[pinKey] = SyncedSessionPin(
-                pinned: targetPinned,
-                pinnedAt: serverPinnedAt,
-                updatedAt: confirmedTs
-            )
+            pinnedSessionsByKey[pinKey] = SyncedSessionPin(pinned: targetPinned, pinnedAt: serverPinnedAt, updatedAt: confirmedTs)
             saveLocalPinnedSessions()
             saveStateCacheIfChanged("sessions_by_workspace", value: sessionsByWorkspace)
             showToast(targetPinned ? "已置顶会话「\(session.name)」" : "已取消置顶「\(session.name)」")
         } catch {
             guard scope.isActive, pinnedSessionsByKey[pinKey]?.updatedAt == optimisticUpdatedAt else { return }
+            SidebarCustomGroupCoordinator.rollbackDirectPinGroupClear(pinClear, for: pinKey, in: accountSession?.workspaceSidebarPrefs)
             let mayPublish = AppLockActionGate.allows(self)
-            let rolledBack = (sessionsByWorkspace[workspaceJid] ?? []).map {
-                $0.id == session.id ? $0.withPinnedAt(session.pinnedAt) : $0
-            }
-            sessionsByWorkspace[workspaceJid] = SessionOrdering.sort(rolledBack)
+            sessionsByWorkspace[workspaceJid] = SessionOrdering.sort((sessionsByWorkspace[workspaceJid] ?? []).map { $0.id == session.id ? $0.withPinnedAt(session.pinnedAt) : $0 })
             let rollbackTs = max(Date().timeIntervalSince1970, optimisticUpdatedAt + 0.001)
-            pinnedSessionsByKey[pinKey] = SyncedSessionPin(
-                pinned: session.isPinned,
-                pinnedAt: session.pinnedAt,
-                updatedAt: rollbackTs
-            )
+            pinnedSessionsByKey[pinKey] = SyncedSessionPin(pinned: session.isPinned, pinnedAt: session.pinnedAt, updatedAt: rollbackTs)
             guard mayPublish else { return }
             saveLocalPinnedSessions()
             saveStateCacheIfChanged("sessions_by_workspace", value: sessionsByWorkspace)
@@ -645,6 +625,7 @@ extension AppStore {
             cachePlaceholderIdsBySessionKey.removeValue(forKey: deletedKey)
             serverConfirmedSessions.insert(deletedKey)
             evictCachedMessages(for: deletedKey)
+            accountSession?.workspaceSidebarPrefs.removeSessionMetadata(for: deletedKey)
             activeEventRouter.enqueueSessionDeletionCommit(sessionKey: deletedKey)
             await AppLockActionGate.withExternalLockGuard { await self.refreshSessions(workspaceJid: workspaceJid) }
             guard scope.isActive, AppLockActionGate.allows(self) else { return }

@@ -142,7 +142,11 @@ public final class WorkspaceSidebarPrefsStore {
         } else {
             validatedGroupId = nil
         }
-        guard snapshot.sessionGroupByRuntimeKey[runtimeKey] != validatedGroupId else { return }
+        let clearsArchive = validatedGroupId != nil && snapshot.archivedSessionKeys.contains(runtimeKey)
+        guard snapshot.sessionGroupByRuntimeKey[runtimeKey] != validatedGroupId || clearsArchive else { return }
+        if clearsArchive {
+            snapshot.archivedSessionKeys.remove(runtimeKey)
+        }
         if let validatedGroupId {
             snapshot.sessionGroupByRuntimeKey[runtimeKey] = validatedGroupId
         } else {

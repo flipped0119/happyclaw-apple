@@ -13,12 +13,30 @@ enum SessionCacheMemoryManager {
     private struct Tracker {
         let box: WeakBox
         var messageSessionOrder: [String] = []
+        var pendingPersistSessionKeys: Set<String> = []
+        var onEvict: (([String]) -> Void)?
     }
 
     private static var trackers: [ObjectIdentifier: Tracker] = [:]
 
+    static func markPersistPending(_ sessionKey: String, in sharedData: HCSharedAppData) {
+        pruneDeallocatedTrackers()
+        let id = ObjectIdentifier(sharedData)
+        var tracker = trackers[id] ?? Tracker(box: WeakBox(sharedData))
+        tracker.pendingPersistSessionKeys.insert(sessionKey)
+        trackers[id] = tracker
+    }
+
+    static func clearPersistPending(_ sessionKey: String, in sharedData: HCSharedAppData) {
+        let id = ObjectIdentifier(sharedData)
+        guard var tracker = trackers[id] else { return }
+        tracker.pendingPersistSessionKeys.remove(sessionKey)
+        trackers[id] = tracker
+    }
+
     /// Computes session keys whose in-memory messages must never be evicted:
-    /// visible in any window, currently streaming/stopping/waiting, or owning pending outbox sends.
+    /// visible in any window, currently streaming/stopping/waiting, owning pending outbox sends,
+    /// or waiting for a scheduled disk-cache write to flush.
     static func protectedMessageSessionKeys(in sharedData: HCSharedAppData) -> Set<String> {
         var protected = sharedData.resume.sceneRegistry?.visibleSessionKeys ?? []
         protected.formUnion(sharedData.streamingSessionKeys)
@@ -26,6 +44,9 @@ enum SessionCacheMemoryManager {
         protected.formUnion(sharedData.sendingSessionKeys)
         protected.formUnion(sharedData.stagingSessionKeys)
         protected.formUnion(sharedData.waitingQuestionSessionKeys)
+        if let pending = trackers[ObjectIdentifier(sharedData)]?.pendingPersistSessionKeys {
+            protected.formUnion(pending)
+        }
         for item in sharedData.pendingOutgoing.values {
             protected.insert(item.sessionKey)
         }
@@ -39,11 +60,15 @@ enum SessionCacheMemoryManager {
         _ sessionKey: String,
         in sharedData: HCSharedAppData,
         limit: Int = HCCacheBounds.messageSessions,
-        target: Int = HCCacheBounds.messageSessionsTrimTarget
+        target: Int = HCCacheBounds.messageSessionsTrimTarget,
+        onEvict: (([String]) -> Void)? = nil
     ) -> [String] {
         pruneDeallocatedTrackers()
         let id = ObjectIdentifier(sharedData)
         var tracker = trackers[id] ?? Tracker(box: WeakBox(sharedData))
+        if let onEvict {
+            tracker.onEvict = onEvict
+        }
         tracker.messageSessionOrder = HCCacheBounds.touchLRU(sessionKey, in: tracker.messageSessionOrder)
         let protected = protectedMessageSessionKeys(in: sharedData)
         let evictKeys = HCCacheBounds.lruEvictions(
@@ -54,7 +79,7 @@ enum SessionCacheMemoryManager {
             isProtected: { protected.contains($0) }
         )
         if !evictKeys.isEmpty {
-            applyEvictions(evictKeys, to: sharedData, order: &tracker.messageSessionOrder)
+            applyEvictions(evictKeys, to: sharedData, order: &tracker.messageSessionOrder, onEvict: tracker.onEvict)
         }
         trackers[id] = tracker
         return evictKeys
@@ -83,7 +108,7 @@ enum SessionCacheMemoryManager {
         if !droppedMessages.isEmpty {
             let id = ObjectIdentifier(sharedData)
             var tracker = trackers[id] ?? Tracker(box: WeakBox(sharedData))
-            applyEvictions(droppedMessages, to: sharedData, order: &tracker.messageSessionOrder)
+            applyEvictions(droppedMessages, to: sharedData, order: &tracker.messageSessionOrder, onEvict: tracker.onEvict)
             trackers[id] = tracker
         }
         return droppedMessages
@@ -96,7 +121,8 @@ enum SessionCacheMemoryManager {
     private static func applyEvictions(
         _ keys: [String],
         to sharedData: HCSharedAppData,
-        order: inout [String]
+        order: inout [String],
+        onEvict: (([String]) -> Void)?
     ) {
         let keySet = Set(keys)
         var nextMessages = sharedData.messagesBySessionKey
@@ -104,10 +130,12 @@ enum SessionCacheMemoryManager {
         for key in keys {
             nextMessages.removeValue(forKey: key)
             nextHasMore.removeValue(forKey: key)
+            sharedData.threadLedger.markMemoryEvicted(key)
         }
         sharedData.messagesBySessionKey = nextMessages
         sharedData.hasMoreMessagesBySessionKey = nextHasMore
         order.removeAll { keySet.contains($0) }
+        onEvict?(keys)
     }
 
     private static func pruneDeallocatedTrackers() {

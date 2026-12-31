@@ -277,6 +277,15 @@ public struct ThreadStateLedger: Sendable {
         sessions[sessionKey] = state
     }
 
+    /// Invalidates delta baseline and live-write flags on LRU/memory-warning eviction while keeping tombstones.
+    public mutating func markMemoryEvicted(_ sessionKey: String) {
+        lastFullPageAtBySessionKey[sessionKey] = nil
+        guard var state = sessions[sessionKey] else { return }
+        state.fetchSeq &+= 1; state.appliedSeq = state.fetchSeq; state.liveWriteSeq &+= 1
+        state.liveWrites.removeAll(); state.hasAuthoritativeFetch = false
+        sessions[sessionKey] = state
+    }
+
     public mutating func reset() {
         sessions.removeAll()
         unsettledPriorRunIdsBySessionKey.removeAll()

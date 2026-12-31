@@ -143,12 +143,14 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
         self.error = error
     }
 
-    /// Promotes monotonic durable flags (`draftClearedOnPersist`, `hasDispatched`, `chunkFinishInFlight`)
-    /// and frozen `preparedAttachments` when hydrating from persisted storage; returns `true` iff changed.
+    /// Promotes monotonic durable flags (`draftClearedOnPersist`, `hasDispatched`, `chunkFinishInFlight`),
+    /// restart recovery retry restrictions (`blocksAutoRetry`), and frozen `preparedAttachments` when
+    /// hydrating from persisted storage; returns `true` iff changed.
     public mutating func promotePersistedFlags(
         draftCleared: Bool,
         dispatched: Bool,
         chunkFinishInFlight incomingFinishInFlight: Bool = false,
+        blocksAutoRetry: Bool = false,
         incomingError: String? = nil,
         preparedAttachments incomingPrepared: [Int: PreparedMessageAttachment]? = nil
     ) -> Bool {
@@ -166,6 +168,16 @@ public struct PendingOutgoingMessage: Identifiable, Sendable {
             canAutoRetry = false
             if let incomingError, !incomingError.isEmpty { error = incomingError }
             changed = true
+        }
+        if blocksAutoRetry {
+            if canAutoRetry {
+                canAutoRetry = false
+                changed = true
+            }
+            if let incomingError, !incomingError.isEmpty, error != incomingError {
+                error = incomingError
+                changed = true
+            }
         }
         if let incomingPrepared {
             if preparedAttachments == nil {

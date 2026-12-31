@@ -178,7 +178,10 @@ public enum HCDuoAdaptiveLayoutPolicy: Equatable, Sendable {
         ) != nil
     }
 
-    public static func hidesSidebarBottomFooter(showsTrailingActionRail: Bool) -> Bool {
+    /// When the trailing thumb action rail is shown, it owns Settings (`.platform`), so sidebar
+    /// navigation bars omit `.platform` to stay single-owner while keeping Chat, Agents, and
+    /// Automations 1-tap reachable.
+    public static func omitsPlatformTabFromSidebarChrome(showsTrailingActionRail: Bool) -> Bool {
         showsTrailingActionRail
     }
 
@@ -186,5 +189,17 @@ public enum HCDuoAdaptiveLayoutPolicy: Equatable, Sendable {
     /// collapsed leading icon rail whenever the trailing thumb action rail owns them.
     public static func omitsDuplicatedSidebarActions(showsTrailingActionRail: Bool) -> Bool {
         showsTrailingActionRail
+    }
+
+    /// Resolves the target workspace for creating a new conversation from the collapsed or trailing
+    /// action rail, matching `SessionFeedModel.activeTargetWorkspace` so an explicit sidebar scope
+    /// always takes precedence over the detail column's open workspace.
+    public static func resolvedRailNewSessionWorkspaceJid(
+        feedTargetWorkspaceJid: String?,
+        sceneSelectedWorkspaceJid: String?,
+        storeSelectedWorkspaceJid: String?,
+        firstWorkspaceJid: String?
+    ) -> String? {
+        feedTargetWorkspaceJid ?? sceneSelectedWorkspaceJid ?? storeSelectedWorkspaceJid ?? firstWorkspaceJid
     }
 }

@@ -15,6 +15,8 @@ public enum SessionFeedGrouping {
         case needsYou
         /// User-defined custom sidebar group section; projected after Pinned and before time buckets.
         case customGroup
+        /// Locally archived conversations; projected after time buckets so archiving is visible and reversible.
+        case archived
 
         public var title: String {
             switch self {
@@ -25,6 +27,7 @@ public enum SessionFeedGrouping {
             case .earlier: return "更早"
             case .needsYou: return "等你回复"
             case .customGroup: return "自定义分组"
+            case .archived: return "已归档"
             }
         }
 
@@ -38,6 +41,7 @@ public enum SessionFeedGrouping {
                 case .yesterday: return 3
                 case .lastSevenDays: return 4
                 case .earlier: return 5
+                case .archived: return 6
                 }
             }
             return order(lhs) < order(rhs)
@@ -115,7 +119,8 @@ public enum SessionFeedGrouping {
         now: Date,
         calendar: Calendar = .current,
         pinnedSection: Bool,
-        expandedGroupIds: Set<String> = []
+        expandedGroupIds: Set<String> = [],
+        isUnfoldedRow: ((SessionFeed.Row) -> Bool)? = nil
     ) -> [Section] {
         let boundaries = SessionTimeDisplay.Boundaries(now: now, calendar: calendar)
         var rowsByBucket: [Bucket: [SessionFeed.Row]] = [:]
@@ -131,15 +136,23 @@ public enum SessionFeedGrouping {
         }
         return Bucket.allCases.compactMap { bucket in
             guard let bucketRows = rowsByBucket[bucket], !bucketRows.isEmpty else { return nil }
-            return Section(bucket: bucket, entries: entries(bucketRows, bucket: bucket, expanded: expandedGroupIds))
+            return Section(
+                bucket: bucket,
+                entries: entries(bucketRows, bucket: bucket, expanded: expandedGroupIds, isUnfoldedRow: isUnfoldedRow)
+            )
         }
     }
 
-    private static func entries(_ rows: [SessionFeed.Row], bucket: Bucket, expanded: Set<String>) -> [Entry] {
+    private static func entries(
+        _ rows: [SessionFeed.Row],
+        bucket: Bucket,
+        expanded: Set<String>,
+        isUnfoldedRow: ((SessionFeed.Row) -> Bool)?
+    ) -> [Entry] {
         var result: [Entry] = []
         var runs: [SessionFeed.Row] = []
         for row in rows {
-            if row.takesOwnLine {
+            if row.takesOwnLine || isUnfoldedRow?(row) == true {
                 result.append(.row(row))
             } else {
                 runs.append(row)

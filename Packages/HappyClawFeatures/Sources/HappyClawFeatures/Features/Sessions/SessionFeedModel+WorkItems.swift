@@ -96,7 +96,8 @@ extension SessionFeedModel {
             calendar: calendar,
             worker: worker,
             hasWorkItemFold: !children.isEmpty,
-            customGroup: activeCustomGroupPrefs?.customGroup(forSessionKey: runtimeKey)
+            customGroup: activeCustomGroupPrefs?.customGroup(forSessionKey: runtimeKey),
+            isArchived: activeCustomGroupPrefs?.isSessionArchived(runtimeKey) == true
         )
         guard !children.isEmpty else { return [.row(rowState)] }
         let lines = liveInput.makeWorkItemFoldEntries(

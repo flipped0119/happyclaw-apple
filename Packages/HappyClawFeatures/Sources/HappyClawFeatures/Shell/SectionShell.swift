@@ -173,10 +173,11 @@ struct HCSectionBar: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
     var showsTitles = false
+    var omitsPlatform = false
 
     var body: some View {
         HStack(spacing: 4) {
-            ForEach(HCShellChromePolicy.sectionTabs) { tab in
+            ForEach(HCShellChromePolicy.sectionTabs(omitsPlatformForTrailingRail: omitsPlatform)) { tab in
                 sectionButton(tab)
             }
         }

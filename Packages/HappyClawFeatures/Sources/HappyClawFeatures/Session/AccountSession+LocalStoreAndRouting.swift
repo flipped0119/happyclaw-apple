@@ -726,7 +726,7 @@ extension AppStore: EventRouterProjectionSink {
                         if promoted.promotePersistedFlags(
                             draftCleared: item.draftClearedOnPersist,
                             dispatched: item.hasDispatched,
-                            chunkFinishInFlight: item.chunkFinishInFlight,
+                            chunkFinishInFlight: item.chunkFinishInFlight, blocksAutoRetry: !item.canAutoRetry || report.unconfirmedIds.contains(item.id),
                             incomingError: item.error,
                             preparedAttachments: item.preparedAttachments
                         ) {

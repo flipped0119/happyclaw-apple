@@ -93,7 +93,8 @@ struct DuoSplitDividerHandle: View {
                 onCommitWidth(HCDuoAdaptiveLayoutPolicy.clampedDraggableSidebarWidth(currentWidth + 20))
             case .decrement:
                 let next = currentWidth - 20
-                if next < HCDuoAdaptiveLayoutPolicy.sidebarCollapseThreshold {
+                if currentWidth <= HCDuoAdaptiveLayoutPolicy.draggableSidebarWidthRange.lowerBound
+                    || next < HCDuoAdaptiveLayoutPolicy.sidebarCollapseThreshold {
                     onCollapse()
                 } else {
                     onCommitWidth(HCDuoAdaptiveLayoutPolicy.clampedDraggableSidebarWidth(next))
@@ -134,6 +135,7 @@ enum DuoSplitSpace {
 /// divider below `180pt` to collapse the full conversation list.
 struct DuoCollapsedIconRail: View {
     let showsTrailingActionRail: Bool
+    let canCreateSession: Bool
     let onExpandSidebar: () -> Void
     let onNewChat: () -> Void
     let onOpenSearch: () -> Void
@@ -165,7 +167,7 @@ struct DuoCollapsedIconRail: View {
             Divider()
                 .padding(.horizontal, 10)
 
-            ForEach(HCShellChromePolicy.sectionTabs) { tab in
+            ForEach(HCShellChromePolicy.sectionTabs(omitsPlatformForTrailingRail: omitsTrailingActions)) { tab in
                 let isSelected = HCShellChromePolicy.section(for: scene.selectedTab) == tab
                 let badge = tab == .platform ? store.pendingInboxBadgeCount : 0
                 Button {
@@ -228,6 +230,8 @@ struct DuoCollapsedIconRail: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .disabled(!canCreateSession)
+                .opacity(canCreateSession ? 1 : 0.45)
                 .accessibilityLabel("新建对话")
                 .accessibilityIdentifier("duo-rail-new-chat")
             }

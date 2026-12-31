@@ -579,6 +579,15 @@ extension SessionsListContentView {
                 }
             }
             Button("重命名") { sessionRenameDraft = session.name; sessionPendingRename = (workspace.jid, session) }
+            if let prefs = workspaceSidebarPrefs {
+                let runtimeKey = SessionAddress.runtimeJid(workspaceJid: workspace.jid, sessionId: session.id)
+                let isArchived = prefs.isSessionArchived(runtimeKey)
+                Button(isArchived ? "取消归档" : "归档") {
+                    HCHaptics.selection()
+                    prefs.setSessionArchived(!isArchived, for: runtimeKey)
+                    store.showToast(isArchived ? "已取消归档「\(session.name)」" : "已归档会话「\(session.name)」")
+                }
+            }
             if workspace.readOnly != true, session.isImBindable {
                 Button("飞书 / IM 绑定") {
                     scene.imBindingTarget = .session(workspaceJid: workspace.jid, sessionId: session.id, sessionName: session.name)

@@ -101,6 +101,7 @@ public final class SessionFeedModel {
     @ObservationIgnored var didRestoreSavedScope = false
     @ObservationIgnored var isObserving = false
     @ObservationIgnored var observationGeneration: UInt64 = 0
+    @ObservationIgnored var observationPassGeneration: UInt64 = 0
     @ObservationIgnored var dayChangeTask: Task<Void, Never>?
     @ObservationIgnored var cachedIdentityNamespace: String = ""
     /// Views showing this model, by token.
@@ -303,7 +304,8 @@ public final class SessionFeedModel {
         let busyWorkItemIds = workItemsStore.busyItemIDs
         let groupPrefs = activeCustomGroupPrefs
         let customGroupsRevision = groupPrefs?.groupsRevision ?? 0
-        let hasCustomGroups = !(groupPrefs?.customGroups.isEmpty ?? true)
+        let hasCustomGroupsOrArchived = !(groupPrefs?.customGroups.isEmpty ?? true)
+            || !(groupPrefs?.archivedSessionKeys.isEmpty ?? true)
 
         let sourceKey = SourceKey(
             sessionsRevision: revision,
@@ -349,7 +351,7 @@ public final class SessionFeedModel {
            !isSearching,
            statusFilter == .all,
            !cachedHasWorkerRows,
-           !hasCustomGroups,
+           !hasCustomGroupsOrArchived,
            let snap = cachedSnapshot {
             let newPrefix = SessionFeed.prefix(snap.rows, lines: limit)
             if newPrefix.count > cachedPrefixRows.count {
@@ -438,12 +440,23 @@ public final class SessionFeedModel {
             )
             prefixRows = fold.rows
         }
+        let projectsCustomGroupsOrArchive = groupPrefs != nil
+            && hasCustomGroupsOrArchived
+            && filter == .all
+            && !isSearching
+            && scope != .pinned
         var grouped = SessionFeedGrouping.sections(
             prefixRows,
             now: now,
             calendar: calendar,
             pinnedSection: showsPinnedSection,
-            expandedGroupIds: filter == .all ? expandedGroupIds : Self.allAutomationGroupIds
+            expandedGroupIds: filter == .all ? expandedGroupIds : Self.allAutomationGroupIds,
+            isUnfoldedRow: projectsCustomGroupsOrArchive ? { [groupPrefs] row in
+                guard let groupPrefs else { return false }
+                let key = SessionAddress.runtimeJid(workspaceJid: row.workspaceJid, sessionId: row.session.id)
+                if groupPrefs.isSessionArchived(key) { return true }
+                return !row.session.isPinned && groupPrefs.customGroupId(forSessionKey: key) != nil
+            } : nil
         )
         if filter != .all {
             grouped = grouped.compactMap { section in
@@ -475,11 +488,12 @@ public final class SessionFeedModel {
             }
             return SessionFeedRenderedSection(bucket: section.bucket, entries: entries)
         }
-        if let groupPrefs, !groupPrefs.customGroups.isEmpty, filter == .all, !isSearching, scope != .pinned {
+        if projectsCustomGroupsOrArchive, let groupPrefs {
             renderedSections = SessionFeedRenderedSection.projectingCustomGroups(
                 builtSections,
                 groups: groupPrefs.customGroups,
-                assignedGroupId: { groupPrefs.customGroupId(forSessionKey: $0) }
+                assignedGroupId: { groupPrefs.customGroupId(forSessionKey: $0) },
+                isArchived: { groupPrefs.isSessionArchived($0) }
             )
         } else {
             renderedSections = builtSections
