@@ -26,16 +26,32 @@ public enum SidebarCustomGroupCoordinator {
 
     private static var mutationTrackers: [ObjectIdentifier: PrefsMutationTracker] = [:]
     private static var nextMutationToken: UInt64 = 0
+    @TaskLocal private static var activeSerializedKey: String?
 
-    /// Serializes pin/group transitions per `(prefs, sessionKey)` so overlapping moves (e.g. pinned →
-    /// group A → group B while A's unpin is in flight) settle in order and never leave a restored pin
-    /// masking a persisted custom group.
+    static func isInsideSerializedSession(_ runtimeKey: String) -> Bool {
+        activeSerializedKey == runtimeKey
+    }
+
+    /// Invalidates any in-flight or queued group/pin mutations for a removed session so delayed
+    /// rollbacks cannot restore deleted group metadata onto a same-ID recreated session.
+    static func invalidateSession(_ runtimeKey: String, in prefs: WorkspaceSidebarPrefsStore?) {
+        guard let prefs else { return }
+        _ = beginMutation(for: runtimeKey, in: prefs)
+    }
+
+    /// Serializes pin/group transitions per `(prefs, sessionKey)` across all entry points (sidebar
+    /// coordinator, chat header, quick switcher, keyboard shortcuts, macOS list) so overlapping
+    /// moves/unpins settle in order and never leave a restored pin masking a persisted custom group.
     private static func serialized(
         for runtimeKey: String,
         in prefs: WorkspaceSidebarPrefsStore?,
         operation: @escaping @MainActor () async -> Bool
     ) async -> Bool {
-        guard let prefs else { return await operation() }
+        guard let prefs else {
+            return await $activeSerializedKey.withValue(runtimeKey) {
+                await operation()
+            }
+        }
         mutationTrackers = mutationTrackers.filter { $0.value.box.value != nil }
         let id = ObjectIdentifier(prefs)
         var tracker = mutationTrackers[id] ?? PrefsMutationTracker(box: WeakPrefsBox(prefs))
@@ -43,7 +59,9 @@ public enum SidebarCustomGroupCoordinator {
         let opID = UUID()
         let task = Task<Bool, Never> { @MainActor in
             _ = await previous?.value
-            let outcome = await operation()
+            let outcome = await $activeSerializedKey.withValue(runtimeKey) {
+                await operation()
+            }
             if var current = mutationTrackers[id], current.activeOperationBySessionKey[runtimeKey]?.id == opID {
                 current.activeOperationBySessionKey.removeValue(forKey: runtimeKey)
                 mutationTrackers[id] = current
@@ -95,7 +113,7 @@ public enum SidebarCustomGroupCoordinator {
         in prefs: WorkspaceSidebarPrefsStore?
     ) {
         guard let prefs, isCurrentMutation(token, for: runtimeKey, in: prefs) else { return }
-        prefs.assignSession(runtimeKey, toGroup: previousGroupId)
+        prefs.assignSession(runtimeKey, toGroup: previousGroupId, clearsArchiveOnAssign: false)
     }
 
     static func rollbackDirectPinGroupClear(
@@ -137,11 +155,13 @@ public enum SidebarCustomGroupCoordinator {
         remoteSync: (any SidebarCustomGroupRemoteSyncing)? = nil
     ) async -> Bool {
         let runtimeKey = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: session.id)
+        let startEpoch = store.sessionPaging.sessionIdentityEpochByKey[runtimeKey] ?? 0
         return await serialized(for: runtimeKey, in: prefs) {
             await performMoveSessionToGroup(
                 workspaceJid: workspaceJid,
                 session: session,
                 runtimeKey: runtimeKey,
+                startIdentityEpoch: startEpoch,
                 groupId: groupId,
                 store: store,
                 prefs: prefs,
@@ -154,15 +174,20 @@ public enum SidebarCustomGroupCoordinator {
         workspaceJid: String,
         session: SessionInfo,
         runtimeKey: String,
+        startIdentityEpoch: Int,
         groupId: String?,
         store: AppStore,
         prefs: WorkspaceSidebarPrefsStore,
         remoteSync: (any SidebarCustomGroupRemoteSyncing)?
     ) async -> Bool {
         let scope = store.taskScope
-        guard scope.isActive, AppLockActionGate.allows(store) else { return false }
+        guard scope.isActive,
+              AppLockActionGate.allows(store),
+              (store.sessionPaging.sessionIdentityEpochByKey[runtimeKey] ?? 0) == startIdentityEpoch
+        else { return false }
         let previousGroupId = prefs.customGroupId(forSessionKey: runtimeKey)
         let wasArchived = prefs.isSessionArchived(runtimeKey)
+        let archiveRevBefore = prefs.archiveRevision(for: runtimeKey)
         let targetGroup = groupId.flatMap { id in prefs.customGroups.first { $0.id == id } }
         let validatedTargetId = targetGroup?.id
         let latestSession = currentSession(workspaceJid: workspaceJid, sessionId: session.id, in: store) ?? session
@@ -172,17 +197,27 @@ public enum SidebarCustomGroupCoordinator {
         // Optimistically update local group assignment first so single-slot UI reflects immediately.
         prefs.assignSession(runtimeKey, toGroup: validatedTargetId)
 
+        func restorePreviousGroupAndArchive() {
+            prefs.assignSession(runtimeKey, toGroup: previousGroupId, clearsArchiveOnAssign: false)
+            if wasArchived && prefs.archiveRevision(for: runtimeKey) == archiveRevBefore {
+                prefs.setSessionArchived(true, for: runtimeKey)
+            }
+        }
+
+        func isFenceIntact() -> Bool {
+            scope.isActive
+                && (store.sessionPaging.sessionIdentityEpochByKey[runtimeKey] ?? 0) == startIdentityEpoch
+                && isCurrentMutation(mutationToken, for: runtimeKey, in: prefs)
+        }
+
         var didUnpin = false
         if validatedTargetId != nil, wasPinned {
             await store.togglePinSession(workspaceJid: workspaceJid, session: latestSession)
-            guard scope.isActive, isCurrentMutation(mutationToken, for: runtimeKey, in: prefs) else {
-                return false
-            }
+            guard isFenceIntact() else { return false }
             let stillPinned = currentSession(workspaceJid: workspaceJid, sessionId: session.id, in: store)?.isPinned ?? true
             if stillPinned {
                 // Server unpin failed and rolled back: restore prior local group/archive assignment too.
-                prefs.assignSession(runtimeKey, toGroup: previousGroupId)
-                if wasArchived { prefs.setSessionArchived(true, for: runtimeKey) }
+                restorePreviousGroupAndArchive()
                 return false
             }
             didUnpin = true
@@ -196,11 +231,8 @@ public enum SidebarCustomGroupCoordinator {
                     groupId: validatedTargetId
                 )
             } catch {
-                guard scope.isActive, isCurrentMutation(mutationToken, for: runtimeKey, in: prefs) else {
-                    return false
-                }
-                prefs.assignSession(runtimeKey, toGroup: previousGroupId)
-                if wasArchived { prefs.setSessionArchived(true, for: runtimeKey) }
+                guard isFenceIntact() else { return false }
+                restorePreviousGroupAndArchive()
                 if didUnpin, let latest = currentSession(workspaceJid: workspaceJid, sessionId: session.id, in: store), !latest.isPinned {
                     await store.togglePinSession(workspaceJid: workspaceJid, session: latest)
                 }
@@ -208,9 +240,7 @@ public enum SidebarCustomGroupCoordinator {
                 store.showToast("更新分组失败：\(error.localizedDescription)")
                 return false
             }
-            guard scope.isActive, isCurrentMutation(mutationToken, for: runtimeKey, in: prefs) else {
-                return false
-            }
+            guard isFenceIntact() else { return false }
         }
 
         if let targetGroup {
@@ -223,7 +253,8 @@ public enum SidebarCustomGroupCoordinator {
 
     /// Toggles pin state for a session. When pinning a session that currently resides in a custom group,
     /// optimistically clears its custom group in the same step so it occupies only the Pinned slot,
-    /// restoring the custom group if pinning fails (fenced against newer operations and account switches).
+    /// restoring the custom group if pinning fails (fenced against newer operations, session removals,
+    /// archive updates, and account switches).
     @discardableResult
     public static func togglePinSession(
         workspaceJid: String,
@@ -233,11 +264,13 @@ public enum SidebarCustomGroupCoordinator {
         remoteSync: (any SidebarCustomGroupRemoteSyncing)? = nil
     ) async -> Bool {
         let runtimeKey = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: session.id)
+        let startEpoch = store.sessionPaging.sessionIdentityEpochByKey[runtimeKey] ?? 0
         return await serialized(for: runtimeKey, in: prefs) {
             await performTogglePinSession(
                 workspaceJid: workspaceJid,
                 session: session,
                 runtimeKey: runtimeKey,
+                startIdentityEpoch: startEpoch,
                 store: store,
                 prefs: prefs,
                 remoteSync: remoteSync
@@ -249,30 +282,42 @@ public enum SidebarCustomGroupCoordinator {
         workspaceJid: String,
         session: SessionInfo,
         runtimeKey: String,
+        startIdentityEpoch: Int,
         store: AppStore,
         prefs: WorkspaceSidebarPrefsStore?,
         remoteSync: (any SidebarCustomGroupRemoteSyncing)?
     ) async -> Bool {
         let scope = store.taskScope
-        guard scope.isActive, AppLockActionGate.allows(store) else { return false }
+        guard scope.isActive,
+              AppLockActionGate.allows(store),
+              (store.sessionPaging.sessionIdentityEpochByKey[runtimeKey] ?? 0) == startIdentityEpoch
+        else { return false }
         let latestSession = currentSession(workspaceJid: workspaceJid, sessionId: session.id, in: store) ?? session
         let willPin = !latestSession.isPinned
         let previousGroupId = willPin ? prefs?.customGroupId(forSessionKey: runtimeKey) : nil
         let mutationToken = prefs.map { beginMutation(for: runtimeKey, in: $0) }
 
+        func isFenceIntact() -> Bool {
+            guard scope.isActive,
+                  (store.sessionPaging.sessionIdentityEpochByKey[runtimeKey] ?? 0) == startIdentityEpoch
+            else { return false }
+            if let prefs, let mutationToken, !isCurrentMutation(mutationToken, for: runtimeKey, in: prefs) {
+                return false
+            }
+            return true
+        }
+
         if willPin, previousGroupId != nil {
-            prefs?.assignSession(runtimeKey, toGroup: nil)
+            prefs?.assignSession(runtimeKey, toGroup: nil, clearsArchiveOnAssign: false)
         }
 
         await store.togglePinSession(workspaceJid: workspaceJid, session: latestSession)
-        guard scope.isActive else { return false }
-        if let prefs, let mutationToken, !isCurrentMutation(mutationToken, for: runtimeKey, in: prefs) {
-            return false
-        }
+        guard isFenceIntact() else { return false }
         let settledPinned = currentSession(workspaceJid: workspaceJid, sessionId: session.id, in: store)?.isPinned ?? latestSession.isPinned
         guard settledPinned == willPin else {
             if let previousGroupId {
-                prefs?.assignSession(runtimeKey, toGroup: previousGroupId)
+                // Restore previous custom group without altering the session's archive state.
+                prefs?.assignSession(runtimeKey, toGroup: previousGroupId, clearsArchiveOnAssign: false)
             }
             return false
         }
@@ -285,11 +330,8 @@ public enum SidebarCustomGroupCoordinator {
                     groupId: nil
                 )
             } catch {
-                guard scope.isActive else { return false }
-                if let prefs, let mutationToken, !isCurrentMutation(mutationToken, for: runtimeKey, in: prefs) {
-                    return false
-                }
-                prefs?.assignSession(runtimeKey, toGroup: previousGroupId)
+                guard isFenceIntact() else { return false }
+                prefs?.assignSession(runtimeKey, toGroup: previousGroupId, clearsArchiveOnAssign: false)
                 if let latest = currentSession(workspaceJid: workspaceJid, sessionId: session.id, in: store), latest.isPinned {
                     await store.togglePinSession(workspaceJid: workspaceJid, session: latest)
                 }
@@ -297,10 +339,7 @@ public enum SidebarCustomGroupCoordinator {
                 store.showToast("置顶同步失败：\(error.localizedDescription)")
                 return false
             }
-            guard scope.isActive else { return false }
-            if let prefs, let mutationToken, !isCurrentMutation(mutationToken, for: runtimeKey, in: prefs) {
-                return false
-            }
+            guard isFenceIntact() else { return false }
         }
         return true
     }

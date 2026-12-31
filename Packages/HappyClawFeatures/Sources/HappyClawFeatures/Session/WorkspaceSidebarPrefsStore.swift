@@ -40,6 +40,7 @@ public final class WorkspaceSidebarPrefsStore {
     private var namespace: String
     private var userId: String?
     private var snapshot = Snapshot()
+    @ObservationIgnored private var archiveRevisionBySessionKey: [String: UInt64] = [:]
     public private(set) var groupsRevision: UInt64 = 0
 
     public var archivedJids: Set<String> { snapshot.archivedJids }
@@ -135,14 +136,18 @@ public final class WorkspaceSidebarPrefsStore {
         return snapshot.customGroups.first { $0.id == groupId }
     }
 
-    public func assignSession(_ runtimeKey: String, toGroup groupId: String?) {
+    public func assignSession(
+        _ runtimeKey: String,
+        toGroup groupId: String?,
+        clearsArchiveOnAssign: Bool = true
+    ) {
         let validatedGroupId: String?
         if let groupId, snapshot.customGroups.contains(where: { $0.id == groupId }) {
             validatedGroupId = groupId
         } else {
             validatedGroupId = nil
         }
-        let clearsArchive = validatedGroupId != nil && snapshot.archivedSessionKeys.contains(runtimeKey)
+        let clearsArchive = clearsArchiveOnAssign && validatedGroupId != nil && snapshot.archivedSessionKeys.contains(runtimeKey)
         guard snapshot.sessionGroupByRuntimeKey[runtimeKey] != validatedGroupId || clearsArchive else { return }
         if clearsArchive {
             snapshot.archivedSessionKeys.remove(runtimeKey)
@@ -160,6 +165,10 @@ public final class WorkspaceSidebarPrefsStore {
         snapshot.archivedSessionKeys.contains(runtimeKey)
     }
 
+    func archiveRevision(for runtimeKey: String) -> UInt64 {
+        archiveRevisionBySessionKey[runtimeKey] ?? 0
+    }
+
     public func setSessionArchived(_ archived: Bool, for runtimeKey: String) {
         guard archived != isSessionArchived(runtimeKey) else { return }
         if archived {
@@ -167,6 +176,7 @@ public final class WorkspaceSidebarPrefsStore {
         } else {
             snapshot.archivedSessionKeys.remove(runtimeKey)
         }
+        archiveRevisionBySessionKey[runtimeKey, default: 0] &+= 1
         groupsRevision &+= 1
         save()
     }

@@ -205,12 +205,15 @@ extension AppStore {
     }
 
     public func togglePinSession(workspaceJid: String, session: SessionInfo) async {
+        let pinKey = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: session.id)
+        if !SidebarCustomGroupCoordinator.isInsideSerializedSession(pinKey), let prefs = accountSession?.workspaceSidebarPrefs {
+            _ = await SidebarCustomGroupCoordinator.togglePinSession(workspaceJid: workspaceJid, session: session, store: self, prefs: prefs)
+            return
+        }
         let scope = taskScope
         guard AppLockActionGate.allows(self) else { return }
         HCHaptics.medium()
         let targetPinned = !session.isPinned
-        let pinKey = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: session.id)
-        let pinClear = targetPinned ? SidebarCustomGroupCoordinator.beginDirectPinGroupClear(for: pinKey, in: accountSession?.workspaceSidebarPrefs) : nil
         let previous = sessionsByWorkspace[workspaceJid] ?? []
         let optimisticUpdatedAt = max(Date().timeIntervalSince1970, (pinnedSessionsByKey[pinKey]?.updatedAt ?? 0) + 0.001)
         let optimisticTimestamp = targetPinned ? HCISO8601.plain.string(from: Date()) : nil
@@ -229,7 +232,6 @@ extension AppStore {
             showToast(targetPinned ? "已置顶会话「\(session.name)」" : "已取消置顶「\(session.name)」")
         } catch {
             guard scope.isActive, pinnedSessionsByKey[pinKey]?.updatedAt == optimisticUpdatedAt else { return }
-            SidebarCustomGroupCoordinator.rollbackDirectPinGroupClear(pinClear, for: pinKey, in: accountSession?.workspaceSidebarPrefs)
             let mayPublish = AppLockActionGate.allows(self)
             sessionsByWorkspace[workspaceJid] = SessionOrdering.sort((sessionsByWorkspace[workspaceJid] ?? []).map { $0.id == session.id ? $0.withPinnedAt(session.pinnedAt) : $0 })
             let rollbackTs = max(Date().timeIntervalSince1970, optimisticUpdatedAt + 0.001)
@@ -625,7 +627,7 @@ extension AppStore {
             cachePlaceholderIdsBySessionKey.removeValue(forKey: deletedKey)
             serverConfirmedSessions.insert(deletedKey)
             evictCachedMessages(for: deletedKey)
-            accountSession?.workspaceSidebarPrefs.removeSessionMetadata(for: deletedKey)
+            sessionPaging.sessionIdentityEpochByKey[deletedKey, default: 0] += 1; accountSession?.workspaceSidebarPrefs.removeSessionMetadata(for: deletedKey); SidebarCustomGroupCoordinator.invalidateSession(deletedKey, in: accountSession?.workspaceSidebarPrefs)
             activeEventRouter.enqueueSessionDeletionCommit(sessionKey: deletedKey)
             await AppLockActionGate.withExternalLockGuard { await self.refreshSessions(workspaceJid: workspaceJid) }
             guard scope.isActive, AppLockActionGate.allows(self) else { return }

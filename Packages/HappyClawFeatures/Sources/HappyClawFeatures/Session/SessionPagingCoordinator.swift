@@ -361,6 +361,7 @@ enum SessionPagingCoordinator {
             store.serverConfirmedSessions.insert(deletedKey)
             store.evictCachedMessages(for: deletedKey)
             store.accountSession?.workspaceSidebarPrefs.removeSessionMetadata(for: deletedKey)
+            SidebarCustomGroupCoordinator.invalidateSession(deletedKey, in: store.accountSession?.workspaceSidebarPrefs)
             if store.appEnvironment == nil, store.selectedWorkspaceJid == jid, store.selectedSessionId == event.agentId {
                 store.selectedSessionId = nil
             }

@@ -150,7 +150,11 @@ enum SessionMessageCacheCoordinator {
 
     @discardableResult
     static func scheduleHydrateCachedMessages(for sessionKey: String, store: AppStore) -> Task<Void, Never>? {
-        guard store.persistsSessionState, store.enableMessageDiskCache, store.messagesBySessionKey[sessionKey] == nil else { return nil }
+        if store.messagesBySessionKey[sessionKey] != nil {
+            recordMemoryAccess(sessionKey, store: store)
+            return nil
+        }
+        guard store.persistsSessionState, store.enableMessageDiskCache else { return nil }
         let expectedCacheKey = sessionMessagesCacheKey(for: sessionKey, store: store)
         if let existing = store.messageCacheHydrateTasks[sessionKey] {
             if !existing.isCancelled, existing.cacheKey == expectedCacheKey { return existing.task }
