@@ -135,6 +135,7 @@ struct BackgroundWorkDockView: View {
                             }
                         }
                     }
+                    .hcSwipeActionsContainer()
                     .scrollBounceBehavior(.basedOnSize)
                     .frame(height: Self.maxExpandedListHeight)
                 } else {
@@ -143,6 +144,7 @@ struct BackgroundWorkDockView: View {
                             dockRow(entry)
                         }
                     }
+                    .hcSwipeActionsContainer()
                 }
             }
         }
@@ -398,6 +400,34 @@ struct BackgroundWorkDockView: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(palette.canvas.opacity(palette.isDark ? 0.65 : 0.85))
         )
+        .hcSwipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button {
+                HCHaptics.light()
+                previewTarget = WorkItemPreviewTarget(item: item)
+            } label: {
+                Label("查看详情", systemImage: "doc.text.magnifyingglass")
+            }
+            .tint(palette.accent)
+        }
+        .hcSwipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if !WorkItemPolicy.isEnded(item) {
+                Button(role: .destructive) {
+                    HCHaptics.medium()
+                    itemPendingStop = item
+                } label: {
+                    Label("停止任务", systemImage: "stop.circle")
+                }
+                .tint(palette.danger)
+                .disabled(isBusy)
+            }
+            Button {
+                HCHaptics.light()
+                previewTarget = WorkItemPreviewTarget(item: item)
+            } label: {
+                Label("查看详情", systemImage: "doc.text.magnifyingglass")
+            }
+            .tint(palette.accent)
+        }
     }
 
     private func sdkTaskRow(entry: UnifiedBackgroundItem, task: SessionBackgroundTask) -> some View {
@@ -478,6 +508,15 @@ struct BackgroundWorkDockView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(kindLabel) \(entry.title)，查看\(actionLabel)")
+        .hcSwipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button {
+                HCHaptics.light()
+                scene.openBackgroundTasksSheet(focusTaskId: task.id)
+            } label: {
+                Label("查看详情", systemImage: "doc.text.magnifyingglass")
+            }
+            .tint(palette.accent)
+        }
     }
 
     static func statusBadgeTone(
