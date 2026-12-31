@@ -78,32 +78,39 @@ RETURN_IDENT_RE = re.compile(r"\breturn\s+(\w+)\b")
 EXCLUDED_DIRS = {".build", "DerivedData", "Tests", "UITests", "HappyClawDemo"}
 
 
-def strip_comments_and_strings(src: str) -> str:
-    """Return `src` with Swift comments and string literals replaced by spaces, preserving newlines."""
-    out = list(src)
-    n = len(src)
-    i = 0
-    while i < n:
+def _strip_range(src: str, out: list[str], start: int, end: int, stop_on_close_paren: bool = False) -> int:
+    """Strip comments and string literals in `src[start:end]` while preserving Swift string interpolations."""
+    i = start
+    paren_depth = 0
+    while i < end:
         ch = src[i]
+        if stop_on_close_paren:
+            if ch == "(":
+                paren_depth += 1
+            elif ch == ")":
+                if paren_depth == 0:
+                    out[i] = " "
+                    return i + 1
+                paren_depth -= 1
         # Line comment //
-        if ch == "/" and i + 1 < n and src[i + 1] == "/":
-            while i < n and src[i] != "\n":
+        if ch == "/" and i + 1 < end and src[i + 1] == "/":
+            while i < end and src[i] != "\n":
                 out[i] = " "
                 i += 1
             continue
         # Nested block comment /* ... */
-        if ch == "/" and i + 1 < n and src[i + 1] == "*":
+        if ch == "/" and i + 1 < end and src[i + 1] == "*":
             depth = 1
             out[i] = " "
             out[i + 1] = " "
             i += 2
-            while i < n and depth > 0:
-                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+            while i < end and depth > 0:
+                if src[i] == "/" and i + 1 < end and src[i + 1] == "*":
                     depth += 1
                     out[i] = " "
                     out[i + 1] = " "
                     i += 2
-                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                elif src[i] == "*" and i + 1 < end and src[i + 1] == "/":
                     depth -= 1
                     out[i] = " "
                     out[i + 1] = " "
@@ -117,34 +124,48 @@ def strip_comments_and_strings(src: str) -> str:
         if ch == "#" or ch == '"':
             hashes = 0
             j = i
-            while j < n and src[j] == "#":
+            while j < end and src[j] == "#":
                 hashes += 1
                 j += 1
-            if j < n and src[j] == '"':
-                is_multiline = j + 2 < n and src[j : j + 3] == '"""'
+            if j < end and src[j] == '"':
+                is_multiline = j + 2 < end and src[j : j + 3] == '"""'
                 delim_len = 3 if is_multiline else 1
                 end_delim = ('"""' if is_multiline else '"') + ("#" * hashes)
                 for k in range(i, j + delim_len):
                     out[k] = " "
                 i = j + delim_len
-                while i < n:
+                while i < end:
                     if src.startswith(end_delim, i):
                         for k in range(i, i + len(end_delim)):
                             out[k] = " "
                         i += len(end_delim)
                         break
-                    # Handle backslash escape when no raw hashes or matching hash count
-                    if src[i] == "\\" and i + 1 + hashes < n and src[i + 1 : i + 1 + hashes] == "#" * hashes:
-                        for k in range(i, min(n, i + 2 + hashes)):
+                    # Handle backslash escape or Swift string interpolation `\#*(` when hashes match
+                    if src[i] == "\\" and i + 1 + hashes < end and src[i + 1 : i + 1 + hashes] == "#" * hashes:
+                        next_idx = i + 1 + hashes
+                        if src[next_idx] == "(":
+                            for k in range(i, next_idx + 1):
+                                if out[k] != "\n":
+                                    out[k] = " "
+                            i = _strip_range(src, out, next_idx + 1, end, stop_on_close_paren=True)
+                            continue
+                        for k in range(i, min(end, next_idx + 1)):
                             if out[k] != "\n":
                                 out[k] = " "
-                        i += 2 + hashes
+                        i = next_idx + 1
                         continue
                     if out[i] != "\n":
                         out[i] = " "
                     i += 1
                 continue
         i += 1
+    return i
+
+
+def strip_comments_and_strings(src: str) -> str:
+    """Return `src` with Swift comments and string literals replaced by spaces, preserving newlines and interpolations."""
+    out = list(src)
+    _strip_range(src, out, 0, len(src))
     return "".join(out)
 
 
@@ -820,11 +841,22 @@ class PerfGuardTests(unittest.TestCase):
         src = (
             '/* outer /* UserDefaults.standard.synchronize() */ TimelineView(.animation) */\n'
             'let msg = "DateFormatter() .frame(in: .global)"\n'
-            'let raw = #"ISO8601DateFormatter()"#\n'
+            'let raw = #"ISO8601DateFormatter() \\(DateFormatter())"#\n'
         )
         imm, rat = find_pattern_hits(src)
         self.assertEqual(imm, [])
         self.assertEqual(rat, [])
+
+        # Executable Swift code inside string interpolations MUST still be inspected
+        interp_src = (
+            'func render() -> String {\n'
+            '    let a = "now=\\(DateFormatter().string(from: Date()))"\n'
+            '    let b = #"raw=\\#(ISO8601DateFormatter().string(from: Date()))"#\n'
+            '    return a + b\n'
+            '}\n'
+        )
+        imm, _ = find_pattern_hits(interp_src)
+        self.assertEqual(imm, [("formatter-instance", 2), ("formatter-instance", 3)])
 
     def test_repo_exclusion_and_end_to_end_check(self):
         with tempfile.TemporaryDirectory() as td:

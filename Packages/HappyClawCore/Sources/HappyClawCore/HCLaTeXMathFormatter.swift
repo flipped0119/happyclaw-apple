@@ -57,8 +57,36 @@ public enum HCLaTeXMathFormatter {
     }
 
     private static let inlineMathSegmentRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: #"(?<!\\)\$(?!\s)((?:[^$\n]|(?<=\\)\$)+)(?<!\s)\$(?!\d)|\\\((.+?)\\\)"#
+        pattern: #"(?<!\\)\$(?!\s)((?:\\.|[^$\\\n])+)(?<!\s)\$(?!\d)|\\\((.+?)\\\)"#
     )
+
+    /// Precomputes matching `)` indices for every `(` on the same line (respecting `\` escapes)
+    /// in a single O(n) pass so repeated unclosed `](` sequences never trigger quadratic rescanning.
+    private static func matchingParenMap(in chars: [Character]) -> [Int: Int] {
+        var map: [Int: Int] = [:]
+        var stack: [Int] = []
+        var k = 0
+        let n = chars.count
+        while k < n {
+            let c = chars[k]
+            if c == "\n" {
+                stack.removeAll(keepingCapacity: true)
+                k += 1
+                continue
+            }
+            if c == "\\", k + 1 < n {
+                k += 2
+                continue
+            }
+            if c == "(" {
+                stack.append(k)
+            } else if c == ")", let openIdx = stack.popLast() {
+                map[openIdx] = k
+            }
+            k += 1
+        }
+        return map
+    }
 
     /// Splits inline Markdown text into plain-text and inline-math segments (`$...$` and `\(...\)`),
     /// ignoring inline backtick code spans (`` `...` ``) and currency amounts (`$100 to $200`),
@@ -71,10 +99,12 @@ public enum HCLaTeXMathFormatter {
             return [.text(text)]
         }
 
-        // Partition around balanced backtick code spans so `$VAR` inside code stays plain text.
+        // Partition around balanced backtick code spans and link destinations in O(n).
         var segments: [InlineSegment] = []
         let chars = Array(text)
         let n = chars.count
+        let parenCloseByOpen = text.contains("](") ? matchingParenMap(in: chars) : [:]
+        var unclosedBacktickLengths: Set<Int> = []
         var plainBuffer = ""
         var i = 0
         var remainingFormulaCount = maximumInlineFormulaCount
@@ -117,16 +147,21 @@ public enum HCLaTeXMathFormatter {
                 var runEnd = i
                 while runEnd < n, chars[runEnd] == "`" { runEnd += 1 }
                 let len = runEnd - i
-                var scan = runEnd
                 var closeEnd: Int?
-                while scan < n {
-                    if chars[scan] == "`" {
-                        var end = scan
-                        while end < n, chars[end] == "`" { end += 1 }
-                        if end - scan == len { closeEnd = end; break }
-                        scan = end
-                    } else {
-                        scan += 1
+                if !unclosedBacktickLengths.contains(len) {
+                    var scan = runEnd
+                    while scan < n {
+                        if chars[scan] == "`" {
+                            var end = scan
+                            while end < n, chars[end] == "`" { end += 1 }
+                            if end - scan == len { closeEnd = end; break }
+                            scan = end
+                        } else {
+                            scan += 1
+                        }
+                    }
+                    if closeEnd == nil {
+                        unclosedBacktickLengths.insert(len)
                     }
                 }
                 if let closeEnd {
@@ -139,35 +174,14 @@ public enum HCLaTeXMathFormatter {
                 i = runEnd
                 continue
             }
-            // Skip Markdown link/image destination `](url)` so `$...$` inside URLs is never parsed as math.
-            if chars[i] == "]", i + 1 < n, chars[i + 1] == "(" {
-                var depth = 1
-                var scan = i + 2
-                var closeEnd: Int?
-                while scan < n {
-                    let c = chars[scan]
-                    if c == "\n" { break }
-                    if c == "\\", scan + 1 < n {
-                        scan += 2
-                        continue
-                    }
-                    if c == "(" {
-                        depth += 1
-                    } else if c == ")" {
-                        depth -= 1
-                        if depth == 0 {
-                            closeEnd = scan + 1
-                            break
-                        }
-                    }
-                    scan += 1
-                }
-                if let closeEnd {
-                    flushPlain()
-                    appendLiteralText(String(chars[i..<closeEnd]))
-                    i = closeEnd
-                    continue
-                }
+            // Skip Markdown link/image destination `](url)` in O(1) via precomputed paren map
+            // so `$...$` inside URLs is never parsed as math and unclosed `](` never degrades to O(n²).
+            if chars[i] == "]", i + 1 < n, chars[i + 1] == "(", let closeParen = parenCloseByOpen[i + 1] {
+                let closeEnd = closeParen + 1
+                flushPlain()
+                appendLiteralText(String(chars[i..<closeEnd]))
+                i = closeEnd
+                continue
             }
             // Skip Markdown autolinks `<https://...>` / `<mailto:...>` containing `$`.
             if chars[i] == "<" {

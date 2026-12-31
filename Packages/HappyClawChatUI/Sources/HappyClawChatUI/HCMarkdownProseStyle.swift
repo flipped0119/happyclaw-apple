@@ -287,11 +287,21 @@ public struct HCFormulaMetrics: Sendable, Equatable {
     }
 
     private static let placeholderTerminatorUTF8: [UInt8] = Array("\u{E002}".utf8)
+    private static let maxPlaceholderPrefixAttempts = 8
 
-    /// Replaces inline math segments with collision-free Private Use Area tokens so surrounding
-    /// Markdown emphasis (`**... $x$ ...**`) and links (`[... $x$ ...](url)`) parse intact before
-    /// restoring styled formula runs. `avoiding` lets callers retry if Markdown entity decoding
-    /// (e.g. `&#xE000;`) materialized a token matching the initial prefix.
+    private static func stableHash64(_ text: String) -> UInt64 {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in text.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 0x0000_0100_0000_01b3
+        }
+        return hash
+    }
+
+    /// Replaces inline math segments with collision-free, fixed-width Private Use Area tokens so
+    /// surrounding Markdown emphasis (`**... $x$ ...**`) and links (`[... $x$ ...](url)`) parse
+    /// intact before restoring styled formula runs. Bounded attempts + fixed-width hashed nonces
+    /// guarantee O(n) time and O(1) prefix length even on adversarial PUA inputs.
     static func maskInlineMath(_ raw: String, avoiding decodedText: String? = nil) -> MaskedInlineMath? {
         guard raw.utf8.count <= HCLaTeXMathFormatter.maximumInlineInputBytes,
               MarkdownReader.containsInlineMath(raw)
@@ -300,10 +310,22 @@ public struct HCFormulaMetrics: Sendable, Equatable {
         guard segments.contains(where: { if case .math = $0 { return true }; return false }) else {
             return nil
         }
-        var prefix = "\u{E000}HCMATH"
-        while raw.contains(prefix) || (decodedText?.contains(prefix) == true) {
-            prefix.append("\u{E001}")
+        let baseHash = stableHash64(raw)
+        var chosenPrefix: String?
+        for attempt in 0 ..< maxPlaceholderPrefixAttempts {
+            let candidate: String
+            if attempt == 0 {
+                candidate = "\u{E000}HCMATH"
+            } else {
+                let nonce = String(baseHash &+ UInt64(attempt), radix: 16)
+                candidate = "\u{E000}HCM\(nonce)_"
+            }
+            if !raw.contains(candidate), decodedText?.contains(candidate) != true {
+                chosenPrefix = candidate
+                break
+            }
         }
+        guard let prefix = chosenPrefix else { return nil }
         var masked = ""
         masked.reserveCapacity(raw.utf8.count)
         var replacements: [(placeholder: String, formatted: String)] = []

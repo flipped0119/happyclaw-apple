@@ -297,6 +297,12 @@ struct HCMarkdownProseStyleTests {
         #expect(!plain.contains("\u{E000}"))
         #expect(plain.contains("x²"))
         #expect(plain.contains("$x^2$"))
+
+        // Adversarial PUA prefix flooding still picks a bounded fixed-width prefix in O(n)
+        let adversarialPUA = "\u{E000}HCMATH" + String(repeating: "\u{E001}", count: 4_000) + " $x^2$"
+        let maskedPUA = try #require(HCFormulaMetrics.maskInlineMath(adversarialPUA))
+        #expect(maskedPUA.prefix.utf8.count <= 32)
+        #expect(!adversarialPUA.contains(maskedPUA.prefix))
     }
 
     #if canImport(UIKit)

@@ -27,6 +27,18 @@ struct SettingsAndMemoryStaleCancellationTests {
         return AccountSession(transports: store.transports, store: store)
     }
 
+    private func awaitSignal(
+        from stream: AsyncStream<Void>,
+        continuation: AsyncStream<Void>.Continuation,
+        timeoutSeconds: Double = 5
+    ) async throws {
+        let timer = DispatchWorkItem { continuation.finish() }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + timeoutSeconds, execute: timer)
+        defer { timer.cancel() }
+        var iter = stream.makeAsyncIterator()
+        try #require(await iter.next() != nil, "Timed out waiting for concurrent request signal")
+    }
+
     @Test("WorkspaceMemoryDetailScreenModel ignores late superseded reload and stays silent on cancellation")
     func memoryDetailStaleReloadAndCancellation() async throws {
         let suite = "hc-memory-detail-stale-\(UUID())"
@@ -60,8 +72,7 @@ struct SettingsAndMemoryStaleCancellationTests {
 
         // Start request #1 (slow), wait until it is in flight, then supersede with forced request #2
         let firstTask = Task { await model.reload(for: account) }
-        var startedIter = firstStarted.stream.makeAsyncIterator()
-        try #require(await startedIter.next() != nil)
+        try await awaitSignal(from: firstStarted.stream, continuation: firstStarted.continuation)
 
         await model.reload(for: account, force: true)
         #expect(model.item.title == "Fresh New Title")
@@ -116,8 +127,7 @@ struct SettingsAndMemoryStaleCancellationTests {
         let model = WorkspaceMemoryDetailScreenModel(item: initial, workspaceJid: "web:alpha", accountID: account.id)
 
         let firstTask = Task { await model.loadVersions(for: account) }
-        var startedIter = firstStarted.stream.makeAsyncIterator()
-        try #require(await startedIter.next() != nil)
+        try await awaitSignal(from: firstStarted.stream, continuation: firstStarted.continuation)
 
         await model.loadVersions(for: account, force: true)
         #expect(model.versions.map(\.revision) == [3])
@@ -168,8 +178,7 @@ struct SettingsAndMemoryStaleCancellationTests {
         let model = WorkspaceMemoryDetailScreenModel(item: initial, workspaceJid: "web:alpha", accountID: account.id)
 
         model.triggerLoadMoreVersions(for: account, cursor: "c1")
-        var startedIter = pageStarted.stream.makeAsyncIterator()
-        try #require(await startedIter.next() != nil)
+        try await awaitSignal(from: pageStarted.stream, continuation: pageStarted.continuation)
         #expect(model.isLoadingVersions)
 
         // Simulate view disappear while pagination request is still in flight
@@ -221,8 +230,7 @@ struct SettingsAndMemoryStaleCancellationTests {
 
         // Start initial view `.task` reload (force: false), then disappear while GET #1 is still in flight
         let initialTask = Task { await model.reload(for: account) }
-        var startedIter = firstStarted.stream.makeAsyncIterator()
-        try #require(await startedIter.next() != nil)
+        try await awaitSignal(from: firstStarted.stream, continuation: firstStarted.continuation)
 
         model.cancelPending()
         initialTask.cancel()
