@@ -209,13 +209,6 @@ public struct TurnTraceData: Codable, Sendable, Equatable {
 
     private static func parseISO8601Millis(_ raw: String?) -> TimeInterval? {
         guard let raw, !raw.isEmpty else { return nil }
-        let withFrac = ISO8601DateFormatter()
-        withFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = withFrac.date(from: raw) {
-            return date.timeIntervalSince1970 * 1000
-        }
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        return plain.date(from: raw).map { $0.timeIntervalSince1970 * 1000 }
+        return HCKitISO8601.date(from: raw).map { $0.timeIntervalSince1970 * 1000 }
     }
 }
