@@ -302,6 +302,8 @@ struct SocketEventProjector {
                 store.markAuthoritativeMessageReconcile(for: chatJid)
                 store.serverConfirmedSessions.insert(chatJid)
                 store.persistCachedMessages(for: chatJid)
+            } else {
+                SessionMessageCacheCoordinator.removeCachedMessage(id: messageId, for: chatJid, store: store)
             }
             if var queued = store.followUpsBySessionKey[chatJid] {
                 queued.removeAll { $0.id == messageId }

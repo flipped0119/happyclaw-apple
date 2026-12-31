@@ -177,6 +177,77 @@ public enum HCStateCache {
         }
     }
 
+    /// Atomically transforms `<key>.json` and re-derives `<key>.tail.json` on `writeQueue`,
+    /// preserving read-after-write ordering with `saveIfChanged`, `loadAsync`, `remove`, and `clearAll`.
+    /// Removes both files when the transformed array is empty or when an existing full snapshot
+    /// cannot be decoded/re-encoded (fail-closed so deleted entries cannot be resurrected).
+    public static func updateSnapshots<T: Codable & Sendable>(
+        _ key: String,
+        as type: [T].Type = [T].self,
+        in directory: URL? = nil,
+        transform: @escaping @Sendable ([T]) -> [T],
+        tailSlice: @escaping @Sendable ([T]) -> [T]
+    ) {
+        guard let dir = resolvedDirectory(directory),
+              let url = fileURL(for: key, suffix: ".json", directory: dir),
+              let tailURL = fileURL(for: key, suffix: ".tail.json", directory: dir)
+        else { return }
+        let expectedGeneration = currentGeneration(for: dir)
+        writeQueue.async {
+            guard currentGeneration(for: dir) == expectedGeneration else { return }
+            let fullExists = FileManager.default.fileExists(atPath: url.path)
+            let tailExists = FileManager.default.fileExists(atPath: tailURL.path)
+            guard fullExists || tailExists else { return }
+
+            if fullExists {
+                guard let data = try? Data(contentsOf: url),
+                      let decoded = try? JSONDecoder().decode([T].self, from: data)
+                else {
+                    try? FileManager.default.removeItem(at: url)
+                    try? FileManager.default.removeItem(at: tailURL)
+                    return
+                }
+                let updated = transform(decoded)
+                guard !updated.isEmpty else {
+                    try? FileManager.default.removeItem(at: url)
+                    try? FileManager.default.removeItem(at: tailURL)
+                    return
+                }
+                let tail = tailSlice(updated)
+                guard let updatedData = try? encoder.encode(updated),
+                      let tailData = try? encoder.encode(tail)
+                else {
+                    try? FileManager.default.removeItem(at: url)
+                    try? FileManager.default.removeItem(at: tailURL)
+                    return
+                }
+                guard currentGeneration(for: dir) == expectedGeneration else { return }
+                writeBytesIfChanged(updatedData, to: url)
+                if tail.isEmpty {
+                    try? FileManager.default.removeItem(at: tailURL)
+                } else {
+                    writeBytesIfChanged(tailData, to: tailURL)
+                }
+            } else if tailExists {
+                guard let data = try? Data(contentsOf: tailURL),
+                      let decoded = try? JSONDecoder().decode([T].self, from: data)
+                else {
+                    try? FileManager.default.removeItem(at: tailURL)
+                    return
+                }
+                let updatedTail = transform(decoded)
+                guard !updatedTail.isEmpty,
+                      let tailData = try? encoder.encode(updatedTail)
+                else {
+                    try? FileManager.default.removeItem(at: tailURL)
+                    return
+                }
+                guard currentGeneration(for: dir) == expectedGeneration else { return }
+                writeBytesIfChanged(tailData, to: tailURL)
+            }
+        }
+    }
+
     /// Removes cached `.json` files whose filename starts with `prefix` (e.g. legacy pre-SHA256
     /// `"messages_"` entries left behind by older builds) without touching newer `"session_messages_"` files.
     public static func removeFiles(withPrefix prefix: String, in directory: URL? = nil) {

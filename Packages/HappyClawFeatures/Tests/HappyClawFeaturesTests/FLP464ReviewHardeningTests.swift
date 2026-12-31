@@ -251,4 +251,104 @@ struct FLP464ReviewHardeningTests {
         #expect(shared.messagesBySessionKey[keyA] != nil)
         #expect(shared.messagesBySessionKey[keyB] == nil)
     }
+
+    @Test("Evicted conversations never resurrect path-dropped or cleared messages from stale disk cache")
+    func evictedConversationNeverResurrectsDeletedOrClearedMessages() async throws {
+        let ctx = try makeIsolatedContext()
+        defer {
+            _ = ctx.account.close(reason: .signOut())
+            ctx.defaults.removePersistentDomain(forName: ctx.suiteName)
+            SessionCacheMemoryManager.reset(for: ctx.store.sharedData)
+        }
+        let shared = ctx.store.sharedData
+        let keyA = "ws:del#agent:path-dropped"
+        let keyCleared = "ws:del#agent:cleared"
+        let m1 = ChatMessage(id: "m-keep", chatJid: keyA, sender: "u", senderName: "U", content: "keep", timestamp: "2026-12-31T10:00:00Z", isFromMe: true)
+        let mDel = ChatMessage(id: "m-deleted-remote", chatJid: keyA, sender: "u", senderName: "U", content: "gone", timestamp: "2026-12-31T10:00:01Z", isFromMe: true)
+
+        // Authoritative snapshot drops `mDel` (recording it in `pathDropped`).
+        let t1 = shared.threadLedger.beginFetch(for: keyA, at: Date())
+        _ = shared.threadLedger.reconcileSnapshot(prev: [m1, mDel], snapshot: [m1], requestedAt: Date(), for: keyA, ticket: t1)
+        shared.threadLedger.clearSession(keyCleared, at: Date())
+        shared.messagesBySessionKey = [keyA: [m1], keyCleared: []]
+
+        // Memory warning evicts non-empty `keyA`, keeps cleared `keyCleared` protected.
+        let dropped = SessionCacheMemoryManager.purgeRefetchableCaches(in: shared)
+        #expect(dropped == [keyA])
+        #expect(shared.messagesBySessionKey[keyCleared] == [])
+
+        // Stale disk cache containing `[m1, mDel]` must NOT resurrect `mDel`.
+        await SessionMessageCacheCoordinator.hydrateCachedMessagesAsync(
+            for: keyA,
+            tailLoader: { _, _ in [m1, mDel] },
+            loader: { _, _ in [m1, mDel] },
+            store: ctx.store
+        )
+        #expect(ctx.store.messagesBySessionKey[keyA]?.map(\.id) == ["m-keep"])
+
+        // Even if `markMemoryEvicted` is invoked directly on a cleared session, stale disk cache stays blocked.
+        shared.threadLedger.markMemoryEvicted(keyCleared)
+        shared.messagesBySessionKey.removeValue(forKey: keyCleared)
+        await SessionMessageCacheCoordinator.hydrateCachedMessagesAsync(
+            for: keyCleared,
+            tailLoader: { _, _ in [m1] },
+            loader: { _, _ in [m1] },
+            store: ctx.store
+        )
+        #expect(ctx.store.messagesBySessionKey[keyCleared] == nil)
+    }
+
+    @Test("Queued sidebar mutations abort when account identity changes before execution")
+    func queuedSidebarMutationFencedAgainstAccountIdentityChange() async throws {
+        let ctx = try makeIsolatedContext()
+        defer {
+            _ = ctx.account.close(reason: .signOut())
+            ctx.defaults.removePersistentDomain(forName: ctx.suiteName)
+        }
+        let ws = try #require(ctx.store.workspaces.first)
+        let session = SessionInfo(
+            id: "s-acct-switch",
+            name: "Account Switch",
+            createdAt: "2026-12-31T10:00:00Z",
+            lastActiveAt: "2026-12-31T10:05:00Z"
+        )
+        ctx.store.sessionsByWorkspace[ws.jid] = [session]
+        let prefs = ctx.account.workspaceSidebarPrefs
+        let groupA = try #require(prefs.createCustomGroup(named: "账号 A 分组"))
+        let runtimeKey = SessionAddress.runtimeJid(workspaceJid: ws.jid, sessionId: session.id)
+        prefs.assignSession(runtimeKey, toGroup: groupA.id)
+
+        let transport = SlowFailingPinTransport()
+        ctx.store.apiClient = HappyClawAPIClient(
+            baseURL: URL(string: "https://example.test")!,
+            sessionToken: "tok",
+            transport: transport
+        )
+
+        let pinTask = Task { @MainActor in
+            await SidebarCustomGroupCoordinator.togglePinSession(
+                workspaceJid: ws.jid, session: session, store: ctx.store, prefs: prefs
+            )
+        }
+        await transport.waitUntilStarted()
+
+        // Queue a follow-up move while pin is in flight, then switch account identity on `prefs`.
+        let queuedMove = Task { @MainActor in
+            await SidebarCustomGroupCoordinator.moveSessionToGroup(
+                workspaceJid: ws.jid, session: session, groupId: groupA.id, store: ctx.store, prefs: prefs
+            )
+        }
+        for _ in 0..<5 { await Task.yield() }
+
+        prefs.resetForAccountUserChange(previousUserId: "user-a", newUserId: "user-b")
+        let groupB = try #require(prefs.createCustomGroup(named: "账号 B 分组"))
+        #expect(prefs.customGroupId(forSessionKey: runtimeKey) == nil)
+
+        transport.release()
+        #expect(await pinTask.value == false)
+        #expect(await queuedMove.value == false)
+        // Neither rollback nor queued move may touch the new account's prefs.
+        #expect(prefs.customGroupId(forSessionKey: runtimeKey) == nil)
+        #expect(prefs.customGroups.map(\.id) == [groupB.id])
+    }
 }

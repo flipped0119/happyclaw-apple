@@ -51,6 +51,10 @@ enum SessionCacheMemoryManager {
         for item in sharedData.pendingOutgoing.values {
             protected.insert(item.sessionKey)
         }
+        // Keep cleared/empty authoritative buffers pinned so stale disk snapshots cannot resurrect deleted rows.
+        for (key, rows) in sharedData.messagesBySessionKey where rows.isEmpty {
+            protected.insert(key)
+        }
         return protected
     }
 

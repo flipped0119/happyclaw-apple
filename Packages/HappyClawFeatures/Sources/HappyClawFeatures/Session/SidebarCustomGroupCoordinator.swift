@@ -142,6 +142,29 @@ public enum SidebarCustomGroupCoordinator {
         )
     }
 
+    private struct MutationIdentityFence {
+        let identityNamespace: String
+        let identityGeneration: UUID
+        let prefsIdentityEpoch: UInt64
+        let sessionIdentityEpoch: Int
+
+        @MainActor
+        init(runtimeKey: String, store: AppStore, prefs: WorkspaceSidebarPrefsStore?) {
+            identityNamespace = store.identityNamespace
+            identityGeneration = store.ownership.identityGeneration
+            prefsIdentityEpoch = prefs?.accountIdentityEpoch ?? 0
+            sessionIdentityEpoch = store.sessionPaging.sessionIdentityEpochByKey[runtimeKey] ?? 0
+        }
+
+        @MainActor
+        func isValid(runtimeKey: String, store: AppStore, prefs: WorkspaceSidebarPrefsStore?) -> Bool {
+            store.identityNamespace == identityNamespace
+                && store.ownership.identityGeneration == identityGeneration
+                && (prefs?.accountIdentityEpoch ?? 0) == prefsIdentityEpoch
+                && (store.sessionPaging.sessionIdentityEpochByKey[runtimeKey] ?? 0) == sessionIdentityEpoch
+        }
+    }
+
     /// Moves a session into `groupId` (or removes it from its custom group when `groupId == nil`).
     /// Pinned sessions transition in one step: optimistically assigned to the group and unpinned,
     /// rolling back both group assignment and pin state if unpinning or optional remote sync fails.
@@ -155,13 +178,13 @@ public enum SidebarCustomGroupCoordinator {
         remoteSync: (any SidebarCustomGroupRemoteSyncing)? = nil
     ) async -> Bool {
         let runtimeKey = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: session.id)
-        let startEpoch = store.sessionPaging.sessionIdentityEpochByKey[runtimeKey] ?? 0
+        let fence = MutationIdentityFence(runtimeKey: runtimeKey, store: store, prefs: prefs)
         return await serialized(for: runtimeKey, in: prefs) {
             await performMoveSessionToGroup(
                 workspaceJid: workspaceJid,
                 session: session,
                 runtimeKey: runtimeKey,
-                startIdentityEpoch: startEpoch,
+                identityFence: fence,
                 groupId: groupId,
                 store: store,
                 prefs: prefs,
@@ -174,7 +197,7 @@ public enum SidebarCustomGroupCoordinator {
         workspaceJid: String,
         session: SessionInfo,
         runtimeKey: String,
-        startIdentityEpoch: Int,
+        identityFence: MutationIdentityFence,
         groupId: String?,
         store: AppStore,
         prefs: WorkspaceSidebarPrefsStore,
@@ -183,7 +206,7 @@ public enum SidebarCustomGroupCoordinator {
         let scope = store.taskScope
         guard scope.isActive,
               AppLockActionGate.allows(store),
-              (store.sessionPaging.sessionIdentityEpochByKey[runtimeKey] ?? 0) == startIdentityEpoch
+              identityFence.isValid(runtimeKey: runtimeKey, store: store, prefs: prefs)
         else { return false }
         let previousGroupId = prefs.customGroupId(forSessionKey: runtimeKey)
         let wasArchived = prefs.isSessionArchived(runtimeKey)
@@ -206,7 +229,7 @@ public enum SidebarCustomGroupCoordinator {
 
         func isFenceIntact() -> Bool {
             scope.isActive
-                && (store.sessionPaging.sessionIdentityEpochByKey[runtimeKey] ?? 0) == startIdentityEpoch
+                && identityFence.isValid(runtimeKey: runtimeKey, store: store, prefs: prefs)
                 && isCurrentMutation(mutationToken, for: runtimeKey, in: prefs)
         }
 
@@ -236,7 +259,7 @@ public enum SidebarCustomGroupCoordinator {
                 if didUnpin, let latest = currentSession(workspaceJid: workspaceJid, sessionId: session.id, in: store), !latest.isPinned {
                     await store.togglePinSession(workspaceJid: workspaceJid, session: latest)
                 }
-                guard scope.isActive else { return false }
+                guard isFenceIntact() else { return false }
                 store.showToast("更新分组失败：\(error.localizedDescription)")
                 return false
             }
@@ -254,7 +277,7 @@ public enum SidebarCustomGroupCoordinator {
     /// Toggles pin state for a session. When pinning a session that currently resides in a custom group,
     /// optimistically clears its custom group in the same step so it occupies only the Pinned slot,
     /// restoring the custom group if pinning fails (fenced against newer operations, session removals,
-    /// archive updates, and account switches).
+    /// archive updates, and account identity switches).
     @discardableResult
     public static func togglePinSession(
         workspaceJid: String,
@@ -264,13 +287,13 @@ public enum SidebarCustomGroupCoordinator {
         remoteSync: (any SidebarCustomGroupRemoteSyncing)? = nil
     ) async -> Bool {
         let runtimeKey = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: session.id)
-        let startEpoch = store.sessionPaging.sessionIdentityEpochByKey[runtimeKey] ?? 0
+        let fence = MutationIdentityFence(runtimeKey: runtimeKey, store: store, prefs: prefs)
         return await serialized(for: runtimeKey, in: prefs) {
             await performTogglePinSession(
                 workspaceJid: workspaceJid,
                 session: session,
                 runtimeKey: runtimeKey,
-                startIdentityEpoch: startEpoch,
+                identityFence: fence,
                 store: store,
                 prefs: prefs,
                 remoteSync: remoteSync
@@ -282,7 +305,7 @@ public enum SidebarCustomGroupCoordinator {
         workspaceJid: String,
         session: SessionInfo,
         runtimeKey: String,
-        startIdentityEpoch: Int,
+        identityFence: MutationIdentityFence,
         store: AppStore,
         prefs: WorkspaceSidebarPrefsStore?,
         remoteSync: (any SidebarCustomGroupRemoteSyncing)?
@@ -290,7 +313,7 @@ public enum SidebarCustomGroupCoordinator {
         let scope = store.taskScope
         guard scope.isActive,
               AppLockActionGate.allows(store),
-              (store.sessionPaging.sessionIdentityEpochByKey[runtimeKey] ?? 0) == startIdentityEpoch
+              identityFence.isValid(runtimeKey: runtimeKey, store: store, prefs: prefs)
         else { return false }
         let latestSession = currentSession(workspaceJid: workspaceJid, sessionId: session.id, in: store) ?? session
         let willPin = !latestSession.isPinned
@@ -299,7 +322,7 @@ public enum SidebarCustomGroupCoordinator {
 
         func isFenceIntact() -> Bool {
             guard scope.isActive,
-                  (store.sessionPaging.sessionIdentityEpochByKey[runtimeKey] ?? 0) == startIdentityEpoch
+                  identityFence.isValid(runtimeKey: runtimeKey, store: store, prefs: prefs)
             else { return false }
             if let prefs, let mutationToken, !isCurrentMutation(mutationToken, for: runtimeKey, in: prefs) {
                 return false
@@ -335,7 +358,7 @@ public enum SidebarCustomGroupCoordinator {
                 if let latest = currentSession(workspaceJid: workspaceJid, sessionId: session.id, in: store), latest.isPinned {
                     await store.togglePinSession(workspaceJid: workspaceJid, session: latest)
                 }
-                guard scope.isActive else { return false }
+                guard isFenceIntact() else { return false }
                 store.showToast("置顶同步失败：\(error.localizedDescription)")
                 return false
             }

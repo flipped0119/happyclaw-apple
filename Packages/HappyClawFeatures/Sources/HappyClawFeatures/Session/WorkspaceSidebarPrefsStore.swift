@@ -41,6 +41,7 @@ public final class WorkspaceSidebarPrefsStore {
     private var userId: String?
     private var snapshot = Snapshot()
     @ObservationIgnored private var archiveRevisionBySessionKey: [String: UInt64] = [:]
+    @ObservationIgnored public private(set) var accountIdentityEpoch: UInt64 = 0
     public private(set) var groupsRevision: UInt64 = 0
 
     public var archivedJids: Set<String> { snapshot.archivedJids }
@@ -199,10 +200,12 @@ public final class WorkspaceSidebarPrefsStore {
         guard self.namespace != namespace || self.userId != uid else { return }
         self.namespace = namespace
         self.userId = uid
+        accountIdentityEpoch &+= 1
         load()
     }
 
     public func resetForAccountUserChange(previousUserId: String?, newUserId: String) {
+        accountIdentityEpoch &+= 1
         clearInMemory()
         if let oldId = Self.normalized(previousUserId) ?? userId, let oldKey = key(for: oldId) {
             userDefaults.removeObject(forKey: oldKey)
@@ -213,6 +216,7 @@ public final class WorkspaceSidebarPrefsStore {
     }
 
     public func clearInMemory() {
+        accountIdentityEpoch &+= 1
         snapshot = Snapshot()
         groupsRevision &+= 1
     }

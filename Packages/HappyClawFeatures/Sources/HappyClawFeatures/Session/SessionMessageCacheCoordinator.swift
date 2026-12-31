@@ -254,6 +254,28 @@ enum SessionMessageCacheCoordinator {
         guard store.persistsSessionState, store.enableMessageDiskCache, let dir = store.stateCacheDirectory else { return }
         HCStateCache.remove(sessionMessagesCacheKey(for: sessionKey, store: store), in: dir)
     }
+
+    /// Prunes a deleted message from both `<key>.json` and `<key>.tail.json` when the conversation
+    /// is not currently resident in `messagesBySessionKey` (e.g., evicted by LRU/memory warning or
+    /// not yet opened), deleting both snapshot files if the conversation becomes empty.
+    static func removeCachedMessage(id messageId: String, for sessionKey: String, store: AppStore) {
+        guard store.persistsSessionState, store.enableMessageDiskCache, let dir = store.stateCacheDirectory else { return }
+        let key = sessionMessagesCacheKey(for: sessionKey, store: store)
+        HCStateCache.updateSnapshots(
+            key,
+            as: [ChatMessage].self,
+            in: dir,
+            transform: { messages in
+                SessionMessageDiskCachePolicy.persistableMessages(
+                    from: messages.filter { $0.id != messageId },
+                    limit: SessionMessageDiskCachePolicy.fullSnapshotLimit
+                )
+            },
+            tailSlice: { messages in
+                SessionMessageDiskCachePolicy.tailMessages(from: messages)
+            }
+        )
+    }
 }
 
 /// Throttle for live message-cache writes (ported from the to-do / live-chat cache throttle idea).

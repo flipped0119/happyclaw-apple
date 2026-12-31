@@ -210,7 +210,7 @@ extension AppStore {
             _ = await SidebarCustomGroupCoordinator.togglePinSession(workspaceJid: workspaceJid, session: session, store: self, prefs: prefs)
             return
         }
-        let scope = taskScope
+        let scope = taskScope, identityGen = ownership.identityGeneration, userEpoch = sharedData.messageCacheUserEpoch
         guard AppLockActionGate.allows(self) else { return }
         HCHaptics.medium()
         let targetPinned = !session.isPinned
@@ -223,7 +223,7 @@ extension AppStore {
         do {
             guard let client = apiClient else { throw HappyClawAPIError.unauthorized }
             let serverPinnedAt = try await client.setSessionPinned(workspaceJid: workspaceJid, sessionId: session.id, pinned: targetPinned)
-            guard scope.isActive, AppLockActionGate.allows(self), pinnedSessionsByKey[pinKey]?.updatedAt == optimisticUpdatedAt else { return }
+            guard scope.isActive, admitsIdentity(identityGen), sharedData.messageCacheUserEpoch == userEpoch, AppLockActionGate.allows(self), pinnedSessionsByKey[pinKey]?.updatedAt == optimisticUpdatedAt else { return }
             sessionsByWorkspace[workspaceJid] = SessionOrdering.sort((sessionsByWorkspace[workspaceJid] ?? []).map { $0.id == session.id ? $0.withPinnedAt(serverPinnedAt) : $0 })
             let confirmedTs = max(Date().timeIntervalSince1970, optimisticUpdatedAt + 0.001)
             pinnedSessionsByKey[pinKey] = SyncedSessionPin(pinned: targetPinned, pinnedAt: serverPinnedAt, updatedAt: confirmedTs)
@@ -231,7 +231,7 @@ extension AppStore {
             saveStateCacheIfChanged("sessions_by_workspace", value: sessionsByWorkspace)
             showToast(targetPinned ? "已置顶会话「\(session.name)」" : "已取消置顶「\(session.name)」")
         } catch {
-            guard scope.isActive, pinnedSessionsByKey[pinKey]?.updatedAt == optimisticUpdatedAt else { return }
+            guard scope.isActive, admitsIdentity(identityGen), sharedData.messageCacheUserEpoch == userEpoch, pinnedSessionsByKey[pinKey]?.updatedAt == optimisticUpdatedAt else { return }
             let mayPublish = AppLockActionGate.allows(self)
             sessionsByWorkspace[workspaceJid] = SessionOrdering.sort((sessionsByWorkspace[workspaceJid] ?? []).map { $0.id == session.id ? $0.withPinnedAt(session.pinnedAt) : $0 })
             let rollbackTs = max(Date().timeIntervalSince1970, optimisticUpdatedAt + 0.001)
