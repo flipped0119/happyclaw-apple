@@ -119,9 +119,8 @@ public final class PreferencesStore {
         self.now = now
         self.cloudStore = cloudStore
         self.cloudSyncPreference = userDefaults.hcPref(PersistenceDefaultsKeys.iCloudSyncEnabled)
-        self.keychainSyncPreference = userDefaults.hcHasPref(PersistenceDefaultsKeys.iCloudKeychainEnabled)
-            ? userDefaults.hcPref(PersistenceDefaultsKeys.iCloudKeychainEnabled)
-            : defaultKeychainSync()
+        self.keychainSyncPreference = userDefaults.hcPref(PersistenceDefaultsKeys.iCloudKeychainEnabled)
+            ?? defaultKeychainSync()
         let data = userDefaults.hcPref(PersistenceDefaultsKeys.appearanceData)
         self.storedAppearance = data.flatMap { try? JSONDecoder().decode(AppearancePreferences.self, from: $0) }
             ?? AppearancePreferences()

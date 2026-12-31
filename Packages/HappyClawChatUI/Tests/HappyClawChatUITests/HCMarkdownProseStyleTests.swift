@@ -144,6 +144,66 @@ struct HCMarkdownProseStyleTests {
         #expect(sawMathRun)
     }
 
+    @Test("Inline math preserves spanning Markdown emphasis and links in SwiftUI AttributedString")
+    func inlineMathPreservesSpanningEmphasisAndLinks() throws {
+        let palette = HappyClawPalette(scheme: .orange, isDark: false, useAnthropicSerif: false, textSize: .standard)
+        let boldAttr = HCFormulaMetrics.inlineAttributedText(
+            "**能量 $E = mc^2$ 守恒**",
+            basePointSize: 17,
+            dynamicTypeSize: .large,
+            palette: palette,
+            cacheResult: false
+        )
+        let boldPlain = String(boldAttr.characters)
+        #expect(boldPlain == "能量 E = mc² 守恒")
+        #expect(!boldPlain.contains("**"))
+        for run in boldAttr.runs {
+            #expect(run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true)
+        }
+
+        let linkAttr = HCFormulaMetrics.inlineAttributedText(
+            "[公式 $x^2$](https://example.com)",
+            basePointSize: 17,
+            dynamicTypeSize: .large,
+            palette: palette,
+            cacheResult: false
+        )
+        let linkPlain = String(linkAttr.characters)
+        #expect(linkPlain == "公式 x²")
+        let expectedURL = try #require(URL(string: "https://example.com"))
+        for run in linkAttr.runs {
+            #expect(run.link == expectedURL)
+        }
+    }
+
+    #if canImport(UIKit)
+    @Test("HCNativeProseText preserves spanning Markdown emphasis and links across inline math")
+    @MainActor
+    func nativeProseInlineMathPreservesSpanningEmphasisAndLinks() throws {
+        let palette = HappyClawPalette(scheme: .orange, isDark: false, useAnthropicSerif: false, textSize: .standard)
+        let style = HCNativeProseStyle(palette: palette, category: .large)
+
+        let boldText = HCNativeProseText.build([
+            .paragraph(id: 0, text: "**能量 $E = mc^2$ 守恒**"),
+        ], style: style)
+        #expect(boldText.string == "能量 E = mc² 守恒")
+        let mathRange = (boldText.string as NSString).range(of: "E = mc²")
+        #expect(mathRange.location != NSNotFound)
+        let mathFont = boldText.attribute(.font, at: mathRange.location, effectiveRange: nil) as? UIFont
+        #expect(mathFont?.fontDescriptor.symbolicTraits.contains(.traitBold) == true)
+
+        let linkText = HCNativeProseText.build([
+            .paragraph(id: 1, text: "[公式 $x^2$](https://example.com)"),
+        ], style: style)
+        #expect(linkText.string == "公式 x²")
+        let expectedURL = try #require(URL(string: "https://example.com"))
+        let linkMathRange = (linkText.string as NSString).range(of: "x²")
+        #expect(linkMathRange.location != NSNotFound)
+        let linkAttr = linkText.attribute(.hcLink, at: linkMathRange.location, effectiveRange: nil) as? URL
+        #expect(linkAttr == expectedURL)
+    }
+    #endif
+
     #if canImport(UIKit)
     @Test("HCNativeProseText applies tracking to prose, zero kern to inline code, and dynamically resizes inline math")
     @MainActor

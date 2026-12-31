@@ -41,27 +41,26 @@ FORMATTER_RE = re.compile(
     r"DateComponentsFormatter|RelativeDateTimeFormatter|MeasurementFormatter)\s*\(\s*\)"
 )
 DEFAULTS_SYNC_RE = re.compile(
-    r"(?:\bUserDefaults\b[^\n]*|\b[A-Za-z_][A-Za-z0-9_]*[Dd]efaults\b)\s*\.\s*synchronize\s*\(\s*\)"
+    r"(?:\bUserDefaults\b[^\n]*|\b(?:[A-Za-z_][A-Za-z0-9_]*)?[Dd]efaults\b)\s*\.\s*synchronize\s*\(\s*\)"
 )
-UNPAUSED_TIMELINE_RE = re.compile(
-    r"\bTimelineView\s*\(\s*\.animation(?:\s*\((?![^()\n]*\bpaused\s*:)[^()\n]*\))?\s*\)"
-)
+TIMELINE_ANIMATION_START_RE = re.compile(r"\bTimelineView\s*\(\s*\.animation\b")
 GLOBAL_FRAME_RE = re.compile(r"\.\s*frame\s*\(\s*in\s*:\s*\.global\s*\)")
 
 # Pattern rules: non-ratchet rules fail on any hit; ratchet rules compare against baseline JSON.
 IMMEDIATE_RULES = {
     "formatter-instance": FORMATTER_RE,
     "defaults-synchronize": DEFAULTS_SYNC_RE,
-    "unpaused-animation": UNPAUSED_TIMELINE_RE,
 }
 RATCHET_RULES = {
     "window-frame": GLOBAL_FRAME_RE,
 }
 
 STATIC_DECL_RE = re.compile(r"\b(?:static|lazy)\s+(?:let|var)\b")
-SCOPE_BOUNDARY_RE = re.compile(
-    r"\b(?:func|init|deinit|subscript|struct|class|enum|actor|extension|protocol)\b|"
-    r"\bvar\s+body\s*:"
+NON_INIT_BLOCK_RE = re.compile(
+    r"\b(?:func|init|deinit|subscript|struct|class|enum|actor|extension|protocol)\b"
+)
+CONTROL_FLOW_BLOCK_RE = re.compile(
+    r"\b(?:if|else|for|while|repeat|do|catch|switch|guard|defer)\b"
 )
 
 CACHE_CLOSURE_DECL_RE = re.compile(
@@ -70,7 +69,8 @@ CACHE_CLOSURE_DECL_RE = re.compile(
 CACHE_DIRECT_DECL_RE = re.compile(
     r"\b(?:let|var)\s+(\w+)\s*(?::\s*NSCache\s*<[^=\n]*>\s*)?=\s*NSCache\s*<"
 )
-CACHE_LIMIT_RE = re.compile(r"\.\s*(?:countLimit|totalCostLimit)\s*=")
+ZERO_LITERAL_RE = re.compile(r"^[+-]?0+(?:_0*)*(?:\.0+(?:_0*)*)?$")
+RETURN_IDENT_RE = re.compile(r"\breturn\s+(\w+)\b")
 
 EXCLUDED_DIRS = {".build", "DerivedData", "Tests", "UITests", "HappyClawDemo"}
 
@@ -145,43 +145,139 @@ def strip_comments_and_strings(src: str) -> str:
     return "".join(out)
 
 
-def find_matching_brace(code: str, open_idx: int) -> int:
-    """Return index of matching `}` for `{` at `open_idx`, or len(code) if unclosed."""
+def find_matching_delim(code: str, open_idx: int, open_ch: str, close_ch: str) -> int:
+    """Return index of matching `close_ch` for `open_ch` at `open_idx`, or len(code) if unclosed."""
     depth = 0
     for i in range(open_idx, len(code)):
-        if code[i] == "{":
+        if code[i] == open_ch:
             depth += 1
-        elif code[i] == "}":
+        elif code[i] == close_ch:
             depth -= 1
             if depth == 0:
                 return i
     return len(code)
 
 
-def is_in_static_initializer(code_lines: list[str], line_index: int) -> bool:
-    """True when `line_index` (0-based) is on or inside a `static`/`lazy` property initializer."""
-    if STATIC_DECL_RE.search(code_lines[line_index]):
-        return True
-    if SCOPE_BOUNDARY_RE.search(code_lines[line_index]):
+def find_matching_brace(code: str, open_idx: int) -> int:
+    """Return index of matching `}` for `{` at `open_idx`, or len(code) if unclosed."""
+    return find_matching_delim(code, open_idx, "{", "}")
+
+
+def enclosing_brace_positions(code: str, pos: int) -> list[int]:
+    """Return open `{` indices enclosing `pos`, ordered innermost-first."""
+    stack: list[int] = []
+    for i in range(pos):
+        ch = code[i]
+        if ch == "{":
+            stack.append(i)
+        elif ch == "}" and stack:
+            stack.pop()
+    stack.reverse()
+    return stack
+
+
+def statement_prefix_before(code: str, pos: int) -> str:
+    """Return the current declaration/statement snippet leading up to `pos` without crossing scopes."""
+    # Stop at the nearest `{`, `}`, `;`, or declaration/statement boundary before `pos`.
+    start = pos
+    paren_depth = 0
+    bracket_depth = 0
+    while start > 0:
+        ch = code[start - 1]
+        if ch == ")":
+            paren_depth += 1
+        elif ch == "(":
+            if paren_depth == 0:
+                break
+            paren_depth -= 1
+        elif ch == "]":
+            bracket_depth += 1
+        elif ch == "[":
+            if bracket_depth == 0:
+                break
+            bracket_depth -= 1
+        elif paren_depth == 0 and bracket_depth == 0:
+            if ch in "{};":
+                break
+            if ch == "\n":
+                prev_line = code[code.rfind("\n", 0, start - 1) + 1 : start - 1].rstrip()
+                # Join lines when previous line clearly continues the expression, or when current line starts with `.`
+                cur_rest = code[start:pos].lstrip()
+                if prev_line and not prev_line.endswith(("=", ",", "(", "[", "+", "-", "*", "/", ".", ":", "->", "??", "?", "&&", "||")) and not cur_rest.startswith("."):
+                    break
+        start -= 1
+    return code[start:pos]
+
+
+def _header_has_static_stored_eq(prefix: str) -> bool:
+    """True when `prefix` declares a `static`/`lazy` stored property with `=` (not a computed property or func)."""
+    m = STATIC_DECL_RE.search(prefix)
+    if not m:
         return False
-    # Walk upward until a function/type boundary or up to 15 lines looking for static/lazy initializer.
-    limit = max(0, line_index - 15)
-    for idx in range(line_index - 1, limit - 1, -1):
-        row = code_lines[idx]
-        if STATIC_DECL_RE.search(row):
-            return True
-        if SCOPE_BOUNDARY_RE.search(row):
+    after_decl = prefix[m.end() :]
+    if NON_INIT_BLOCK_RE.search(prefix[: m.start()]) or NON_INIT_BLOCK_RE.search(after_decl):
+        return False
+    return "=" in after_decl
+
+
+def is_in_static_initializer(code: str, match_start: int) -> bool:
+    """True when `match_start` is inside a one-time `static`/`lazy` stored property initializer."""
+    direct_prefix = statement_prefix_before(code, match_start)
+    if _header_has_static_stored_eq(direct_prefix):
+        return True
+
+    # Walk enclosing `{ ... }` blocks from innermost to outermost.
+    for brace_open in enclosing_brace_positions(code, match_start):
+        header = statement_prefix_before(code, brace_open)
+        if _header_has_static_stored_eq(header):
+            eq_idx = header.rfind("=")
+            between_eq_and_brace = header[eq_idx + 1 :].strip()
+            if between_eq_and_brace:
+                # e.g. `static let fmts = ["yyyy"].map { ... }`
+                return True
+            # Bare closure `static let x: T = { ... }()` must be immediately invoked.
+            brace_close = find_matching_brace(code, brace_open)
+            after_close = code[brace_close + 1 :].lstrip()
+            if after_close.startswith("("):
+                return True
             return False
+        # Stop climbing once we hit a computed property (`var x: T {`), function, or type boundary.
+        if NON_INIT_BLOCK_RE.search(header):
+            return False
+        if re.search(r"\b(?:let|var)\b", header) and "=" not in header:
+            return False
+        # Control-flow blocks (`if`, `for`, `do`, ...) or nested helper closures inside an outer static init keep climbing.
+        if not CONTROL_FLOW_BLOCK_RE.search(header) and not re.search(r"\.\s*\w+\s*(?:\([^)]*\))?\s*$", header):
+            # Unknown non-control-flow block with no `=`: stop to avoid misclassifying computed properties.
+            if "=" not in header:
+                return False
+    return False
+
+
+def has_positive_cache_limit(snippet: str, var_name: str) -> bool:
+    """True when `snippet` assigns a non-zero `countLimit` or `totalCostLimit` on `var_name`."""
+    pat = re.compile(rf"\b{re.escape(var_name)}\s*\.\s*(?:countLimit|totalCostLimit)\s*=\s*([^\n;}}\)]+)")
+    for m in pat.finditer(snippet):
+        rhs = m.group(1).strip()
+        if rhs and not ZERO_LITERAL_RE.fullmatch(rhs):
+            return True
     return False
 
 
 def find_unbounded_caches(src: str) -> list[tuple[str, int]]:
-    """Return `[(name, line)]` for each `NSCache` lacking `countLimit` or `totalCostLimit`."""
+    """Return `[(name, line)]` for each `NSCache` lacking a non-zero `countLimit` or `totalCostLimit`."""
     raw_lines = src.splitlines()
     code = strip_comments_and_strings(src)
-    code_lines = code.splitlines()
     covered_spans: list[tuple[int, int]] = []
     unbounded: list[tuple[str, int]] = []
+
+    def enclosing_scope_text(pos: int) -> str:
+        braces = enclosing_brace_positions(code, pos)
+        if braces:
+            open_b = braces[0]
+            close_b = find_matching_brace(code, open_b)
+            return code[open_b : close_b + 1]
+        return code
 
     # 1. Closure-initialized properties: `let cache: NSCache<K, V> = { ... }()`
     for m in CACHE_CLOSURE_DECL_RE.finditer(code):
@@ -193,22 +289,21 @@ def find_unbounded_caches(src: str) -> list[tuple[str, int]]:
         covered_spans.append((brace_open, brace_close + 1))
         if PERF_OK_RE.search(raw_lines[line - 1]):
             continue
-        if CACHE_LIMIT_RE.search(body):
+        # Require the non-zero limit to be set on the actual cache instance constructed/returned in the closure.
+        target_names: list[str] = []
+        for rm in RETURN_IDENT_RE.finditer(body):
+            target_names.append(rm.group(1))
+        for dm in CACHE_DIRECT_DECL_RE.finditer(body):
+            if dm.group(1) not in target_names:
+                target_names.append(dm.group(1))
+        if any(has_positive_cache_limit(body, target) for target in target_names):
             continue
-        # Fallback: property configured elsewhere in the file (e.g., init).
-        if re.search(rf"\b{re.escape(name)}\s*\.\s*(?:countLimit|totalCostLimit)\s*=", code):
+        # Fallback: property configured in its enclosing scope (e.g., init of the owning type).
+        if has_positive_cache_limit(enclosing_scope_text(m.start()), name):
             continue
         unbounded.append((name, line))
 
     # 2. Direct constructions: `let cache = NSCache<K, V>()`
-    # Mask covered closure spans so local variables inside a bounded closure never mask an unrelated declaration.
-    outside_closures = list(code)
-    for start, end in covered_spans:
-        for idx in range(start, min(end, len(outside_closures))):
-            if outside_closures[idx] != "\n":
-                outside_closures[idx] = " "
-    code_outside_closures = "".join(outside_closures)
-
     for m in CACHE_DIRECT_DECL_RE.finditer(code):
         if any(start <= m.start() < end for start, end in covered_spans):
             continue
@@ -216,23 +311,68 @@ def find_unbounded_caches(src: str) -> list[tuple[str, int]]:
         line = code.count("\n", 0, m.start()) + 1
         if PERF_OK_RE.search(raw_lines[line - 1]):
             continue
-        # Check the local window (25 lines after declaration) first, then property setup outside closures.
-        window = "\n".join(code_lines[line - 1 : min(len(code_lines), line + 25)])
-        limit_on_name = re.compile(rf"\b{re.escape(name)}\s*\.\s*(?:countLimit|totalCostLimit)\s*=")
-        if limit_on_name.search(window):
-            continue
-        if limit_on_name.search(code_outside_closures):
+        scope_text = enclosing_scope_text(m.start())
+        # Mask any nested closure-initialized cache blocks inside the same scope so unrelated locals don't match.
+        braces = enclosing_brace_positions(code, m.start())
+        scope_offset = braces[0] if braces else 0
+        scope_chars = list(scope_text)
+        for start, end in covered_spans:
+            rel_s = max(0, start - scope_offset)
+            rel_e = min(len(scope_chars), end - scope_offset)
+            for idx in range(rel_s, rel_e):
+                if scope_chars[idx] != "\n":
+                    scope_chars[idx] = " "
+        masked_scope = "".join(scope_chars)
+        if has_positive_cache_limit(masked_scope, name):
             continue
         unbounded.append((name, line))
 
     return sorted(unbounded, key=lambda x: (x[1], x[0]))
 
 
+def _has_top_level_paused_label(args: str) -> bool:
+    """True when `paused:` appears at top-level argument depth inside `.animation(...)`."""
+    depth = 0
+    top_chars: list[str] = []
+    for ch in args:
+        if ch in "([{":
+            depth += 1
+            top_chars.append(" ")
+        elif ch in ")]}":
+            depth = max(0, depth - 1)
+            top_chars.append(" ")
+        elif depth == 0:
+            top_chars.append(ch)
+        else:
+            top_chars.append(" ")
+    return bool(re.search(r"\bpaused\s*:", "".join(top_chars)))
+
+
+def find_unpaused_timeline_hits(code: str, raw_lines: list[str]) -> list[int]:
+    """Return 1-based line numbers of `TimelineView(.animation...)` lacking a `paused:` argument."""
+    hits: list[int] = []
+    n = len(code)
+    for m in TIMELINE_ANIMATION_START_RE.finditer(code):
+        line = code.count("\n", 0, m.start()) + 1
+        if PERF_OK_RE.search(raw_lines[line - 1]):
+            continue
+        idx = m.end()
+        while idx < n and code[idx].isspace():
+            idx += 1
+        if idx < n and code[idx] == ")":
+            hits.append(line)
+        elif idx < n and code[idx] == "(":
+            close_idx = find_matching_delim(code, idx, "(", ")")
+            args = code[idx + 1 : close_idx]
+            if not _has_top_level_paused_label(args):
+                hits.append(line)
+    return hits
+
+
 def find_pattern_hits(src: str) -> tuple[list[tuple[str, int]], list[tuple[str, int]]]:
     """Return `(immediate_hits, ratchet_hits)` as lists of `(rule, line)`."""
     raw_lines = src.splitlines()
     code = strip_comments_and_strings(src)
-    code_lines = code.splitlines()
     immediate: list[tuple[str, int]] = []
     ratchet: list[tuple[str, int]] = []
 
@@ -241,9 +381,12 @@ def find_pattern_hits(src: str) -> tuple[list[tuple[str, int]], list[tuple[str, 
             line = code.count("\n", 0, m.start()) + 1
             if PERF_OK_RE.search(raw_lines[line - 1]):
                 continue
-            if rule == "formatter-instance" and is_in_static_initializer(code_lines, line - 1):
+            if rule == "formatter-instance" and is_in_static_initializer(code, m.start()):
                 continue
             immediate.append((rule, line))
+
+    for line in find_unpaused_timeline_hits(code, raw_lines):
+        immediate.append(("unpaused-animation", line))
 
     for rule, pattern in RATCHET_RULES.items():
         for m in pattern.finditer(code):
@@ -427,6 +570,32 @@ class PerfGuardTests(unittest.TestCase):
             find_unbounded_caches("// private let cache = NSCache<NSString, NSData>()\nlet s = \"NSCache<A, B>()\""),
             [],
         )
+        # Explicit zero limits mean unbounded in Foundation and must fail
+        self.assertEqual(
+            find_unbounded_caches(
+                "let cache = NSCache<NSString, NSData>()\n"
+                "cache.countLimit = 0\n"
+            ),
+            [("cache", 1)],
+        )
+        # Limit set on an unrelated object inside closure or in a different scope must not mask unbounded cache
+        self.assertEqual(
+            find_unbounded_caches(
+                "private let cache: NSCache<NSString, NSData> = {\n"
+                "    other.countLimit = 10\n"
+                "    let c = NSCache<NSString, NSData>()\n"
+                "    return c\n"
+                "}()"
+            ),
+            [("cache", 1)],
+        )
+        self.assertEqual(
+            find_unbounded_caches(
+                "struct A { let cache = NSCache<NSString, NSData>() }\n"
+                "struct B { let cache = NSCache<NSString, NSData>(); init() { cache.countLimit = 32 } }\n"
+            ),
+            [("cache", 1)],
+        )
 
     def test_formatters(self):
         imm, _ = find_pattern_hits("func f() { let d = DateFormatter() }")
@@ -450,6 +619,17 @@ class PerfGuardTests(unittest.TestCase):
             "}\n"
         )
         self.assertEqual(imm, [])
+
+        # Static computed property allocates on every read and must fail
+        imm, _ = find_pattern_hits("static var date: DateFormatter { DateFormatter() }\n")
+        self.assertEqual(imm, [("formatter-instance", 1)])
+
+        # Instance property immediately following a static let must NOT inherit the static context
+        imm, _ = find_pattern_hits(
+            "private static let x = 1\n"
+            "let df = DateFormatter()\n"
+        )
+        self.assertEqual(imm, [("formatter-instance", 2)])
 
         # Function right after a static let must NOT inherit the static context
         imm, _ = find_pattern_hits(
@@ -475,6 +655,9 @@ class PerfGuardTests(unittest.TestCase):
         imm, _ = find_pattern_hits("userDefaults.synchronize()")
         self.assertEqual(imm, [("defaults-synchronize", 1)])
 
+        imm, _ = find_pattern_hits("defaults.synchronize()")
+        self.assertEqual(imm, [("defaults-synchronize", 1)])
+
         # Cloud KVS `store.synchronize()` is NOT UserDefaults
         imm, _ = find_pattern_hits("_ = store.synchronize()\n_ = storage.synchronize()")
         self.assertEqual(imm, [])
@@ -485,6 +668,22 @@ class PerfGuardTests(unittest.TestCase):
 
         imm, _ = find_pattern_hits("TimelineView(.animation(minimumInterval: 1 / 30)) { _ in }")
         self.assertEqual(imm, [("unpaused-animation", 1)])
+
+        # Multiline and nested-paren forms without paused: must fail
+        imm, _ = find_pattern_hits(
+            "TimelineView(.animation(\n"
+            "    minimumInterval: max(0.05, interval)\n"
+            ")) { _ in }\n"
+        )
+        self.assertEqual(imm, [("unpaused-animation", 1)])
+
+        imm, _ = find_pattern_hits(
+            "TimelineView(.animation(\n"
+            "    minimumInterval: max(0.05, interval),\n"
+            "    paused: isHidden\n"
+            ")) { _ in }\n"
+        )
+        self.assertEqual(imm, [])
 
         imm, _ = find_pattern_hits("TimelineView(.animation(minimumInterval: 1 / 60, paused: isHidden)) { _ in }")
         self.assertEqual(imm, [])

@@ -168,24 +168,25 @@ public enum HCNativeProseText {
         style: HCNativeProseStyle,
         tracking: CGFloat = 0
     ) -> NSAttributedString {
-        if MarkdownReader.containsInlineMath(raw) {
-            let out = NSMutableAttributedString()
-            let mathFont = HCFormulaMetrics.inlineFormulaUIFont(matching: font)
+        if let masked = HCFormulaMetrics.maskInlineMath(raw) {
+            let out = NSMutableAttributedString(
+                attributedString: inlinePlain(masked.maskedMarkdown, font: font, color: color, paragraph: paragraph, style: style, tracking: tracking)
+            )
+            let baseMathFont = HCFormulaMetrics.inlineFormulaUIFont(matching: font)
             let baseline = HCFormulaMetrics.inlineFormulaBaselineOffset(for: font)
-            for segment in HCLaTeXMathFormatter.inlineSegments(in: raw) {
-                switch segment {
-                case let .text(chunk):
-                    out.append(inlinePlain(chunk, font: font, color: color, paragraph: paragraph, style: style, tracking: tracking))
-                case let .math(_, formatted):
-                    let attrs: [NSAttributedString.Key: Any] = [
-                        .font: mathFont,
-                        .foregroundColor: color,
-                        .paragraphStyle: paragraph,
-                        .baselineOffset: baseline,
-                        .kern: 0,
-                    ]
-                    out.append(NSAttributedString(string: lineSeparated(formatted), attributes: attrs))
+            for (placeholder, formatted) in masked.replacements {
+                let nsRange = (out.string as NSString).range(of: placeholder)
+                guard nsRange.location != NSNotFound else { continue }
+                var attrs = out.attributes(at: nsRange.location, effectiveRange: nil)
+                var mathFont = baseMathFont
+                if let existingFont = attrs[.font] as? UIFont {
+                    let traits = existingFont.fontDescriptor.symbolicTraits.intersection([.traitBold, .traitItalic])
+                    if !traits.isEmpty { mathFont = baseMathFont.adding(traits) }
                 }
+                attrs[.font] = mathFont
+                attrs[.baselineOffset] = baseline
+                attrs[.kern] = 0
+                out.replaceCharacters(in: nsRange, with: NSAttributedString(string: lineSeparated(formatted), attributes: attrs))
             }
             return out
         }

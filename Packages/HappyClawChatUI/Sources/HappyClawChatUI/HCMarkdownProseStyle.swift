@@ -280,8 +280,42 @@ public struct HCFormulaMetrics: Sendable, Equatable {
         )
     }
 
+    struct MaskedInlineMath {
+        let maskedMarkdown: String
+        let replacements: [(placeholder: String, formatted: String)]
+    }
+
+    /// Replaces inline math segments with collision-free Private Use Area tokens so surrounding
+    /// Markdown emphasis (`**... $x$ ...**`) and links (`[... $x$ ...](url)`) parse intact before
+    /// restoring styled formula runs.
+    static func maskInlineMath(_ raw: String) -> MaskedInlineMath? {
+        guard MarkdownReader.containsInlineMath(raw) else { return nil }
+        let segments = HCLaTeXMathFormatter.inlineSegments(in: raw)
+        guard segments.contains(where: { if case .math = $0 { return true }; return false }) else {
+            return nil
+        }
+        var prefix = "\u{E000}HCMATH"
+        while raw.contains(prefix) {
+            prefix.append("\u{E001}")
+        }
+        var masked = ""
+        var replacements: [(placeholder: String, formatted: String)] = []
+        for segment in segments {
+            switch segment {
+            case let .text(chunk):
+                masked.append(chunk)
+            case let .math(_, formatted):
+                let token = "\(prefix)\(replacements.count)\u{E002}"
+                masked.append(token)
+                replacements.append((token, formatted))
+            }
+        }
+        return MaskedInlineMath(maskedMarkdown: masked, replacements: replacements)
+    }
+
     /// Builds inline attributed text with prose runs, neutral-tracking inline code runs, and
-    /// dynamically sized + baseline-aligned inline LaTeX math runs.
+    /// dynamically sized + baseline-aligned inline LaTeX math runs while preserving surrounding
+    /// Markdown emphasis and links across formulas.
     public static func inlineAttributedText(
         _ raw: String,
         basePointSize: CGFloat,
@@ -289,7 +323,7 @@ public struct HCFormulaMetrics: Sendable, Equatable {
         palette: HappyClawPalette,
         cacheResult: Bool
     ) -> AttributedString {
-        guard MarkdownReader.containsInlineMath(raw) else {
+        guard let masked = maskInlineMath(raw) else {
             return resettingInlineCodeTracking(
                 ChatPlainLinkDetector.linkedInlineMarkdown(raw, cacheResult: cacheResult)
             )
@@ -300,24 +334,23 @@ public struct HCFormulaMetrics: Sendable, Equatable {
             textSize: palette.textSize,
             isBlock: false
         )
-        let segments = HCLaTeXMathFormatter.inlineSegments(in: raw)
-        var combined = AttributedString()
-        let mathFont = Font.system(size: metrics.pointSize, weight: .regular, design: .serif) // hc-allow-fixed-font: dynamically scaled by DynamicTypeSize and palette.textSize
-
-        for segment in segments {
-            switch segment {
-            case let .text(chunk):
-                let styled = resettingInlineCodeTracking(
-                    ChatPlainLinkDetector.linkedInlineMarkdown(chunk, cacheResult: cacheResult)
-                )
-                combined.append(styled)
-            case let .math(_, formatted):
-                var run = AttributedString(formatted)
-                run.font = mathFont
-                run.baselineOffset = metrics.baselineOffset
-                run.tracking = 0
-                combined.append(run)
+        var combined = resettingInlineCodeTracking(
+            ChatPlainLinkDetector.linkedInlineMarkdown(masked.maskedMarkdown, cacheResult: cacheResult)
+        )
+        for (placeholder, formatted) in masked.replacements {
+            guard let range = combined.range(of: placeholder) else { continue }
+            let existing = combined[range].runs.first?.attributes ?? AttributeContainer()
+            let intent = existing.inlinePresentationIntent ?? []
+            let weight: Font.Weight = intent.contains(.stronglyEmphasized) ? .bold : .regular
+            var mathFont = Font.system(size: metrics.pointSize, weight: weight, design: .serif) // hc-allow-fixed-font: dynamically scaled by DynamicTypeSize and palette.textSize
+            if intent.contains(.emphasized) {
+                mathFont = mathFont.italic()
             }
+            var run = AttributedString(formatted, attributes: existing)
+            run.font = mathFont
+            run.baselineOffset = metrics.baselineOffset
+            run.tracking = 0
+            combined.replaceSubrange(range, with: run)
         }
         return combined
     }

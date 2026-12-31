@@ -68,4 +68,31 @@ struct W3CTraceContextTests {
         _ = try await tracedClient.authStatus()
         #expect(headers.last == nil)
     }
+
+    @Test("HappyClawAPIClient.fetchOriginalAttachment honors enableTraceParent")
+    func fetchOriginalAttachmentHonorsTraceParent() async throws {
+        let baseURL = try #require(URL(string: "https://trace.example.com"))
+        let headers = HeaderBox()
+
+        let transport = ClosureHTTPTransport { request in
+            headers.append(request.value(forHTTPHeaderField: HCW3CTraceContext.headerName))
+            let url = request.url ?? baseURL
+            let http = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (Data([0x89, 0x50, 0x4E, 0x47]), http)
+        }
+
+        let defaultClient = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok", transport: transport)
+        _ = try await defaultClient.fetchOriginalAttachment(chatJid: "web:main", messageId: "msg-1", index: 0)
+        #expect(headers.last == nil)
+
+        let tracedClient = HappyClawAPIClient(
+            baseURL: baseURL,
+            sessionToken: "tok",
+            transport: transport,
+            enableTraceParent: true
+        )
+        _ = try await tracedClient.fetchOriginalAttachment(chatJid: "web:main", messageId: "msg-1", index: 0)
+        let trace = try #require(headers.last)
+        #expect(HCW3CTraceContext.isValidTraceParent(trace))
+    }
 }

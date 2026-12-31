@@ -566,6 +566,7 @@ public actor HappyClawAPIClient {
         if let sessionToken {
             Self.applyAuthHeader(token: sessionToken, to: &urlRequest)
         }
+        HCW3CTraceContext.applyIfEnabled(enableTraceParent, to: &urlRequest)
 
         let wire = try await Self.executeWireRequest(
             urlRequest,

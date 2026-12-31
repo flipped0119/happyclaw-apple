@@ -20,6 +20,10 @@ final class WorkspaceMemoryDetailScreenModel {
     private(set) var isLoadingVersions = false
     @ObservationIgnored private var itemGeneration: UInt64 = 0
     @ObservationIgnored private var versionsGeneration: UInt64 = 0
+    @ObservationIgnored private var reloadTask: Task<Void, Never>?
+    @ObservationIgnored private var reloadTaskToken: UInt64 = 0
+    @ObservationIgnored private var versionsTask: Task<Void, Never>?
+    @ObservationIgnored private var versionsTaskToken: UInt64 = 0
 
     init(item: WorkspaceMemoryItem, workspaceJid: String, accountID: AccountSessionID) {
         self.item = item
@@ -28,12 +32,48 @@ final class WorkspaceMemoryDetailScreenModel {
         self.accountID = accountID
     }
 
-    /// 离页或放弃当前加载时推进代际号，使所有在途响应失效。
+    /// 离页或放弃当前加载时取消受管任务并推进代际号，使所有在途响应失效。
     func cancelPending() {
+        reloadTaskToken &+= 1
+        reloadTask?.cancel()
+        reloadTask = nil
+        versionsTaskToken &+= 1
+        versionsTask?.cancel()
+        versionsTask = nil
         itemGeneration &+= 1
         versionsGeneration &+= 1
         isLoadingItem = false
         isLoadingVersions = false
+    }
+
+    func triggerReload(for account: AccountSession) {
+        guard !isLoadingItem, reloadTask == nil, canUse(account) else { return }
+        reloadTaskToken &+= 1
+        let token = reloadTaskToken
+        reloadTask = Task { [weak self] in
+            defer {
+                if let self, self.reloadTaskToken == token {
+                    self.reloadTask = nil
+                }
+            }
+            guard let self else { return }
+            await self.reload(for: account)
+        }
+    }
+
+    func triggerLoadMoreVersions(for account: AccountSession, cursor: String) {
+        guard !isLoadingVersions, versionsTask == nil, canUse(account) else { return }
+        versionsTaskToken &+= 1
+        let token = versionsTaskToken
+        versionsTask = Task { [weak self] in
+            defer {
+                if let self, self.versionsTaskToken == token {
+                    self.versionsTask = nil
+                }
+            }
+            guard let self else { return }
+            await self.loadVersions(for: account, cursor: cursor)
+        }
     }
 
     func reload(for account: AccountSession, force: Bool = false) async {

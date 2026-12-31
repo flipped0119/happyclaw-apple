@@ -136,6 +136,58 @@ struct SettingsAndMemoryStaleCancellationTests {
         #expect(!model.isLoadingVersions)
     }
 
+    @Test("WorkspaceMemoryDetailScreenModel.cancelPending invalidates in-flight button pagination and allows reload on reappear")
+    func memoryDetailCancelPendingInvalidatesManagedPagination() async throws {
+        let suite = "hc-memory-cancel-pending-\(UUID())"
+        let defaults = try #require(TestDefaults.suite(named: suite))
+        let pageStarted = AsyncStream.makeStream(of: Void.self)
+        let releasePage = AsyncStream.makeStream(of: Void.self)
+        defer {
+            pageStarted.continuation.finish()
+            releasePage.continuation.finish()
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        let callCount = LockedBox(0)
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { _ in
+            let index = callCount.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            if index == 1 {
+                pageStarted.continuation.yield(())
+                for await _ in releasePage.stream { break }
+                return (200, #"{"versions":[{"id":"mem-1","title":"Late Stale","revision":1}],"nextCursor":"stale"}"#)
+            }
+            return (200, #"{"versions":[{"id":"mem-1","title":"Reappeared","revision":4}],"nextCursor":null}"#)
+        }
+
+        let account = try makeAccount(transport: transport, defaults: defaults)
+        let initial = WorkspaceMemoryItem(id: "mem-1", kind: .fact, title: "Initial", content: "v0", revision: 0)
+        let model = WorkspaceMemoryDetailScreenModel(item: initial, workspaceJid: "web:alpha", accountID: account.id)
+
+        model.triggerLoadMoreVersions(for: account, cursor: "c1")
+        var startedIter = pageStarted.stream.makeAsyncIterator()
+        try #require(await startedIter.next() != nil)
+        #expect(model.isLoadingVersions)
+
+        // Simulate view disappear while pagination request is still in flight
+        model.cancelPending()
+        #expect(!model.isLoadingVersions)
+
+        // Even if the cancelled transport finishes with a stale payload, it must not mutate model
+        releasePage.continuation.finish()
+        await Task.yield()
+        #expect(model.versions.isEmpty)
+        #expect(model.nextCursor == nil)
+
+        // Reappearing can load fresh versions without being blocked by stale loading state
+        await model.loadVersions(for: account)
+        #expect(model.versions.map(\.revision) == [4])
+        #expect(!model.isLoadingVersions)
+    }
+
     @Test("UsageSummaryScreenModel, MonitorStatusScreenModel, and WorkspaceMemoryScreenModel stay silent on URLError(.cancelled)")
     func platformModelsSilentOnURLErrorCancelled() async throws {
         let suite = "hc-platform-cancel-\(UUID())"
