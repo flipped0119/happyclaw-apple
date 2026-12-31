@@ -67,7 +67,10 @@ CACHE_CLOSURE_DECL_RE = re.compile(
     r"\b(?:let|var)\s+(\w+)\s*:\s*NSCache\s*<[^=\n]*>\s*=\s*\{"
 )
 CACHE_DIRECT_DECL_RE = re.compile(
-    r"\b(?:let|var)\s+(\w+)\s*(?::\s*NSCache\s*<[^=\n]*>\s*)?=\s*NSCache\s*<"
+    r"\b(?:let|var)\s+(\w+)\s*(?:"
+    r":\s*NSCache\s*<[^=\n]*>\s*=\s*(?:NSCache\s*<|\.init\s*\()"
+    r"|=\s*NSCache\s*<"
+    r")"
 )
 ZERO_LITERAL_RE = re.compile(r"^[+-]?0+(?:_0*)*(?:\.0+(?:_0*)*)?$")
 RETURN_IDENT_RE = re.compile(r"\breturn\s+(\w+)\b")
@@ -254,14 +257,46 @@ def is_in_static_initializer(code: str, match_start: int) -> bool:
     return False
 
 
+def _strip_outer_parens(expr: str) -> str:
+    s = expr.strip()
+    while len(s) >= 2 and s[0] == "(" and s[-1] == ")":
+        if find_matching_delim(s, 0, "(", ")") == len(s) - 1:
+            s = s[1:-1].strip()
+        else:
+            break
+    return s
+
+
 def has_positive_cache_limit(snippet: str, var_name: str) -> bool:
     """True when `snippet` assigns a non-zero `countLimit` or `totalCostLimit` on `var_name`."""
-    pat = re.compile(rf"\b{re.escape(var_name)}\s*\.\s*(?:countLimit|totalCostLimit)\s*=\s*([^\n;}}\)]+)")
+    pat = re.compile(
+        rf"\b{re.escape(var_name)}\s*\.\s*(?:countLimit|totalCostLimit)\s*(?<![=!<>])=(?!=)\s*([^\n;}}]+)"
+    )
     for m in pat.finditer(snippet):
-        rhs = m.group(1).strip()
+        rhs = _strip_outer_parens(m.group(1))
         if rhs and not ZERO_LITERAL_RE.fullmatch(rhs):
             return True
     return False
+
+
+def _mask_shadowing_nested_scopes(scope_text: str, scope_offset: int, var_name: str, decl_pos: int) -> str:
+    """Mask nested `{ ... }` blocks inside `scope_text` that redeclare `var_name`."""
+    redecl_re = re.compile(rf"\b(?:let|var)\s+{re.escape(var_name)}\b")
+    rel_decl = decl_pos - scope_offset
+    chars = list(scope_text)
+    for rm in redecl_re.finditer(scope_text):
+        if rm.start() <= rel_decl < rm.end() or abs(rm.start() - rel_decl) == 0:
+            continue
+        inner_braces = enclosing_brace_positions(scope_text, rm.start())
+        # Ignore the outermost brace at index 0 (which is `scope_text` itself)
+        nested = [b for b in inner_braces if b > 0]
+        if nested:
+            open_b = nested[0]
+            close_b = find_matching_brace(scope_text, open_b)
+            for idx in range(open_b, min(close_b + 1, len(chars))):
+                if chars[idx] != "\n":
+                    chars[idx] = " "
+    return "".join(chars)
 
 
 def find_unbounded_caches(src: str) -> list[tuple[str, int]]:
@@ -271,13 +306,13 @@ def find_unbounded_caches(src: str) -> list[tuple[str, int]]:
     covered_spans: list[tuple[int, int]] = []
     unbounded: list[tuple[str, int]] = []
 
-    def enclosing_scope_text(pos: int) -> str:
+    def enclosing_scope_text(pos: int) -> tuple[str, int]:
         braces = enclosing_brace_positions(code, pos)
         if braces:
             open_b = braces[0]
             close_b = find_matching_brace(code, open_b)
-            return code[open_b : close_b + 1]
-        return code
+            return code[open_b : close_b + 1], open_b
+        return code, 0
 
     # 1. Closure-initialized properties: `let cache: NSCache<K, V> = { ... }()`
     for m in CACHE_CLOSURE_DECL_RE.finditer(code):
@@ -299,11 +334,13 @@ def find_unbounded_caches(src: str) -> list[tuple[str, int]]:
         if any(has_positive_cache_limit(body, target) for target in target_names):
             continue
         # Fallback: property configured in its enclosing scope (e.g., init of the owning type).
-        if has_positive_cache_limit(enclosing_scope_text(m.start()), name):
+        scope_text, scope_offset = enclosing_scope_text(m.start())
+        masked_scope = _mask_shadowing_nested_scopes(scope_text, scope_offset, name, m.start())
+        if has_positive_cache_limit(masked_scope, name):
             continue
         unbounded.append((name, line))
 
-    # 2. Direct constructions: `let cache = NSCache<K, V>()`
+    # 2. Direct constructions: `let cache = NSCache<K, V>()` or `let cache: NSCache<K, V> = .init()`
     for m in CACHE_DIRECT_DECL_RE.finditer(code):
         if any(start <= m.start() < end for start, end in covered_spans):
             continue
@@ -311,10 +348,8 @@ def find_unbounded_caches(src: str) -> list[tuple[str, int]]:
         line = code.count("\n", 0, m.start()) + 1
         if PERF_OK_RE.search(raw_lines[line - 1]):
             continue
-        scope_text = enclosing_scope_text(m.start())
+        scope_text, scope_offset = enclosing_scope_text(m.start())
         # Mask any nested closure-initialized cache blocks inside the same scope so unrelated locals don't match.
-        braces = enclosing_brace_positions(code, m.start())
-        scope_offset = braces[0] if braces else 0
         scope_chars = list(scope_text)
         for start, end in covered_spans:
             rel_s = max(0, start - scope_offset)
@@ -322,7 +357,7 @@ def find_unbounded_caches(src: str) -> list[tuple[str, int]]:
             for idx in range(rel_s, rel_e):
                 if scope_chars[idx] != "\n":
                     scope_chars[idx] = " "
-        masked_scope = "".join(scope_chars)
+        masked_scope = _mask_shadowing_nested_scopes("".join(scope_chars), scope_offset, name, m.start())
         if has_positive_cache_limit(masked_scope, name):
             continue
         unbounded.append((name, line))
@@ -331,7 +366,7 @@ def find_unbounded_caches(src: str) -> list[tuple[str, int]]:
 
 
 def _has_top_level_paused_label(args: str) -> bool:
-    """True when `paused:` appears at top-level argument depth inside `.animation(...)`."""
+    """True when `paused:` appears as a top-level argument label inside `.animation(...)`."""
     depth = 0
     top_chars: list[str] = []
     for ch in args:
@@ -345,7 +380,7 @@ def _has_top_level_paused_label(args: str) -> bool:
             top_chars.append(ch)
         else:
             top_chars.append(" ")
-    return bool(re.search(r"\bpaused\s*:", "".join(top_chars)))
+    return bool(re.search(r"(?:^|,)\s*paused\s*:", "".join(top_chars)))
 
 
 def find_unpaused_timeline_hits(code: str, raw_lines: list[str]) -> list[int]:
@@ -596,6 +631,36 @@ class PerfGuardTests(unittest.TestCase):
             ),
             [("cache", 1)],
         )
+        # Comparison operators (`==`) and parenthesized zero literals must not count as bounds
+        self.assertEqual(
+            find_unbounded_caches(
+                "let c = NSCache<NSString, NSString>()\n"
+                "if c.countLimit == 0 {}\n"
+            ),
+            [("c", 1)],
+        )
+        self.assertEqual(
+            find_unbounded_caches(
+                "let c = NSCache<NSString, NSString>()\n"
+                "c.countLimit = (0)\n"
+            ),
+            [("c", 1)],
+        )
+        # Shadowed local variable in nested method must not mask an unbounded outer property
+        self.assertEqual(
+            find_unbounded_caches(
+                "class C {\n"
+                "    let c = NSCache<NSString, NSString>()\n"
+                "    func f() { let c = NSCache<NSString, NSString>(); c.countLimit = 1 }\n"
+                "}\n"
+            ),
+            [("c", 2)],
+        )
+        # Type-inferred `.init()` declaration must be checked
+        self.assertEqual(
+            find_unbounded_caches("let cache: NSCache<NSString, NSString> = .init()\n"),
+            [("cache", 1)],
+        )
 
     def test_formatters(self):
         imm, _ = find_pattern_hits("func f() { let d = DateFormatter() }")
@@ -687,6 +752,10 @@ class PerfGuardTests(unittest.TestCase):
 
         imm, _ = find_pattern_hits("TimelineView(.animation(minimumInterval: 1 / 60, paused: isHidden)) { _ in }")
         self.assertEqual(imm, [])
+
+        # Ternary operand named `paused` is NOT a `paused:` parameter label
+        imm, _ = find_pattern_hits("TimelineView(.animation(minimumInterval: active ? paused : interval)) { _ in }")
+        self.assertEqual(imm, [("unpaused-animation", 1)])
 
         imm, _ = find_pattern_hits("TimelineView(.periodic(from: .now, by: 1)) { _ in }")
         self.assertEqual(imm, [])

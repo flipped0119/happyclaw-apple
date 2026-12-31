@@ -287,15 +287,16 @@ public struct HCFormulaMetrics: Sendable, Equatable {
 
     /// Replaces inline math segments with collision-free Private Use Area tokens so surrounding
     /// Markdown emphasis (`**... $x$ ...**`) and links (`[... $x$ ...](url)`) parse intact before
-    /// restoring styled formula runs.
-    static func maskInlineMath(_ raw: String) -> MaskedInlineMath? {
+    /// restoring styled formula runs. `avoiding` lets callers retry if Markdown entity decoding
+    /// (e.g. `&#xE000;`) materialized a token matching the initial prefix.
+    static func maskInlineMath(_ raw: String, avoiding decodedText: String? = nil) -> MaskedInlineMath? {
         guard MarkdownReader.containsInlineMath(raw) else { return nil }
         let segments = HCLaTeXMathFormatter.inlineSegments(in: raw)
         guard segments.contains(where: { if case .math = $0 { return true }; return false }) else {
             return nil
         }
         var prefix = "\u{E000}HCMATH"
-        while raw.contains(prefix) {
+        while raw.contains(prefix) || (decodedText?.contains(prefix) == true) {
             prefix.append("\u{E001}")
         }
         var masked = ""
@@ -313,6 +314,20 @@ public struct HCFormulaMetrics: Sendable, Equatable {
         return MaskedInlineMath(maskedMarkdown: masked, replacements: replacements)
     }
 
+    /// Verifies that every placeholder occurs exactly once in the parsed Markdown text so HTML
+    /// character entities (e.g. `&#xE000;`) in user text can never collide with math tokens.
+    static func placeholdersAreUnique(in parsedText: String, replacements: [(placeholder: String, formatted: String)]) -> Bool {
+        for (placeholder, _) in replacements {
+            guard let first = parsedText.range(of: placeholder),
+                  let last = parsedText.range(of: placeholder, options: .backwards),
+                  first == last
+            else {
+                return false
+            }
+        }
+        return true
+    }
+
     /// Builds inline attributed text with prose runs, neutral-tracking inline code runs, and
     /// dynamically sized + baseline-aligned inline LaTeX math runs while preserving surrounding
     /// Markdown emphasis and links across formulas.
@@ -323,7 +338,7 @@ public struct HCFormulaMetrics: Sendable, Equatable {
         palette: HappyClawPalette,
         cacheResult: Bool
     ) -> AttributedString {
-        guard let masked = maskInlineMath(raw) else {
+        guard let initialMasked = maskInlineMath(raw) else {
             return resettingInlineCodeTracking(
                 ChatPlainLinkDetector.linkedInlineMarkdown(raw, cacheResult: cacheResult)
             )
@@ -334,9 +349,24 @@ public struct HCFormulaMetrics: Sendable, Equatable {
             textSize: palette.textSize,
             isBlock: false
         )
+        var masked = initialMasked
         var combined = resettingInlineCodeTracking(
             ChatPlainLinkDetector.linkedInlineMarkdown(masked.maskedMarkdown, cacheResult: cacheResult)
         )
+        let firstPlain = String(combined.characters)
+        if !placeholdersAreUnique(in: firstPlain, replacements: masked.replacements) {
+            if let retried = maskInlineMath(raw, avoiding: firstPlain) {
+                masked = retried
+                combined = resettingInlineCodeTracking(
+                    ChatPlainLinkDetector.linkedInlineMarkdown(masked.maskedMarkdown, cacheResult: false)
+                )
+            }
+            guard placeholdersAreUnique(in: String(combined.characters), replacements: masked.replacements) else {
+                return resettingInlineCodeTracking(
+                    ChatPlainLinkDetector.linkedInlineMarkdown(raw, cacheResult: cacheResult)
+                )
+            }
+        }
         for (placeholder, formatted) in masked.replacements {
             guard let range = combined.range(of: placeholder) else { continue }
             let existing = combined[range].runs.first?.attributes ?? AttributeContainer()

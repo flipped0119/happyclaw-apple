@@ -172,6 +172,7 @@ extension HappyClawAPIClient {
         req.httpShouldHandleCookies = false
         if let token = currentSessionToken() { Self.applyAuthHeader(token: token, to: &req) }
         for (key, value) in headers { req.setValue(value, forHTTPHeaderField: key) }
+        applyTraceParentIfEnabled(to: &req)
         let wire = try await Self.executeWireRequest(req, method: "POST", logTitle: "POST \(path)", transport: transport)
         let http = wire.http
         if http.statusCode == 401 {

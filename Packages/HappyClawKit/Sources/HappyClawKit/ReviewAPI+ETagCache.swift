@@ -34,6 +34,7 @@ public extension HappyClawAPIClient {
         if let tag = ifNoneMatch?.trimmingCharacters(in: .whitespacesAndNewlines), !tag.isEmpty {
             req.setValue(tag, forHTTPHeaderField: "If-None-Match")
         }
+        applyTraceParentIfEnabled(to: &req)
         let wire = try await Self.executeWireRequest(req, method: "GET", logTitle: "下载文件", transport: transport)
         let http = wire.http
         let tag = http.value(forHTTPHeaderField: "ETag")

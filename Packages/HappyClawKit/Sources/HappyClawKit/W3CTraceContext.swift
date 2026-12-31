@@ -69,3 +69,11 @@ public enum HCW3CTraceContext {
         }
     }
 }
+
+extension HappyClawAPIClient {
+    var isTraceParentEnabled: Bool { enableTraceParent }
+
+    func applyTraceParentIfEnabled(to request: inout URLRequest) {
+        HCW3CTraceContext.applyIfEnabled(enableTraceParent, to: &request)
+    }
+}

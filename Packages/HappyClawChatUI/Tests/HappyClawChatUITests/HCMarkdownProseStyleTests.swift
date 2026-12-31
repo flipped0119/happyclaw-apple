@@ -174,10 +174,35 @@ struct HCMarkdownProseStyleTests {
         for run in linkAttr.runs {
             #expect(run.link == expectedURL)
         }
+
+        // Dollars inside Markdown link destinations must never be masked or corrupted
+        let urlWithDollars = "[文档](https://example.com/$foo$/index)"
+        let urlAttr = HCFormulaMetrics.inlineAttributedText(
+            urlWithDollars,
+            basePointSize: 17,
+            dynamicTypeSize: .large,
+            palette: palette,
+            cacheResult: false
+        )
+        #expect(String(urlAttr.characters) == "文档")
+        let expectedDollarURL = try #require(URL(string: "https://example.com/$foo$/index"))
+        #expect(urlAttr.runs.first?.link == expectedDollarURL)
+
+        // HTML character entities decoding to the default placeholder token must not collide
+        let entityCollision = "&#xE000;HCMATH0&#xE002; 和 $x^2$"
+        let entityAttr = HCFormulaMetrics.inlineAttributedText(
+            entityCollision,
+            basePointSize: 17,
+            dynamicTypeSize: .large,
+            palette: palette,
+            cacheResult: false
+        )
+        let entityPlain = String(entityAttr.characters)
+        #expect(entityPlain == "\u{E000}HCMATH0\u{E002} 和 x²")
     }
 
     #if canImport(UIKit)
-    @Test("HCNativeProseText preserves spanning Markdown emphasis and links across inline math")
+    @Test("HCNativeProseText preserves spanning Markdown emphasis, link URLs with dollars, and avoids entity collisions")
     @MainActor
     func nativeProseInlineMathPreservesSpanningEmphasisAndLinks() throws {
         let palette = HappyClawPalette(scheme: .orange, isDark: false, useAnthropicSerif: false, textSize: .standard)
@@ -201,6 +226,18 @@ struct HCMarkdownProseStyleTests {
         #expect(linkMathRange.location != NSNotFound)
         let linkAttr = linkText.attribute(.hcLink, at: linkMathRange.location, effectiveRange: nil) as? URL
         #expect(linkAttr == expectedURL)
+
+        let dollarURLText = HCNativeProseText.build([
+            .paragraph(id: 2, text: "[文档](https://example.com/$foo$/index)"),
+        ], style: style)
+        #expect(dollarURLText.string == "文档")
+        let expectedDollarURL = try #require(URL(string: "https://example.com/$foo$/index"))
+        #expect(dollarURLText.attribute(.hcLink, at: 0, effectiveRange: nil) as? URL == expectedDollarURL)
+
+        let entityText = HCNativeProseText.build([
+            .paragraph(id: 3, text: "&#xE000;HCMATH0&#xE002; 和 $x^2$"),
+        ], style: style)
+        #expect(entityText.string == "\u{E000}HCMATH0\u{E002} 和 x²")
     }
     #endif
 

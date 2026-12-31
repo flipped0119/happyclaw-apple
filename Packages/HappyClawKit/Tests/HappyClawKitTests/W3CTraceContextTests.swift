@@ -95,4 +95,66 @@ struct W3CTraceContextTests {
         let trace = try #require(headers.last)
         #expect(HCW3CTraceContext.isValidTraceParent(trace))
     }
+
+    @Test("Independent HappyClawAPIClient request paths honor enableTraceParent (audio, file size, conditional download, chunked upload)")
+    func independentRequestPathsHonorTraceParent() async throws {
+        let baseURL = try #require(URL(string: "https://trace.example.com"))
+        let headers = HeaderBox()
+
+        let transport = ClosureHTTPTransport { request in
+            headers.append(request.value(forHTTPHeaderField: HCW3CTraceContext.headerName))
+            let url = request.url ?? baseURL
+            let path = url.path
+            if path.contains("/api/audio/transcribe") {
+                let http = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (Data(#"{"text":"hello"}"#.utf8), http)
+            }
+            if request.value(forHTTPHeaderField: "Range") == "bytes=0-0" {
+                let http = HTTPURLResponse(
+                    url: url,
+                    statusCode: 206,
+                    httpVersion: nil,
+                    headerFields: ["Content-Range": "bytes 0-0/12"]
+                )!
+                return (Data([0x01]), http)
+            }
+            if path.contains("/attachments/chunk/finish") {
+                let http = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (Data(#"{"ref":"att-chunk-1","mimeType":"application/octet-stream","size":1}"#.utf8), http)
+            }
+            if path.contains("/attachments/chunk") {
+                let http = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (Data(#"{"size":1}"#.utf8), http)
+            }
+            let http = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["ETag": "\"v1\""])!
+            return (Data("file-bytes".utf8), http)
+        }
+
+        // Disabled by default across all independent paths
+        let disabledClient = HappyClawAPIClient(baseURL: baseURL, sessionToken: "tok", transport: transport)
+        _ = try await disabledClient.transcribeAudioOnServer(wavData: Data([0x52, 0x49]))
+        #expect(headers.last == nil)
+        _ = try await disabledClient.workspaceFileSize(workspaceJid: "web:main", path: "README.md")
+        #expect(headers.last == nil)
+        _ = try await disabledClient.fetchAttachmentRef("att-1", ifNoneMatch: nil)
+        #expect(headers.last == nil)
+        _ = try await disabledClient.uploadAttachmentChunked(data: Data([0x01]), filename: "a.bin", mimeType: "application/octet-stream")
+        #expect(headers.last == nil)
+
+        // Enabled injects valid traceparent across all independent paths
+        let tracedClient = HappyClawAPIClient(
+            baseURL: baseURL,
+            sessionToken: "tok",
+            transport: transport,
+            enableTraceParent: true
+        )
+        _ = try await tracedClient.transcribeAudioOnServer(wavData: Data([0x52, 0x49]))
+        #expect(HCW3CTraceContext.isValidTraceParent(try #require(headers.last)))
+        _ = try await tracedClient.workspaceFileSize(workspaceJid: "web:main", path: "README.md")
+        #expect(HCW3CTraceContext.isValidTraceParent(try #require(headers.last)))
+        _ = try await tracedClient.fetchAttachmentRef("att-1", ifNoneMatch: nil)
+        #expect(HCW3CTraceContext.isValidTraceParent(try #require(headers.last)))
+        _ = try await tracedClient.uploadAttachmentChunked(data: Data([0x01]), filename: "a.bin", mimeType: "application/octet-stream")
+        #expect(HCW3CTraceContext.isValidTraceParent(try #require(headers.last)))
+    }
 }

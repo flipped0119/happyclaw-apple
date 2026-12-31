@@ -58,7 +58,7 @@ public actor HappyClawAPIClient {
     let transport: any HTTPTransport
     let decoder: JSONDecoder
     private let enableResponseCache: Bool
-    private var enableTraceParent: Bool
+    internal var enableTraceParent: Bool
     let pendingCacheInvalidations = PendingCacheInvalidationQueue()
     private var cacheGeneration: UInt64 = 0
     private var inFlightGets: [String: InFlightGET] = [:]

@@ -168,10 +168,22 @@ public enum HCNativeProseText {
         style: HCNativeProseStyle,
         tracking: CGFloat = 0
     ) -> NSAttributedString {
-        if let masked = HCFormulaMetrics.maskInlineMath(raw) {
-            let out = NSMutableAttributedString(
+        if let initialMasked = HCFormulaMetrics.maskInlineMath(raw) {
+            var masked = initialMasked
+            var out = NSMutableAttributedString(
                 attributedString: inlinePlain(masked.maskedMarkdown, font: font, color: color, paragraph: paragraph, style: style, tracking: tracking)
             )
+            if !HCFormulaMetrics.placeholdersAreUnique(in: out.string, replacements: masked.replacements) {
+                if let retried = HCFormulaMetrics.maskInlineMath(raw, avoiding: out.string) {
+                    masked = retried
+                    out = NSMutableAttributedString(
+                        attributedString: inlinePlain(masked.maskedMarkdown, font: font, color: color, paragraph: paragraph, style: style, tracking: tracking)
+                    )
+                }
+                guard HCFormulaMetrics.placeholdersAreUnique(in: out.string, replacements: masked.replacements) else {
+                    return inlinePlain(raw, font: font, color: color, paragraph: paragraph, style: style, tracking: tracking)
+                }
+            }
             let baseMathFont = HCFormulaMetrics.inlineFormulaUIFont(matching: font)
             let baseline = HCFormulaMetrics.inlineFormulaBaselineOffset(for: font)
             for (placeholder, formatted) in masked.replacements {

@@ -74,6 +74,14 @@ public enum HCLaTeXMathFormatter {
             plainBuffer.removeAll(keepingCapacity: true)
         }
 
+        func appendLiteralText(_ literal: String) {
+            if case let .text(prev) = segments.last {
+                segments[segments.count - 1] = .text(prev + literal)
+            } else {
+                segments.append(.text(literal))
+            }
+        }
+
         while i < n {
             if chars[i] == "\\", i + 1 < n {
                 plainBuffer.append(chars[i])
@@ -99,18 +107,63 @@ public enum HCLaTeXMathFormatter {
                 }
                 if let closeEnd {
                     flushPlain()
-                    let codeLiteral = String(chars[i..<closeEnd])
-                    if case let .text(prev) = segments.last {
-                        segments[segments.count - 1] = .text(prev + codeLiteral)
-                    } else {
-                        segments.append(.text(codeLiteral))
-                    }
+                    appendLiteralText(String(chars[i..<closeEnd]))
                     i = closeEnd
                     continue
                 }
                 plainBuffer.append(contentsOf: chars[i..<runEnd])
                 i = runEnd
                 continue
+            }
+            // Skip Markdown link/image destination `](url)` so `$...$` inside URLs is never parsed as math.
+            if chars[i] == "]", i + 1 < n, chars[i + 1] == "(" {
+                var depth = 1
+                var scan = i + 2
+                var closeEnd: Int?
+                while scan < n {
+                    let c = chars[scan]
+                    if c == "\n" { break }
+                    if c == "\\", scan + 1 < n {
+                        scan += 2
+                        continue
+                    }
+                    if c == "(" {
+                        depth += 1
+                    } else if c == ")" {
+                        depth -= 1
+                        if depth == 0 {
+                            closeEnd = scan + 1
+                            break
+                        }
+                    }
+                    scan += 1
+                }
+                if let closeEnd {
+                    flushPlain()
+                    appendLiteralText(String(chars[i..<closeEnd]))
+                    i = closeEnd
+                    continue
+                }
+            }
+            // Skip Markdown autolinks `<https://...>` / `<mailto:...>` containing `$`.
+            if chars[i] == "<" {
+                var scan = i + 1
+                var closeAngle: Int?
+                while scan < n {
+                    let c = chars[scan]
+                    if c == ">" { closeAngle = scan; break }
+                    if c.isWhitespace || c == "<" { break }
+                    scan += 1
+                }
+                if let closeAngle {
+                    let inner = String(chars[(i + 1)..<closeAngle])
+                    if inner.contains("://") || inner.lowercased().hasPrefix("mailto:") {
+                        flushPlain()
+                        appendLiteralText(String(chars[i...closeAngle]))
+                        i = closeAngle + 1
+                        continue
+                    }
+                }
             }
             plainBuffer.append(chars[i])
             i += 1

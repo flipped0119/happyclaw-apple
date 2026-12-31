@@ -188,6 +188,59 @@ struct SettingsAndMemoryStaleCancellationTests {
         #expect(!model.isLoadingVersions)
     }
 
+    @Test("Re-entering MemoryDetailView after cancelPending bypasses stale coalesced in-flight GET without force:true")
+    func memoryDetailReenterBypassesStaleCoalescedInFlightGET() async throws {
+        let suite = "hc-memory-reenter-coalesce-\(UUID())"
+        let defaults = try #require(TestDefaults.suite(named: suite))
+        let firstStarted = AsyncStream.makeStream(of: Void.self)
+        let releaseFirst = AsyncStream.makeStream(of: Void.self)
+        defer {
+            firstStarted.continuation.finish()
+            releaseFirst.continuation.finish()
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        let callCount = LockedBox(0)
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { _ in
+            let index = callCount.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            if index == 1 {
+                firstStarted.continuation.yield(())
+                for await _ in releaseFirst.stream { break }
+                return (200, #"{"item":{"id":"mem-1","title":"Stale In-Flight","content":"old","revision":1}}"#)
+            }
+            return (200, #"{"item":{"id":"mem-1","title":"Fresh After Reenter","content":"new","revision":5}}"#)
+        }
+
+        let account = try makeAccount(transport: transport, defaults: defaults)
+        let initial = WorkspaceMemoryItem(id: "mem-1", kind: .fact, title: "Initial", content: "v0", revision: 0)
+        let model = WorkspaceMemoryDetailScreenModel(item: initial, workspaceJid: "web:alpha", accountID: account.id)
+
+        // Start initial view `.task` reload (force: false), then disappear while GET #1 is still in flight
+        let initialTask = Task { await model.reload(for: account) }
+        var startedIter = firstStarted.stream.makeAsyncIterator()
+        try #require(await startedIter.next() != nil)
+
+        model.cancelPending()
+        initialTask.cancel()
+
+        // Re-enter with default `reload(for: account)` (force: false) BEFORE GET #1 finishes:
+        // must NOT coalesce onto stale GET #1, must issue a fresh request #2.
+        await model.reload(for: account)
+        #expect(model.item.title == "Fresh After Reenter")
+        #expect(model.item.revision == 5)
+        #expect(callCount.withLock { $0 } == 2)
+
+        // Release stale GET #1 and ensure it does not clobber the fresh item
+        releaseFirst.continuation.finish()
+        await initialTask.value
+        #expect(model.item.title == "Fresh After Reenter")
+        #expect(model.item.revision == 5)
+    }
+
     @Test("UsageSummaryScreenModel, MonitorStatusScreenModel, and WorkspaceMemoryScreenModel stay silent on URLError(.cancelled)")
     func platformModelsSilentOnURLErrorCancelled() async throws {
         let suite = "hc-platform-cancel-\(UUID())"
