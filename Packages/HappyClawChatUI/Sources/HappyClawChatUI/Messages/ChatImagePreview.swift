@@ -27,23 +27,33 @@ public enum ChatImagePreviewRequest: Identifiable {
 @MainActor
 @Observable
 public final class ChatImagePreviewHandler: Equatable {
-    public var presentedRequest: ChatImagePreviewRequest?
+    public var presentedRequest: ChatImagePreviewRequest? {
+        didSet {
+            if presentedRequest == nil {
+                presentedGallery = nil
+            }
+        }
+    }
+    public private(set) var presentedGallery: HCImageGalleryCollection?
     @ObservationIgnored private var onPresent: (@MainActor (ChatImagePreviewRequest) -> Void)?
+    @ObservationIgnored public var resolveGallery: (@MainActor (ChatImagePreviewRequest) -> HCImageGalleryCollection)?
 
     public init(present: (@MainActor (ChatImagePreviewRequest) -> Void)? = nil) {
         self.onPresent = present
     }
 
-    public func present(_ request: ChatImagePreviewRequest) {
+    public func present(_ request: ChatImagePreviewRequest, gallery: HCImageGalleryCollection? = nil) {
         if let onPresent {
             onPresent(request)
         } else {
+            presentedGallery = gallery ?? resolveGallery?(request) ?? HCImageGalleryPolicy.singleItemCollection(for: request)
             presentedRequest = request
         }
     }
 
     public func dismiss() {
         presentedRequest = nil
+        presentedGallery = nil
     }
 
     public nonisolated static func == (lhs: ChatImagePreviewHandler, rhs: ChatImagePreviewHandler) -> Bool {

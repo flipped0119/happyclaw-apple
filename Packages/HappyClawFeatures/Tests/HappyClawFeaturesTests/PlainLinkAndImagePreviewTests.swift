@@ -338,4 +338,37 @@ struct PlainLinkAndImagePreviewTests {
             == .workspace("relative/path/a.png")
         )
     }
+
+    @MainActor
+    @Test("ChatImagePreviewHandler resolves conversation gallery snapshot and clears on dismiss")
+    func imagePreviewHandlerGallerySnapshotLifecycle() {
+        let att1 = MessageAttachment(type: "image", data: "QQ==", mimeType: "image/png", name: "1.png")
+        let att2 = MessageAttachment(type: "image", data: "Qg==", mimeType: "image/png", name: "2.png")
+        let messages = [
+            ChatMessage(id: "m1", chatJid: "web:1", sender: "u", senderName: "Me", content: "", timestamp: "1", isFromMe: false, attachments: [att1, att2]),
+        ]
+        let req2 = ChatImagePreviewRequest.attachment(chatJid: "web:1", messageId: "m1", attachmentIndex: 1, attachment: att2)
+
+        let handler = ChatImagePreviewHandler()
+        handler.resolveGallery = { request in
+            HCImageGalleryPolicy.collection(for: request, in: messages)
+        }
+        handler.present(req2)
+        #expect(handler.presentedRequest?.id == req2.id)
+        #expect(handler.presentedGallery?.count == 2)
+        #expect(handler.presentedGallery?.initialIndex == 1)
+        #expect(handler.presentedGallery?.pageIndicatorText(at: 1) == "2 / 2")
+
+        handler.dismiss()
+        #expect(handler.presentedRequest == nil)
+        #expect(handler.presentedGallery == nil)
+
+        // Without a resolver, falls back cleanly to a single-item collection.
+        let standalone = ChatImagePreviewHandler()
+        standalone.present(req2)
+        #expect(standalone.presentedGallery?.count == 1)
+        #expect(standalone.presentedGallery?.initialIndex == 0)
+        standalone.presentedRequest = nil
+        #expect(standalone.presentedGallery == nil)
+    }
 }
