@@ -179,4 +179,216 @@ struct CompactChromeAndComposerIsolationTests {
         #expect(context.state(for: messages[2]).dayDividerLabel == nil)
         #expect(context.state(for: messages[3]).dayDividerLabel != nil)
     }
+
+    @Test func compactFloatingVoiceDictationPreventsCollapseAndRestoresWhenCleared() {
+        let controller = HCCompactFloatingController()
+        let t0 = Date(timeIntervalSince1970: 8_000)
+
+        // Collapsed empty compact composer must expand immediately when Shortcuts `.voiceAsk` activates dictation.
+        let activeVoice = HCCompactFloatingController.BlockerSnapshot(
+            sessionKey: "ws:1",
+            hasDraft: false,
+            hasAttachments: false,
+            hasQueuedItems: false,
+            hasReplyQuote: false,
+            hasBlockingFooter: false,
+            isVoiceDictationActive: true
+        )
+        let clearedOnStart = controller.syncBlockers(activeVoice, isSessionSwitch: false)
+        #expect(!clearedOnStart)
+        let recordingInputs = controller.inputs(
+            preferenceEnabled: true,
+            isCompactWidth: true,
+            hasActiveSession: true,
+            isSearchBarVisible: false,
+            isFocused: false
+        )
+        #expect(!controller.isCollapsed(for: recordingInputs))
+
+        // Dragging the list past the collapse threshold must NOT fold away the composer while recording.
+        controller.expandAndFocus(now: t0)
+        controller.beginDrag()
+        let collapsedDuringVoice = controller.recordDrag(
+            delta: 60,
+            userDragging: true,
+            inputs: recordingInputs,
+            now: t0.addingTimeInterval(1.0)
+        )
+        #expect(!collapsedDuringVoice)
+        #expect(!controller.isCollapsed(for: recordingInputs))
+
+        // Clearing voice dictation with an empty draft allows the compact composer to settle back to the pill.
+        let idleVoice = HCCompactFloatingController.BlockerSnapshot(
+            sessionKey: "ws:1",
+            hasDraft: false,
+            hasAttachments: false,
+            hasQueuedItems: false,
+            hasReplyQuote: false,
+            hasBlockingFooter: false,
+            isVoiceDictationActive: false
+        )
+        let clearedWithinSession = controller.syncBlockers(idleVoice, isSessionSwitch: false)
+        #expect(clearedWithinSession)
+        let settledInputs = controller.inputs(
+            preferenceEnabled: true,
+            isCompactWidth: true,
+            hasActiveSession: true,
+            isSearchBarVisible: false,
+            isFocused: false
+        )
+        let collapsedAfterVoice = controller.handleFocusOrDraftSettled(
+            inputs: settledInputs,
+            now: t0.addingTimeInterval(1.0)
+        )
+        #expect(collapsedAfterVoice)
+        #expect(controller.isCollapsed(for: settledInputs))
+
+        // Guarded `stopAndTranscribe()` is a safe no-op when not recording.
+        let dictation = ComposerVoiceDictation()
+        dictation.stopAndTranscribe()
+        #expect(dictation.state == .idle)
+    }
+
+    @Test func backgroundWorkDockPreservesCardWhileInlineFollowupEditorIsActive() {
+        let runningWorker = WorkItem(
+            id: "worker-run-1",
+            title: "Run targeted tests",
+            status: "running",
+            workspaceName: "Workspace",
+            summary: nil,
+            updatedAt: "2026-12-31T10:00:00Z",
+            origin: "delegated",
+            originAgentId: "main"
+        )
+        let runningEntry = UnifiedBackgroundItem(
+            key: "work:\(runningWorker.id)",
+            kind: .delegated,
+            status: .running,
+            priority: UnifiedBackgroundStatus.running.priority,
+            title: runningWorker.title,
+            subtitle: nil,
+            statusLabel: "执行中",
+            startedAtMs: 1_000,
+            endedAtMs: nil,
+            seq: 1,
+            workItem: runningWorker,
+            sdkTask: nil
+        )
+        let runningSnapshot = BackgroundWorkDockSnapshot(
+            sessionKey: "ws:main",
+            items: [runningEntry],
+            summary: UnifiedBackgroundWorkPolicy.summarize([runningEntry]),
+            workspaceError: nil
+        )
+
+        // Typing in the main composer with no active inline follow-up still hides the non-blocking summary dock.
+        #expect(!BackgroundWorkDockView.shouldShowDockCard(
+            snapshot: runningSnapshot,
+            isExpanded: true,
+            expandedDelegatedIDs: [runningWorker.id],
+            isKeyboardActive: true,
+            activeFollowupItemID: nil
+        ))
+
+        // Focusing the inline WorkerFollowupFormView raises the soft keyboard (`isKeyboardActive == true`),
+        // and the dock card MUST remain mounted so the first responder is not unmounted mid-input.
+        #expect(BackgroundWorkDockView.shouldShowDockCard(
+            snapshot: runningSnapshot,
+            isExpanded: true,
+            expandedDelegatedIDs: [runningWorker.id],
+            isKeyboardActive: true,
+            activeFollowupItemID: runningWorker.id
+        ))
+
+        // Collapsing the dock or worker row removes the inline form, so keyboard hides the summary again.
+        #expect(!BackgroundWorkDockView.shouldShowDockCard(
+            snapshot: runningSnapshot,
+            isExpanded: false,
+            expandedDelegatedIDs: [runningWorker.id],
+            isKeyboardActive: true,
+            activeFollowupItemID: runningWorker.id
+        ))
+        #expect(!BackgroundWorkDockView.shouldShowDockCard(
+            snapshot: runningSnapshot,
+            isExpanded: true,
+            expandedDelegatedIDs: [],
+            isKeyboardActive: true,
+            activeFollowupItemID: runningWorker.id
+        ))
+        #expect(!BackgroundWorkDockView.shouldShowDockCard(
+            snapshot: runningSnapshot,
+            isExpanded: true,
+            expandedDelegatedIDs: [runningWorker.id],
+            isKeyboardActive: true,
+            activeFollowupItemID: "other-worker"
+        ))
+
+        // Once the worker ends (`canFollowup == false`), stale `activeFollowupItemID` must not keep the dock pinned.
+        let endedWorker = WorkItem(
+            id: runningWorker.id,
+            title: runningWorker.title,
+            status: "completed",
+            workspaceName: "Workspace",
+            summary: nil,
+            updatedAt: "2026-12-31T10:05:00Z",
+            origin: "delegated",
+            originAgentId: "main"
+        )
+        let endedEntry = UnifiedBackgroundItem(
+            key: "work:\(endedWorker.id)",
+            kind: .delegated,
+            status: .completed,
+            priority: UnifiedBackgroundStatus.completed.priority,
+            title: endedWorker.title,
+            subtitle: nil,
+            statusLabel: "已完成",
+            startedAtMs: 1_000,
+            endedAtMs: 2_000,
+            seq: 1,
+            workItem: endedWorker,
+            sdkTask: nil
+        )
+        let endedSnapshot = BackgroundWorkDockSnapshot(
+            sessionKey: "ws:main",
+            items: [endedEntry],
+            summary: UnifiedBackgroundWorkPolicy.summarize([endedEntry]),
+            workspaceError: nil
+        )
+        #expect(!BackgroundWorkDockView.shouldShowDockCard(
+            snapshot: endedSnapshot,
+            isExpanded: true,
+            expandedDelegatedIDs: [endedWorker.id],
+            isKeyboardActive: true,
+            activeFollowupItemID: endedWorker.id
+        ))
+
+        // Attention-required workers stay visible even with keyboard active and no active follow-up form.
+        let attentionEntry = UnifiedBackgroundItem(
+            key: "work:att-1",
+            kind: .delegated,
+            status: .attention,
+            priority: UnifiedBackgroundStatus.attention.priority,
+            title: "Needs approval",
+            subtitle: nil,
+            statusLabel: "待审批",
+            startedAtMs: 1_000,
+            endedAtMs: nil,
+            seq: 2,
+            workItem: runningWorker,
+            sdkTask: nil
+        )
+        let attentionSnapshot = BackgroundWorkDockSnapshot(
+            sessionKey: "ws:main",
+            items: [attentionEntry],
+            summary: UnifiedBackgroundWorkPolicy.summarize([attentionEntry]),
+            workspaceError: nil
+        )
+        #expect(BackgroundWorkDockView.shouldShowDockCard(
+            snapshot: attentionSnapshot,
+            isExpanded: false,
+            expandedDelegatedIDs: [],
+            isKeyboardActive: true,
+            activeFollowupItemID: nil
+        ))
+    }
 }

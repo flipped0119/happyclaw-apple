@@ -31,6 +31,7 @@ final class HCCompactFloatingController {
         var hasQueuedItems: Bool
         var hasReplyQuote: Bool
         var hasBlockingFooter: Bool
+        var isVoiceDictationActive: Bool = false
     }
 
     @ObservationIgnored private var dragState: CompactFloatingChromeState = .initial
@@ -41,6 +42,7 @@ final class HCCompactFloatingController {
     var hasBlockingFooter = false
     var hasQueuedItems = false
     var hasReplyQuote = false
+    var isVoiceDictationActive = false
     var isAttachMenuPresented = false
     var isComposerModalPresented = false
     var pendingFocusRequest: UUID?
@@ -83,7 +85,8 @@ final class HCCompactFloatingController {
             hasQueuedItems: hasQueuedItems,
             hasReplyQuote: hasReplyQuote,
             isAttachMenuPresented: isAttachMenuPresented || pendingAttachAction != nil,
-            isModalPresented: isComposerModalPresented
+            isModalPresented: isComposerModalPresented,
+            isVoiceDictationActive: isVoiceDictationActive
         )
     }
 
@@ -161,12 +164,16 @@ final class HCCompactFloatingController {
                 || (hasQueuedItems && !snapshot.hasQueuedItems)
                 || (hasReplyQuote && !snapshot.hasReplyQuote)
                 || (hasBlockingFooter && !snapshot.hasBlockingFooter)
+                || (isVoiceDictationActive && !snapshot.isVoiceDictationActive)
         )
         if hasDraft != snapshot.hasDraft { hasDraft = snapshot.hasDraft }
         if hasAttachments != snapshot.hasAttachments { hasAttachments = snapshot.hasAttachments }
         if hasQueuedItems != snapshot.hasQueuedItems { hasQueuedItems = snapshot.hasQueuedItems }
         if hasReplyQuote != snapshot.hasReplyQuote { hasReplyQuote = snapshot.hasReplyQuote }
         if hasBlockingFooter != snapshot.hasBlockingFooter { hasBlockingFooter = snapshot.hasBlockingFooter }
+        if isVoiceDictationActive != snapshot.isVoiceDictationActive {
+            isVoiceDictationActive = snapshot.isVoiceDictationActive
+        }
         return clearedWithinSession
     }
 
@@ -181,6 +188,7 @@ final class HCCompactFloatingController {
             hasBlockingFooter = false
             hasQueuedItems = false
             hasReplyQuote = false
+            isVoiceDictationActive = false
         }
         isAttachMenuPresented = false
         isComposerModalPresented = false
@@ -530,6 +538,7 @@ struct ChatCompactFloatingObservers: View {
         let hasAttachments = !scene.composerAttachments.isEmpty || !scene.composerPastedBlocks.isEmpty
         let hasQueued = !scene.activeFollowUps.isEmpty
         let hasReplyQuote = scene.replyingToMessage != nil
+        let isVoiceDictationActive = scene.voiceDictation.isBusyOrActive || scene.voiceDictation.errorMessage != nil
         let workItemsStore = scene.accountSession?.workItemsStore
         let workspaceJid = scene.selectedWorkspaceJid
         let workspaceItems = workspaceJid.flatMap { workItemsStore?.itemsByWorkspace[$0] } ?? []
@@ -546,7 +555,8 @@ struct ChatCompactFloatingObservers: View {
             hasAttachments: hasAttachments,
             hasQueuedItems: hasQueued,
             hasReplyQuote: hasReplyQuote,
-            hasBlockingFooter: hasBlockingApproval
+            hasBlockingFooter: hasBlockingApproval,
+            isVoiceDictationActive: isVoiceDictationActive
         )
 
         Color.clear

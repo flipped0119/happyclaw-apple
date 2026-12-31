@@ -75,7 +75,8 @@ extension GlassChatComposer {
             }
 
             // Primary & secondary run/send actions with explicit anti-mistap gap when both appear.
-            // Empty-state voice/phone controls are intentionally omitted (FLP-463).
+            // Idle voice/phone controls are intentionally omitted (FLP-463); when Shortcuts `.voiceAsk`
+            // activates dictation, `ComposerVoiceStatusBar` exposes Cancel and Stop & Transcribe.
             HStack(spacing: layout.actionButtonSpacing) {
                 if showStop {
                     stopActionButton(stopping: stopping, style: layout.stopButtonStyle)

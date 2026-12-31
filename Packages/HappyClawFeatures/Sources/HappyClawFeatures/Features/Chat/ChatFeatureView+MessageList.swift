@@ -211,7 +211,8 @@ extension ChatFeatureView {
             hasAttachments: !scene.composerAttachments.isEmpty || !scene.composerPastedBlocks.isEmpty,
             hasQueuedItems: !scene.activeFollowUps.isEmpty,
             hasReplyQuote: scene.replyingToMessage != nil,
-            hasBlockingFooter: hasBlockingApproval
+            hasBlockingFooter: hasBlockingApproval,
+            isVoiceDictationActive: scene.voiceDictation.isBusyOrActive || scene.voiceDictation.errorMessage != nil
         )
     }
 }

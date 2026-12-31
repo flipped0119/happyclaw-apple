@@ -71,6 +71,7 @@ public struct CompactFloatingChromeInputs: Equatable, Sendable {
     public var hasReplyQuote: Bool
     public var isAttachMenuPresented: Bool
     public var isModalPresented: Bool
+    public var isVoiceDictationActive: Bool
 
     public init(
         preferenceEnabled: Bool,
@@ -86,7 +87,8 @@ public struct CompactFloatingChromeInputs: Equatable, Sendable {
         hasQueuedItems: Bool = false,
         hasReplyQuote: Bool = false,
         isAttachMenuPresented: Bool = false,
-        isModalPresented: Bool = false
+        isModalPresented: Bool = false,
+        isVoiceDictationActive: Bool = false
     ) {
         self.preferenceEnabled = preferenceEnabled
         self.isCompactWidth = isCompactWidth
@@ -102,6 +104,7 @@ public struct CompactFloatingChromeInputs: Equatable, Sendable {
         self.hasReplyQuote = hasReplyQuote
         self.isAttachMenuPresented = isAttachMenuPresented
         self.isModalPresented = isModalPresented
+        self.isVoiceDictationActive = isVoiceDictationActive
     }
 
     /// Compact floating chrome is strictly limited to compact single-screen chat sessions.
@@ -114,8 +117,8 @@ public struct CompactFloatingChromeInputs: Equatable, Sendable {
     }
 
     /// Any active composition, draft, attachment, reply quote, autocomplete menu, attach sheet,
-    /// presented composer modal (model/file/photo/camera/page editor), queued follow-up, or blocking
-    /// approval banner keeps the full composer expanded.
+    /// presented composer modal (model/file/photo/camera/page editor), active voice dictation,
+    /// queued follow-up, or blocking approval banner keeps the full composer expanded.
     public var mustStayExpanded: Bool {
         isFocused
             || hasDraft
@@ -126,6 +129,7 @@ public struct CompactFloatingChromeInputs: Equatable, Sendable {
             || hasReplyQuote
             || isAttachMenuPresented
             || isModalPresented
+            || isVoiceDictationActive
     }
 }
 
@@ -205,7 +209,8 @@ public struct CompactFloatingChromeState: Equatable, Sendable {
               !inputs.hasQueuedItems,
               !inputs.hasReplyQuote,
               !inputs.isAttachMenuPresented,
-              !inputs.isModalPresented else {
+              !inputs.isModalPresented,
+              !inputs.isVoiceDictationActive else {
             return false
         }
         guard now.timeIntervalSince(lastExpandedAt) >= Self.expandGraceInterval else { return false }

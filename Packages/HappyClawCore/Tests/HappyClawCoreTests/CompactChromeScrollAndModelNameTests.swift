@@ -106,6 +106,7 @@ struct CompactChromeScrollAndModelNameTests {
             CompactFloatingChromeInputs(preferenceEnabled: true, isCompactWidth: true, hasReplyQuote: true),
             CompactFloatingChromeInputs(preferenceEnabled: true, isCompactWidth: true, isAttachMenuPresented: true),
             CompactFloatingChromeInputs(preferenceEnabled: true, isCompactWidth: true, isModalPresented: true),
+            CompactFloatingChromeInputs(preferenceEnabled: true, isCompactWidth: true, isVoiceDictationActive: true),
         ]
 
         for inputs in blockingCases {
@@ -114,7 +115,7 @@ struct CompactChromeScrollAndModelNameTests {
             #expect(state.mode(for: inputs) == .expanded)
             let settledCollapsed = state.handleFocusOrDraftSettled(inputs: inputs, now: afterGrace)
             #expect(!settledCollapsed)
-            if inputs.hasDraft || inputs.hasAttachments || inputs.hasBlockingFooterContent || inputs.hasQueuedItems || inputs.hasReplyQuote || inputs.hasAutocompleteMenu || inputs.isAttachMenuPresented || inputs.isModalPresented {
+            if inputs.hasDraft || inputs.hasAttachments || inputs.hasBlockingFooterContent || inputs.hasQueuedItems || inputs.hasReplyQuote || inputs.hasAutocompleteMenu || inputs.isAttachMenuPresented || inputs.isModalPresented || inputs.isVoiceDictationActive {
                 let dragCollapsed = state.recordDrag(delta: 48, userDragging: true, inputs: inputs, now: afterGrace)
                 #expect(!dragCollapsed)
             }

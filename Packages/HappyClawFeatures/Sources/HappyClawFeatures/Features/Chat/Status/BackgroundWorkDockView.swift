@@ -74,8 +74,15 @@ struct BackgroundWorkDockView: View {
         // Concrete zero-spacing VStack ensures `.background { BackgroundWorkDockObserver(...) }`
         // and lifecycle/dialog modifiers always mount even when `snapshot.isVisible == false`
         // (SwiftUI `Group` distributes modifiers to children and drops them when it has 0 children).
-        // Hide non-blocking secondary summary dock while keyboard is active to maximize reading space.
-        let showDockCard = snapshot.isVisible && (!isKeyboardActive || snapshot.summary.attention > 0)
+        // Hide non-blocking secondary summary dock while keyboard is active to maximize reading space,
+        // unless an attention-required worker or an active inline worker follow-up editor needs it.
+        let showDockCard = Self.shouldShowDockCard(
+            snapshot: snapshot,
+            isExpanded: isExpanded,
+            expandedDelegatedIDs: expandedDelegatedIDs,
+            isKeyboardActive: isKeyboardActive,
+            activeFollowupItemID: followupPool.activeItemID
+        )
         VStack(spacing: 0) {
             if showDockCard {
                 dockCard(snapshot: snapshot, isExpanded: isExpanded)
@@ -519,6 +526,28 @@ struct BackgroundWorkDockView: View {
                 Label("查看详情", systemImage: "doc.text.magnifyingglass")
             }
             .tint(palette.accent)
+        }
+    }
+
+    static func shouldShowDockCard(
+        snapshot: BackgroundWorkDockSnapshot,
+        isExpanded: Bool,
+        expandedDelegatedIDs: Set<String>,
+        isKeyboardActive: Bool,
+        activeFollowupItemID: String?
+    ) -> Bool {
+        guard snapshot.isVisible else { return false }
+        if !isKeyboardActive || snapshot.summary.attention > 0 {
+            return true
+        }
+        guard isExpanded,
+              let activeID = activeFollowupItemID,
+              expandedDelegatedIDs.contains(activeID) else {
+            return false
+        }
+        return snapshot.items.contains { entry in
+            guard let workItem = entry.workItem else { return false }
+            return workItem.id == activeID && WorkItemPreviewPolicy.canFollowup(workItem)
         }
     }
 
