@@ -277,6 +277,9 @@ public final class EventRouter: AccountSessionEventRouterHook {
             // (`.connected`, `.disconnected`, ...) and stream deltas apply now so the UI and the
             // resume handshake keep working while REST catches up.
             if frame.seq != nil, Self.isPersistentMessageEvent(frame.event) {
+                if let sessionKey = Self.sessionKeyRequiringStreamFlush(for: frame.event) {
+                    flushStreamDeltas(for: sessionKey, beforeTerminal: Self.isTerminalEvent(frame.event))
+                }
                 appendToResyncBuffer(frame)
             } else {
                 try await applyContiguousOrUnsequenced(event: frame.event, nextCursor: nil, nextStreamId: nil)
@@ -309,7 +312,14 @@ public final class EventRouter: AccountSessionEventRouterHook {
             case let .gap(_, _, reason):
                 beginResyncBuffering(targetCursor: nil, targetStreamId: frame.streamId)
                 resyncContiguousSeq = seq
-                appendToResyncBuffer(frame)
+                if Self.isPersistentMessageEvent(frame.event) {
+                    if let sessionKey = Self.sessionKeyRequiringStreamFlush(for: frame.event) {
+                        flushStreamDeltas(for: sessionKey, beforeTerminal: Self.isTerminalEvent(frame.event))
+                    }
+                    appendToResyncBuffer(frame)
+                } else {
+                    try await applyContiguousOrUnsequenced(event: frame.event, nextCursor: nil, nextStreamId: nil)
+                }
                 projectionSink?.eventRouterDidDetectGap(reason)
                 return classification
 
@@ -349,7 +359,11 @@ public final class EventRouter: AccountSessionEventRouterHook {
             return
         }
 
-        if let sessionKey = Self.sessionKeyRequiringStreamFlush(for: event) {
+        if case .disconnected = event {
+            flushAllStreamDeltas()
+        } else if case .connected = event {
+            flushAllStreamDeltas()
+        } else if let sessionKey = Self.sessionKeyRequiringStreamFlush(for: event) {
             flushStreamDeltas(for: sessionKey, beforeTerminal: Self.isTerminalEvent(event))
         }
 
@@ -417,6 +431,13 @@ public final class EventRouter: AccountSessionEventRouterHook {
         nextCursor: Int64?,
         nextStreamId: String?
     ) async throws {
+        // Ignored sequenced frames advance in-memory cursor/streamId without SQLite writes or UI projection.
+        if case .ignoredSequencedFrame = event {
+            if let nextCursor { cursor = nextCursor }
+            if let nextStreamId { streamId = nextStreamId }
+            return
+        }
+
         // High-frequency streaming deltas never write to SQLite.
         if case let .streamEvent(chatJid, payload) = event, Self.isHighFrequencyStreamDelta(payload) {
             enqueueStreamDelta(payload, for: chatJid)
@@ -429,8 +450,12 @@ public final class EventRouter: AccountSessionEventRouterHook {
             return
         }
 
-        // Flush pending streaming deltas before terminal or snapshot events commit.
-        if let sessionKey = Self.sessionKeyRequiringStreamFlush(for: event) {
+        // Flush pending streaming deltas before terminal, snapshot, or connection boundary events.
+        if case .disconnected = event {
+            flushAllStreamDeltas()
+        } else if case .connected = event {
+            flushAllStreamDeltas()
+        } else if let sessionKey = Self.sessionKeyRequiringStreamFlush(for: event) {
             flushStreamDeltas(for: sessionKey, beforeTerminal: Self.isTerminalEvent(event))
         }
 

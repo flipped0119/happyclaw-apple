@@ -36,6 +36,79 @@ public enum ChatMessageReconciler: Sendable {
         return runnerState == "running"
     }
 
+    /// Minimum character count required for suffix-only or multi-line tail partial-stream matching,
+    /// so short generic closers ("Done.", single-identifier endings) never match unrelated turns.
+    public static let partialSuffixMinimumLength = 16
+
+    /// True when `streamed` is a plausible partial stream of `persisted` (exact, prefix, or
+    /// substantial suffix/multi-line tail when leading or middle `text_delta` frames were lost
+    /// across a reconnect or sequence gap). Short strings (< `partialSuffixMinimumLength` chars)
+    /// only match by exact/prefix so generic closers never falsely claim an unrelated turn.
+    public static func isPartialStreamMatch(_ streamed: String, of persisted: String) -> Bool {
+        let s = streamed.trimmingCharacters(in: .whitespacesAndNewlines)
+        let p = persisted.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty, !p.isEmpty else { return false }
+        if p == s || p.hasPrefix(s) || s.hasPrefix(p) { return true }
+        return isTailPartialStreamMatch(trimmedStreamed: s, ofTrimmedPersisted: p)
+    }
+
+    /// True ONLY when `streamed` is a strict non-prefix tail/suffix fragment of `persisted`
+    /// (`>= partialSuffixMinimumLength` chars, strictly shorter than `persisted`, and NOT a prefix
+    /// of `persisted`). Used to recognize late trailing residue from an already-persisted turn
+    /// without mistaking an early retry prefix for old-turn residue.
+    public static func isStrictTailPartialStreamMatch(_ streamed: String, of persisted: String) -> Bool {
+        let s = streamed.trimmingCharacters(in: .whitespacesAndNewlines)
+        let p = persisted.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty, !p.isEmpty, s.count < p.count, !p.hasPrefix(s) else { return false }
+        return isTailPartialStreamMatch(trimmedStreamed: s, ofTrimmedPersisted: p)
+    }
+
+    private static func isTailPartialStreamMatch(trimmedStreamed s: String, ofTrimmedPersisted p: String) -> Bool {
+        if s.count >= partialSuffixMinimumLength, s.count <= p.count, p.hasSuffix(s) { return true }
+        if s.count >= 24, s.count <= p.count {
+            let lines = s.split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            if lines.count >= 2,
+               let firstLine = lines.first, let lastLine = lines.last,
+               firstLine.count >= partialSuffixMinimumLength, lastLine.count >= partialSuffixMinimumLength,
+               let firstRange = p.range(of: firstLine) {
+                var searchStart = firstRange.upperBound
+                var allMiddleOrdered = true
+                if lines.count > 2 {
+                    for middleLine in lines.dropFirst().dropLast() {
+                        guard let midRange = p.range(of: middleLine, range: searchStart..<p.endIndex) else {
+                            allMiddleOrdered = false
+                            break
+                        }
+                        searchStart = midRange.upperBound
+                    }
+                }
+                if allMiddleOrdered {
+                    var pIdx = p.endIndex
+                    var lIdx = lastLine.endIndex
+                    var matchedCount = 0
+                    while pIdx > searchStart, lIdx > lastLine.startIndex {
+                        let prevP = p.index(before: pIdx)
+                        let prevL = lastLine.index(before: lIdx)
+                        if p[prevP] != lastLine[prevL] { break }
+                        pIdx = prevP
+                        lIdx = prevL
+                        matchedCount += 1
+                    }
+                    if matchedCount >= partialSuffixMinimumLength {
+                        if lIdx == lastLine.startIndex { return true }
+                        let lastPrefix = lastLine[lastLine.startIndex..<lIdx]
+                        if p.range(of: lastPrefix, range: searchStart..<pIdx) != nil {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        return false
+    }
+
     public static func isTerminalAssistantSourceKind(_ sourceKind: String?) -> Bool {
         guard let sourceKind, !sourceKind.isEmpty else { return true }
         switch sourceKind {
@@ -171,18 +244,17 @@ public enum ChatMessageReconciler: Sendable {
             }
         }
 
-        // 4. Unique prefix match when streamed text was slightly truncated before final persistence.
+        // 4. Unique partial-stream match (prefix or substantial tail when leading deltas were lost).
         if !incomingTrimmed.isEmpty {
-            let prefixMatches = candidateIndices.filter { idx in
+            let partialMatches = candidateIndices.filter { idx in
                 guard canReplace(list[idx], incoming),
                       !HCWorkflowProjection.hasConflictingWorkflowIdentities(list[idx].workflowRuns, incoming.workflowRuns) else {
                     return false
                 }
-                let syntheticTrimmed = list[idx].content.trimmingCharacters(in: .whitespacesAndNewlines)
-                return !syntheticTrimmed.isEmpty && (incomingTrimmed.hasPrefix(syntheticTrimmed) || syntheticTrimmed.hasPrefix(incomingTrimmed))
+                return Self.isPartialStreamMatch(list[idx].content, of: incomingTrimmed)
             }
-            if prefixMatches.count == 1 {
-                return prefixMatches[0]
+            if partialMatches.count == 1 {
+                return partialMatches[0]
             }
         }
 
@@ -527,9 +599,14 @@ public enum ChatMessageReconciler: Sendable {
             let sTrimmed = synthetic.content.trimmingCharacters(in: .whitespacesAndNewlines)
             if !sTrimmed.isEmpty, let unmatchedId = unmatchedAssistantMessageId,
                let unmatchedIdx = candidateIndices.first(where: { list[$0].id == unmatchedId }),
-               !HCWorkflowProjection.hasConflictingWorkflowIdentities(list[unmatchedIdx].workflowRuns, synthetic.workflowRuns),
-               list[unmatchedIdx].content.trimmingCharacters(in: .whitespacesAndNewlines) == sTrimmed {
-                return unmatchedIdx
+               !HCWorkflowProjection.hasConflictingWorkflowIdentities(list[unmatchedIdx].workflowRuns, synthetic.workflowRuns) {
+                let pTrimmed = list[unmatchedIdx].content.trimmingCharacters(in: .whitespacesAndNewlines)
+                // One-way coverage: persisted row must cover the synthetic length so a short
+                // unmatched reply ("OK") never swallows a longer new reply ("OK, here is...").
+                if pTrimmed.count >= sTrimmed.count,
+                   Self.isPartialStreamMatch(sTrimmed, of: pTrimmed) {
+                    return unmatchedIdx
+                }
             }
             return nil
         }()

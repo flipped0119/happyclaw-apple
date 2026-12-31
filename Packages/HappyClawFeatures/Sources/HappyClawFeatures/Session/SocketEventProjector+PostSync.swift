@@ -186,8 +186,52 @@ extension SocketEventProjector {
         store.startedRunIdsBySessionKey[key]?.contains { Self.normalizedRunId($0) == id } == true
     }
 
+    /// Applies a coalesced high-frequency stream batch without clobbering intra-batch mutations
+    /// on repeated same-run deltas and flushing prior-run deltas before mid-batch run transitions.
+    func applyStreamBatch(_ batch: LiveTurnStreamBatch) {
+        let chatJid = batch.sessionKey
+        guard !batch.events.isEmpty else { return }
+        let perf = HCPerf.begin(.streamDelta)
+        defer { HCPerf.end(perf) }
+        var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+        var mutated = false
+        for payload in batch.events {
+            let isNestedEvent = (payload.isNested == true) || !(payload.parentToolUseId?.isEmpty ?? true)
+            if let runId = Self.normalizedRunId(payload.runId) {
+                let activeRunId = effectiveActiveRunId(for: chatJid)
+                let alreadyStarted = hasStarted(runId, in: chatJid)
+                if activeRunId != runId, alreadyStarted { continue }
+                if !isNestedEvent {
+                    if !alreadyStarted {
+                        if mutated {
+                            store.reducerBySessionKey[chatJid] = reducer
+                            mutated = false
+                        }
+                        startRun(chatJid: chatJid, runId: runId)
+                        reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+                    } else if activeRunId == runId,
+                              store.activeRunIdBySessionKey[chatJid] == nil,
+                              reducer.isStreaming {
+                        store.activeRunIdBySessionKey[chatJid] = runId
+                    }
+                }
+            }
+            store.accountSession?.handleSubagentStreamEvent(sessionKey: chatJid, payload: payload)
+            if isNestedEvent { continue }
+            if isInterruptedOrHoldingFrozenBackup(for: chatJid) { continue }
+            if !reducer.isStreaming, store.sharedData.threadLedger.preRunPersistedBaselineBySessionKey[chatJid] == nil {
+                capturePreRunPersistedBaseline(for: chatJid, startedExplicitly: false)
+            }
+            reducer.apply(payload, nowMs: store.now().timeIntervalSince1970 * 1000)
+            mutated = true
+        }
+        if mutated {
+            store.reducerBySessionKey[chatJid] = reducer
+        }
+    }
+
     /// REST acknowledgements and WebSocket starts can arrive in either order.
-    func startRun(chatJid: String, runId: String?) {
+    func startRun(chatJid: String, runId: String?, fromExplicitRunStarted: Bool = false) {
         let runId = Self.normalizedRunId(runId)
         let previous = effectiveActiveRunId(for: chatJid)
         if let runId, hasStarted(runId, in: chatJid) {
@@ -203,6 +247,33 @@ extension SocketEventProjector {
         }
         store.flushPendingStreamDeltas(for: chatJid)
         var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+        let hasPriorStreamContent = !reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !reducer.steps.isEmpty
+            || !reducer.workflowRuns.isEmpty
+        // When a new run starts (or adopts a runId) while an existing streaming buffer holds text
+        // already covered by a persisted terminal reply in the current turn's tail (e.g. a late
+        // untagged tail delta from the previous turn), settle/reset the reducer cleanly so prior
+        // reply residue cannot concatenate onto the new streaming turn—while still preserving
+        // genuine early unpersisted deltas arriving ahead of `run_started` or REST acknowledgement.
+        let allowPreExistingResidue = previous == nil
+            && reducer.steps.isEmpty
+            && store.sharedData.threadLedger.preRunPersistedBaselineBySessionKey[chatJid]?.startedExplicitly == false
+        let hasPersistedTailResidue = reducer.isStreaming
+            && hasPriorStreamContent
+            && reducer.workflowRuns.isEmpty
+            && hasPersistedCoverForPartialStream(
+                reducer.partialText,
+                runId: previous,
+                runStartedAt: reducer.runStartedAt,
+                allowPreExistingPersisted: allowPreExistingResidue,
+                in: chatJid
+            )
+        let shouldResetUntaggedPriorStream = previous == nil && hasPersistedTailResidue
+        let shouldResetPreviousForExplicitUntaggedStart = fromExplicitRunStarted
+            && runId == nil
+            && hasPersistedTailResidue
+
+        var settledPrevious = false
         if let runId {
             store.activeRunIdBySessionKey[chatJid] = runId
             store.sharedData.reducerOwnerRunIdBySessionKey[chatJid] = runId
@@ -211,55 +282,44 @@ extension SocketEventProjector {
             recent.append(runId)
             store.startedRunIdsBySessionKey[chatJid] = Array(recent.suffix(8))
             if let previous, !previous.isEmpty, previous != runId {
-                // Back-to-back queued run started before `run_finished`/`new_message` of the
-                // previous run arrived: preserve the previous run's streamed text instead of
-                // discarding it on reset (unless it was already frozen for interrupt).
-                var mergedPreviousIntoPersisted = false
-                if !reducer.isInterrupted {
-                    let previousText = reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !previousText.isEmpty || !reducer.workflowRuns.isEmpty {
-                        var settledPrevious = reducer
-                        settledPrevious.finish(at: store.now().timeIntervalSince1970 * 1000)
-                        let replyId = reconcileAgentReply(
-                            chatJid: chatJid,
-                            text: reducer.partialText,
-                            runId: previous,
-                            steps: reducer.steps.isEmpty ? nil : reducer.steps,
-                            workflowRuns: settledPrevious.workflowRuns.isEmpty ? nil : settledPrevious.workflowRuns
-                        )
-                        mergedPreviousIntoPersisted = !replyId.hasPrefix("reply-")
-                    }
-                } else {
-                    let savedFrozen = store.sharedData.frozenInterruptWorkflowRunsBySessionKey.removeValue(forKey: chatJid)
-                    let frozenRuns = !reducer.workflowRuns.isEmpty ? reducer.workflowRuns : (savedFrozen?.runs ?? [])
-                    let previousText = reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !previousText.isEmpty || !frozenRuns.isEmpty {
-                        let replyId = reconcileAgentReply(
-                            chatJid: chatJid,
-                            text: reducer.partialText,
-                            runId: previous,
-                            steps: reducer.steps.isEmpty ? nil : reducer.steps,
-                            workflowRuns: frozenRuns.isEmpty ? nil : frozenRuns
-                        )
-                        mergedPreviousIntoPersisted = !replyId.hasPrefix("reply-")
-                    }
-                }
-                if !mergedPreviousIntoPersisted {
-                    recordUnsettledPriorRun(previous, for: chatJid)
-                }
+                settleSupersededReducer(&reducer, previousRunId: previous, chatJid: chatJid)
+                settledPrevious = true
                 reducer.reset()
+                clearPreRunPersistedBaseline(for: chatJid)
+                store.unmatchedAssistantMessageIdBySessionKey[chatJid] = nil
+            } else if shouldResetUntaggedPriorStream {
+                settleSupersededReducer(
+                    &reducer,
+                    previousRunId: nil,
+                    chatJid: chatJid,
+                    allowPreExistingPersisted: allowPreExistingResidue
+                )
+                settledPrevious = true
+                reducer.reset()
+                clearPreRunPersistedBaseline(for: chatJid)
                 store.unmatchedAssistantMessageIdBySessionKey[chatJid] = nil
             } else if previous == nil, reducer.isInterrupted {
                 recordUnsettledPriorRun(nil, for: chatJid)
             }
             removeUnsettledPriorRun(runId, for: chatJid)
+        } else if shouldResetPreviousForExplicitUntaggedStart {
+            settleSupersededReducer(
+                &reducer,
+                previousRunId: previous,
+                chatJid: chatJid,
+                allowPreExistingPersisted: allowPreExistingResidue
+            )
+            settledPrevious = true
+            reducer.reset()
+            clearPreRunPersistedBaseline(for: chatJid)
+            store.unmatchedAssistantMessageIdBySessionKey[chatJid] = nil
         }
         if !reducer.isStreaming {
             store.unmatchedAssistantMessageIdBySessionKey[chatJid] = nil
             store.stoppingSessionKeys.remove(chatJid)
             if runId == nil {
                 // Starting a distinct untagged turn must clear any previous tagged run ownership.
-                if let previous, !previous.isEmpty {
+                if !settledPrevious, let previous, !previous.isEmpty {
                     recordUnsettledPriorRun(previous, for: chatJid)
                 }
                 store.activeRunIdBySessionKey[chatJid] = nil
@@ -286,8 +346,20 @@ extension SocketEventProjector {
             store.sharedData.systemAcknowledgedFailureAt.removeValue(forKey: chatJid)
             store.sharedData.systemUnreadCompletedAt.removeValue(forKey: chatJid)
             reducer.reset()
-            reducer.start()
-        } else if let runId { store.sharedData.systemLastRunIDs[chatJid] = runId }
+            capturePreRunPersistedBaseline(for: chatJid)
+            reducer.start(startedAt: store.now())
+        } else {
+            if let runId { store.sharedData.systemLastRunIDs[chatJid] = runId }
+            if fromExplicitRunStarted || runId != nil,
+               let baseline = store.sharedData.threadLedger.preRunPersistedBaselineBySessionKey[chatJid],
+               !baseline.startedExplicitly {
+                store.sharedData.threadLedger.preRunPersistedBaselineBySessionKey[chatJid] = .init(
+                    persistedIds: baseline.persistedIds,
+                    wasServerConfirmed: baseline.wasServerConfirmed,
+                    startedExplicitly: true
+                )
+            }
+        }
         store.reducerBySessionKey[chatJid] = reducer
     }
 
@@ -440,6 +512,7 @@ extension SocketEventProjector {
                 )
             }
             reducer.reset()
+            clearPreRunPersistedBaseline(for: key)
             store.sharedData.reducerOwnerRunIdBySessionKey.removeValue(forKey: key)
             store.reducerBySessionKey[key] = reducer
         } else if !(store.reducerBySessionKey[key]?.isStreaming == true),
@@ -477,7 +550,8 @@ extension SocketEventProjector {
         runId: String?,
         steps: [StreamingStep]?,
         workflowRuns: [WorkflowRunSnapshot]? = nil,
-        allowFrozenFallback: Bool = true
+        allowFrozenFallback: Bool = true,
+        inheritCurrentRunBaseline: Bool = true
     ) -> String {
         let runId = Self.normalizedRunId(runId)
         let resolvedWorkflowRuns: [WorkflowRunSnapshot]?
@@ -497,9 +571,10 @@ extension SocketEventProjector {
             resolvedWorkflowRuns = workflowRuns
             resolvedRunId = runId
         }
+        let existingBefore = store.messagesBySessionKey[key] ?? []
         let result = ChatMessageReconciler.reconcileAgentReply(
             chatJid: key, text: text, runId: resolvedRunId, steps: steps, workflowRuns: resolvedWorkflowRuns,
-            into: store.messagesBySessionKey[key] ?? [],
+            into: existingBefore,
             unmatchedAssistantMessageId: store.unmatchedAssistantMessageIdBySessionKey[key]
         )
         if let replacement = result.replacedErrorId { applyErrorIDReplacements([replacement]) }
@@ -514,6 +589,22 @@ extension SocketEventProjector {
         case let .mergedIntoUnmatched(existingId):
             return existingId
         case let .updatedExistingSynthetic(id), let .appendedSynthetic(id):
+            if inheritCurrentRunBaseline,
+               let baseline = store.sharedData.threadLedger.preRunPersistedBaselineBySessionKey[key] {
+                var excludedIds = baseline.persistedIds
+                if !baseline.wasServerConfirmed,
+                   let runStartedAt = store.reducerBySessionKey[key]?.runStartedAt {
+                    for msg in existingBefore where !msg.id.hasPrefix("reply-") {
+                        if let msgDate = HCISO8601.date(from: msg.displayTimestamp),
+                           msgDate.timeIntervalSince1970 < runStartedAt.timeIntervalSince1970 - 1.0 {
+                            excludedIds.insert(msg.id)
+                        }
+                    }
+                }
+                if !excludedIds.isEmpty {
+                    store.sharedData.threadLedger.recordSyntheticPreRunPersistedIds(excludedIds, for: id, in: key)
+                }
+            }
             return id
         }
     }

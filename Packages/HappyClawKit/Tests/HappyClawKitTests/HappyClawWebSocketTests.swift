@@ -1117,4 +1117,87 @@ struct HappyClawWebSocketTests {
         #expect(created.withLock { $0 } == 3)
         await client.disconnect()
     }
+
+    @Test("Unrecognized sequenced WS frames emit cursor-advancing placeholders on frames() while malformed durable frames stay gaps")
+    func unrecognizedSequencedFramesAdvanceCursorWithoutFakingDurableFrames() async throws {
+        let script = MockWebSocketScript(attempts: [
+            .init(openError: nil, messages: [
+                .text(#"{"type":"run_started","chatJid":"web:w1#agent:s1","run_id":"r1","seq":1}"#),
+                .text(#"{"type":"future_server_telemetry","chatJid":"web:w1#agent:s1","seq":2}"#),
+                .text(#"{"type":"new_message","seq":3}"#), // malformed durable frame must NOT silently advance
+                .text(#"{"type":"message_trace","chatJid":"web:w1#agent:s1","seq":4}"#), // malformed persistent frame stays gap
+                .text(#"{"type":"stream_event","chatJid":"web:w1#agent:s1","event":{"eventType":"text_delta","text":"hi","runId":"r1"},"seq":5}"#),
+                .text(#"{"type":"run_finished","chatJid":"web:w1#agent:s1","run_id":"r1","seq":6}"#),
+            ], receiveError: nil),
+        ])
+        let client = HappyClawWebSocketClient(
+            baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig",
+            transportFactory: { ScriptedTransport(request: $0, script: script) },
+            sleepHandler: { await script.recordBackoff($0) }
+        )
+
+        let stream = await client.frames()
+        var received: [HappyClawSocketFrame] = []
+        for await frame in stream {
+            if frame.seq != nil { received.append(frame) }
+            if case .runFinished = frame.event {
+                await client.disconnect()
+                break
+            }
+        }
+        #expect(received.map(\.seq) == [1, 2, 5, 6])
+        if case let .runStarted(_, runId) = received[0].event {
+            #expect(runId == "r1")
+        } else {
+            Issue.record("Expected .runStarted at seq 1, got \(received[0].event)")
+        }
+        if case let .ignoredSequencedFrame(type) = received[1].event {
+            #expect(type == "future_server_telemetry")
+        } else {
+            Issue.record("Expected .ignoredSequencedFrame at seq 2, got \(received[1].event)")
+        }
+        if case let .streamEvent(_, payload) = received[2].event {
+            #expect(payload.runId == "r1")
+        } else {
+            Issue.record("Expected .streamEvent at seq 5, got \(received[2].event)")
+        }
+        if case let .runFinished(_, runId) = received[3].event {
+            #expect(runId == "r1")
+        } else {
+            Issue.record("Expected .runFinished at seq 6, got \(received[3].event)")
+        }
+
+        // Legacy events() stream filters out cursor-only placeholders.
+        let script2 = MockWebSocketScript(attempts: [
+            .init(openError: nil, messages: [
+                .text(#"{"type":"future_server_telemetry","seq":10}"#),
+                .text(#"{"type":"run_finished","chatJid":"web:w1#agent:s1","runId":"r1","seq":11}"#),
+            ], receiveError: nil),
+        ])
+        let client2 = HappyClawWebSocketClient(
+            baseURL: URL(string: "https://claw.example.com")!, sessionToken: "tok.sig",
+            transportFactory: { ScriptedTransport(request: $0, script: script2) },
+            sleepHandler: { await script2.recordBackoff($0) }
+        )
+        var events: [HappyClawSocketEvent] = []
+        for await ev in await client2.events() {
+            if case .connected = ev { continue }
+            events.append(ev)
+            if case .runFinished = ev {
+                await client2.disconnect()
+                break
+            }
+        }
+        #expect(events.count == 1)
+
+        // Nested subagent stream_event without outer runId must NOT inherit inner event.runId as main runId.
+        let nestedRaw = #"{"type":"stream_event","chatJid":"web:w1#agent:s1","event":{"eventType":"text_delta","text":"child","isNested":true,"parentToolUseId":"tu-child","runId":"sub-run-99"}}"#
+        if case let .streamEvent(_, payload) = HappyClawWebSocketClient.parseFrame(nestedRaw) {
+            #expect(payload.isNested == true)
+            #expect(payload.parentToolUseId == "tu-child")
+            #expect(payload.runId == nil)
+        } else {
+            Issue.record("Expected .streamEvent for nested frame")
+        }
+    }
 }

@@ -54,4 +54,34 @@ extension HappyClawWebSocketClient {
         let seq = (json["seq"] as? Int).flatMap { $0 > 0 ? Int64($0) : nil }
         return HappyClawSocketFrame(event: event, seq: seq, streamId: streamId)
     }
+
+    /// Durable and handshake frame types whose parse failure must NOT silently advance the
+    /// `EventRouter` cursor (leaving the gap intact triggers REST recovery instead).
+    private static let nonIgnorableSequencedTypes: Set<String> = [
+        "ws_resume_ack",
+        "new_message",
+        "message_deleted",
+        "message_trace",
+        "agent_reply",
+        "run_finished",
+        "agent_error",
+        "agent_status",
+    ]
+
+    /// Builds a lightweight cursor-advancing frame when the server sends a sequenced (`seq > 0`)
+    /// frame that `parseFrame` does not handle (e.g. a newly introduced server broadcast type).
+    static func makeIgnoredSequencedFrame(raw: String, streamId: String?) -> HappyClawSocketFrame? {
+        guard let data = raw.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let seq = (json["seq"] as? Int).flatMap({ $0 > 0 ? Int64($0) : nil }) else {
+            return nil
+        }
+        let type = (json["type"] as? String) ?? ""
+        guard !nonIgnorableSequencedTypes.contains(type) else { return nil }
+        return HappyClawSocketFrame(
+            event: .ignoredSequencedFrame(type: type),
+            seq: seq,
+            streamId: streamId
+        )
+    }
 }
