@@ -200,9 +200,176 @@ public final class HCPerformanceReportStore: @unchecked Sendable {
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .iso8601
             guard let data = try? encoder.encode(snapshot) else { return }
-            let fm = FileManager.default
-            try? fm.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? data.write(to: fileURL, options: .atomic)
+        let fm = FileManager.default
+        try? fm.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: fileURL, options: .atomic)
+        }
+    }
+}
+
+// MARK: - Slow Operation Batch Sampler (>= 16ms, 60s Window Dedup, Redacted)
+
+/// One aggregated slow-operation sample captured over a 60-second deduplication window.
+public struct HCSlowOperationSample: Codable, Sendable, Equatable {
+    public let operation: String
+    public let durationMs: Int
+    public let maxDurationMs: Int
+    public let count: Int
+    public let detail: String?
+    public let windowStartedAt: Date
+    public let lastSeenAt: Date
+
+    public init(
+        operation: String,
+        durationMs: Int,
+        maxDurationMs: Int,
+        count: Int,
+        detail: String?,
+        windowStartedAt: Date,
+        lastSeenAt: Date
+    ) {
+        self.operation = operation
+        self.durationMs = durationMs
+        self.maxDurationMs = maxDurationMs
+        self.count = count
+        self.detail = detail
+        self.windowStartedAt = windowStartedAt
+        self.lastSeenAt = lastSeenAt
+    }
+
+    public var formatted: String {
+        let suffix = detail.map { " — \($0)" } ?? ""
+        return "[\(lastSeenAt.formatted(.iso8601))] \(operation) last=\(durationMs)ms max=\(maxDurationMs)ms count=\(count)\(suffix)"
+    }
+}
+
+/// Lightweight, thread-safe slow-operation recorder for cache reads, disk writes, and Markdown
+/// rendering (`>= 16ms`). Coalesces repeated hits per operation key within a 60-second window and
+/// strictly redacts secrets so diagnostic logs and bundles stay compact and privacy-safe.
+public final class HCSlowOperationRecorder: @unchecked Sendable {
+    public static let shared = HCSlowOperationRecorder()
+    public static let defaultThresholdMs = 16
+    public static let defaultWindowSeconds: TimeInterval = 60
+    public static let defaultMaxSamples = 64
+
+    private struct WindowBucket {
+        var sample: HCSlowOperationSample
+    }
+
+    private let lock = NSLock()
+    private let thresholdMs: Int
+    private let windowSeconds: TimeInterval
+    private let maxSamples: Int
+    private let now: @Sendable () -> Date
+    private var activeWindows: [String: WindowBucket] = [:]
+    private var history: [HCSlowOperationSample] = []
+
+    public init(
+        thresholdMs: Int = defaultThresholdMs,
+        windowSeconds: TimeInterval = defaultWindowSeconds,
+        maxSamples: Int = defaultMaxSamples,
+        now: @escaping @Sendable () -> Date = Date.init
+    ) {
+        self.thresholdMs = max(1, thresholdMs)
+        self.windowSeconds = max(1, windowSeconds)
+        self.maxSamples = max(4, maxSamples)
+        self.now = now
+    }
+
+    /// Records a slow operation when `durationMs >= thresholdMs`.
+    ///
+    /// - Returns: `true` if a new 60-second window opened (caller may emit one rate-limited log),
+    ///   `false` if below threshold or deduplicated into the active window.
+    @discardableResult
+    public func record(operation: String, durationMs: Int, detail: String? = nil) -> Bool {
+        guard durationMs >= thresholdMs else { return false }
+        let safeOp = HCDiagnosticsLog.redactSecrets(String(operation.prefix(80)))
+        let safeDetail = detail.flatMap { raw -> String? in
+            let redacted = HCDiagnosticsLog.redactSecrets(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+            return redacted.isEmpty ? nil : String(redacted.prefix(160))
+        }
+        let key = safeDetail.map { "\(safeOp)|\($0)" } ?? safeOp
+        let timestamp = now()
+
+        return lock.withLock {
+            if let existing = activeWindows[key] {
+                let elapsed = timestamp.timeIntervalSince(existing.sample.windowStartedAt)
+                if elapsed >= 0, elapsed < windowSeconds {
+                    let merged = HCSlowOperationSample(
+                        operation: existing.sample.operation,
+                        durationMs: durationMs,
+                        maxDurationMs: max(existing.sample.maxDurationMs, durationMs),
+                        count: existing.sample.count + 1,
+                        detail: existing.sample.detail,
+                        windowStartedAt: existing.sample.windowStartedAt,
+                        lastSeenAt: timestamp
+                    )
+                    activeWindows[key] = WindowBucket(sample: merged)
+                    return false
+                }
+                appendHistoryLocked(existing.sample)
+            }
+
+            let fresh = HCSlowOperationSample(
+                operation: safeOp,
+                durationMs: durationMs,
+                maxDurationMs: durationMs,
+                count: 1,
+                detail: safeDetail,
+                windowStartedAt: timestamp,
+                lastSeenAt: timestamp
+            )
+            activeWindows[key] = WindowBucket(sample: fresh)
+            pruneExpiredWindowsLocked(now: timestamp)
+            return true
+        }
+    }
+
+    /// Returns all active and historical slow-operation samples, newest first.
+    public func snapshot() -> [HCSlowOperationSample] {
+        lock.withLock {
+            let combined = Array(activeWindows.values.map(\.sample)) + history
+            return combined
+                .sorted { $0.lastSeenAt > $1.lastSeenAt }
+                .prefix(maxSamples)
+                .map { $0 }
+        }
+    }
+
+    public func formattedSummary(limit: Int = 20) -> String {
+        snapshot().prefix(limit).map(\.formatted).joined(separator: "\n")
+    }
+
+    public func reset() {
+        lock.withLock {
+            activeWindows.removeAll()
+            history.removeAll()
+        }
+    }
+
+    private func appendHistoryLocked(_ sample: HCSlowOperationSample) {
+        history.insert(sample, at: 0)
+        if history.count > maxSamples {
+            history.removeLast(history.count - maxSamples)
+        }
+    }
+
+    private func pruneExpiredWindowsLocked(now timestamp: Date) {
+        let expiredKeys = activeWindows.compactMap { key, bucket -> String? in
+            let elapsed = timestamp.timeIntervalSince(bucket.sample.windowStartedAt)
+            return (elapsed < 0 || elapsed >= windowSeconds) ? key : nil
+        }
+        for key in expiredKeys {
+            if let removed = activeWindows.removeValue(forKey: key) {
+                appendHistoryLocked(removed.sample)
+            }
+        }
+        if activeWindows.count > maxSamples {
+            let overflow = activeWindows.sorted { $0.value.sample.lastSeenAt < $1.value.sample.lastSeenAt }
+            for (key, bucket) in overflow.prefix(activeWindows.count - maxSamples) {
+                activeWindows.removeValue(forKey: key)
+                appendHistoryLocked(bucket.sample)
+            }
         }
     }
 }

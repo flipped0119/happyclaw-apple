@@ -114,7 +114,7 @@ final class WorkspaceMemoryScreenModel {
                 query: query,
                 forceFresh: forceFresh
             )
-            guard requestID == request, target == currentTarget,
+            guard !Task.isCancelled, requestID == request, target == currentTarget,
                   Target(account: account, workspaceJid: currentTarget.workspaceJid) == currentTarget,
                   account.taskScope.isActive else { return }
             var seen = Set<String>()
@@ -123,6 +123,7 @@ final class WorkspaceMemoryScreenModel {
         } catch is CancellationError {
             return
         } catch {
+            if Task.isCancelled || (error as? URLError)?.code == .cancelled { return }
             guard requestID == request, target == currentTarget,
                   Target(account: account, workspaceJid: currentTarget.workspaceJid) == currentTarget,
                   account.taskScope.isActive else { return }
@@ -176,6 +177,7 @@ final class WorkspaceMemoryScreenModel {
         } catch is CancellationError {
             return
         } catch {
+            if Task.isCancelled || (error as? URLError)?.code == .cancelled { return }
             guard dreamRequestID == request, target == currentTarget,
                   Target(account: account, workspaceJid: currentTarget.workspaceJid) == currentTarget,
                   account.taskScope.isActive else { return }
@@ -346,6 +348,7 @@ final class WorkspaceMemoryScreenModel {
         } catch is CancellationError {
             return
         } catch {
+            if Task.isCancelled || (error as? URLError)?.code == .cancelled { return }
             guard isSameMutationTarget() else { return }
             switch MemoryDreamActionError.from(error) {
             case .unsupportedOrForbidden(503):

@@ -238,6 +238,13 @@ public final class HCCrashDiagnosticsCenter: NSObject, @unchecked Sendable {
             for report in stalls.prefix(20) { lines.append(report.formatted) }
         }
 
+        let slowOps = HCSlowOperationRecorder.shared.snapshot()
+        if !slowOps.isEmpty {
+            lines.append("")
+            lines.append("=== Slow Operations >= \(HCSlowOperationRecorder.defaultThresholdMs)ms (\(slowOps.count)) ===")
+            for sample in slowOps.prefix(20) { lines.append(sample.formatted) }
+        }
+
         lines.append("")
         lines.append("=== Recent Redacted Client Logs ===")
         let liveLogs = HCDiagnosticsLog.shared.formattedReport(limit: 150)
@@ -301,6 +308,68 @@ public final class HCCrashDiagnosticsCenter: NSObject, @unchecked Sendable {
         }
     }
 
+    /// Returns `true` when a MetricKit daily metric payload carries zero duration or no actual
+    /// metric sections beyond metadata boilerplate (so empty daily deliveries never pollute logs/disk).
+    public static func isEmptyMetricPayloadJSON(
+        _ data: Data,
+        timeStampBegin: Date,
+        timeStampEnd: Date
+    ) -> Bool {
+        guard timeStampEnd.timeIntervalSince(timeStampBegin) > 0, !data.isEmpty else {
+            return true
+        }
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return true
+        }
+        let metadataKeys: Set<String> = [
+            "timeStampBegin",
+            "timeStampEnd",
+            "metaData",
+            "appVersion",
+            "includesMultipleApplicationVersions",
+            "latestApplicationVersion",
+        ]
+        for (key, value) in object where !metadataKeys.contains(key) {
+            if value is NSNull { continue }
+            if let dict = value as? [String: Any], dict.isEmpty { continue }
+            if let array = value as? [Any], array.isEmpty { continue }
+            return false
+        }
+        return true
+    }
+
+    /// Returns `true` when a MetricKit diagnostic payload contains no crashes, hangs, CPU, or disk diagnostics.
+    public static func isEmptyDiagnosticPayload(
+        hasCrashes: Bool,
+        hasHangs: Bool,
+        hasCPU: Bool,
+        hasDiskWrites: Bool
+    ) -> Bool {
+        !hasCrashes && !hasHangs && !hasCPU && !hasDiskWrites
+    }
+
+    /// Ingests a MetricKit daily metric payload JSON, dropping empty payloads before touching logs/disk.
+    /// - Returns: `true` when non-empty metrics were recorded; `false` when filtered out as empty.
+    @discardableResult
+    public func ingestDailyMetricPayloadJSON(
+        _ data: Data,
+        timeStampBegin: Date,
+        timeStampEnd: Date,
+        log: HCDiagnosticsLog = .shared
+    ) -> Bool {
+        guard !Self.isEmptyMetricPayloadJSON(data, timeStampBegin: timeStampBegin, timeStampEnd: timeStampEnd) else {
+            return false
+        }
+        let durationSeconds = max(0, Int(timeStampEnd.timeIntervalSince(timeStampBegin)))
+        log.record(
+            category: .app,
+            level: .info,
+            title: "MetricKit 日报指标已接收",
+            detail: "window=\(durationSeconds)s bytes=\(data.count)"
+        )
+        return true
+    }
+
     private static func currentAppVersion() -> String {
         let short = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.4.0"
         let build = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "1"
@@ -310,8 +379,29 @@ public final class HCCrashDiagnosticsCenter: NSObject, @unchecked Sendable {
 
 #if canImport(MetricKit)
 extension HCCrashDiagnosticsCenter: MXMetricManagerSubscriber {
+    public func didReceive(_ payloads: [MXMetricPayload]) {
+        for payload in payloads {
+            _ = ingestDailyMetricPayloadJSON(
+                payload.jsonRepresentation(),
+                timeStampBegin: payload.timeStampBegin,
+                timeStampEnd: payload.timeStampEnd
+            )
+        }
+    }
+
     public func didReceive(_ payloads: [MXDiagnosticPayload]) {
         for payload in payloads {
+            let hasCrashes = !(payload.crashDiagnostics ?? []).isEmpty
+            let hasHangs = !(payload.hangDiagnostics ?? []).isEmpty
+            let hasCPU = !(payload.cpuExceptionDiagnostics ?? []).isEmpty
+            let hasDiskWrites = !(payload.diskWriteExceptionDiagnostics ?? []).isEmpty
+            guard !Self.isEmptyDiagnosticPayload(
+                hasCrashes: hasCrashes,
+                hasHangs: hasHangs,
+                hasCPU: hasCPU,
+                hasDiskWrites: hasDiskWrites
+            ) else { continue }
+
             recordPerformanceDiagnostics(in: payload)
             guard let crashes = payload.crashDiagnostics, !crashes.isEmpty else { continue }
             for crash in crashes {

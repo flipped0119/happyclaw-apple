@@ -1,8 +1,10 @@
+import Foundation
 import Observation
 import HappyClawKit
 import HappyClawSession
 
 /// 详情与历史分页只存在于打开该条记忆的页面，错误和加载状态不跨窗口共享。
+/// 使用单调请求代际号防止晚到响应覆写最新状态，并在任务取消时静默收口。
 @MainActor
 @Observable
 final class WorkspaceMemoryDetailScreenModel {
@@ -16,6 +18,8 @@ final class WorkspaceMemoryDetailScreenModel {
     private(set) var versionsError: String?
     private(set) var isLoadingItem = false
     private(set) var isLoadingVersions = false
+    @ObservationIgnored private var itemGeneration: UInt64 = 0
+    @ObservationIgnored private var versionsGeneration: UInt64 = 0
 
     init(item: WorkspaceMemoryItem, workspaceJid: String, accountID: AccountSessionID) {
         self.item = item
@@ -24,31 +28,52 @@ final class WorkspaceMemoryDetailScreenModel {
         self.accountID = accountID
     }
 
-    func reload(for account: AccountSession) async {
-        guard canUse(account), !isLoadingItem else { return }
+    /// 离页或放弃当前加载时推进代际号，使所有在途响应失效。
+    func cancelPending() {
+        itemGeneration &+= 1
+        versionsGeneration &+= 1
+        isLoadingItem = false
+        isLoadingVersions = false
+    }
+
+    func reload(for account: AccountSession, force: Bool = false) async {
+        guard !Task.isCancelled, canUse(account), (force || !isLoadingItem) else { return }
+        itemGeneration &+= 1
+        let generation = itemGeneration
         isLoadingItem = true
         itemError = nil
-        defer { isLoadingItem = false }
+        defer {
+            if itemGeneration == generation {
+                isLoadingItem = false
+            }
+        }
         do {
-            let current = try await account.readMemoryDetail(workspaceJid: workspaceJid, itemId: itemId)
-            guard canUse(account) else { return }
+            let current = try await account.readMemoryDetail(workspaceJid: workspaceJid, itemId: itemId, forceFresh: force)
+            guard !Task.isCancelled, itemGeneration == generation, canUse(account) else { return }
             item = current
         } catch is CancellationError {
             return
         } catch {
-            guard canUse(account) else { return }
+            if Task.isCancelled || Self.isCancellationError(error) { return }
+            guard itemGeneration == generation, canUse(account) else { return }
             itemError = "加载记忆详情失败：\(error.localizedDescription)"
         }
     }
 
-    func loadVersions(for account: AccountSession, cursor: String? = nil) async {
-        guard canUse(account), !isLoadingVersions else { return }
+    func loadVersions(for account: AccountSession, cursor: String? = nil, force: Bool = false) async {
+        guard !Task.isCancelled, canUse(account), (force || !isLoadingVersions) else { return }
+        versionsGeneration &+= 1
+        let generation = versionsGeneration
         isLoadingVersions = true
         versionsError = nil
-        defer { isLoadingVersions = false }
+        defer {
+            if versionsGeneration == generation {
+                isLoadingVersions = false
+            }
+        }
         do {
-            let page = try await account.readMemoryVersions(workspaceJid: workspaceJid, itemId: itemId, cursor: cursor)
-            guard canUse(account) else { return }
+            let page = try await account.readMemoryVersions(workspaceJid: workspaceJid, itemId: itemId, cursor: cursor, forceFresh: force)
+            guard !Task.isCancelled, versionsGeneration == generation, canUse(account) else { return }
             let combined = (cursor == nil ? [] : versions) + page.versions
             var seen = Set<Int>()
             versions = combined.filter { seen.insert($0.revision).inserted }
@@ -56,12 +81,19 @@ final class WorkspaceMemoryDetailScreenModel {
         } catch is CancellationError {
             return
         } catch {
-            guard canUse(account) else { return }
+            if Task.isCancelled || Self.isCancellationError(error) { return }
+            guard versionsGeneration == generation, canUse(account) else { return }
             versionsError = "加载记忆历史失败：\(error.localizedDescription)"
         }
     }
 
     private func canUse(_ account: AccountSession) -> Bool {
         account.id == accountID && !account.isClosed && account.taskScope.isActive
+    }
+
+    private static func isCancellationError(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        return false
     }
 }

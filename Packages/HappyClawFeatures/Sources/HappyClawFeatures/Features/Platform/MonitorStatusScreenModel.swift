@@ -45,7 +45,8 @@ final class MonitorStatusScreenModel {
         } catch is CancellationError {
             return
         } catch {
-            guard !Task.isCancelled, requestID == request, account.taskScope.isActive, !account.isClosed else { return }
+            if Task.isCancelled || (error as? URLError)?.code == .cancelled { return }
+            guard requestID == request, account.taskScope.isActive, !account.isClosed else { return }
             if let apiError = error as? HappyClawAPIError,
                apiError.knownCode?.isMissingRouteCode == true ||
                apiError.statusCode == 403 || apiError.statusCode == 404 || apiError.statusCode == 405 {

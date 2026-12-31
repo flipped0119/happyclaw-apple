@@ -58,6 +58,7 @@ public actor HappyClawAPIClient {
     let transport: any HTTPTransport
     let decoder: JSONDecoder
     private let enableResponseCache: Bool
+    private var enableTraceParent: Bool
     let pendingCacheInvalidations = PendingCacheInvalidationQueue()
     private var cacheGeneration: UInt64 = 0
     private var inFlightGets: [String: InFlightGET] = [:]
@@ -76,28 +77,34 @@ public actor HappyClawAPIClient {
         baseURL: URL,
         sessionToken: String? = nil,
         transport: any HTTPTransport,
-        enableResponseCache: Bool = false
+        enableResponseCache: Bool = false,
+        enableTraceParent: Bool = false
     ) {
         self.baseURL = baseURL
         self.sessionToken = sessionToken
         self.transport = transport
         self.decoder = JSONDecoder()
         self.enableResponseCache = enableResponseCache
+        self.enableTraceParent = enableTraceParent
     }
 
     public init(
         baseURL: URL,
         sessionToken: String? = nil,
         session: URLSession = HappyClawAPIClient.defaultSession,
-        enableResponseCache: Bool? = nil
+        enableResponseCache: Bool? = nil,
+        enableTraceParent: Bool = false
     ) {
         self.init(
             baseURL: baseURL,
             sessionToken: sessionToken,
             transport: URLSessionHTTPTransport(session: session),
-            enableResponseCache: enableResponseCache ?? (session === Self.defaultSession)
+            enableResponseCache: enableResponseCache ?? (session === Self.defaultSession),
+            enableTraceParent: enableTraceParent
         )
     }
+
+    public func setTraceParentEnabled(_ enabled: Bool) { enableTraceParent = enabled }
 
     public func setSessionToken(_ token: String?) {
         self.sessionToken = token
@@ -882,6 +889,7 @@ public actor HappyClawAPIClient {
         for (key, value) in extraHeaders {
             urlRequest.setValue(value, forHTTPHeaderField: key)
         }
+        HCW3CTraceContext.applyIfEnabled(enableTraceParent, to: &urlRequest)
 
         drainPendingCacheInvalidations()
         let bypassCacheAndCoalescing = !extraHeaders.isEmpty

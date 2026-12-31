@@ -1,0 +1,164 @@
+import Foundation
+import HappyClawCore
+import HappyClawKit
+import Testing
+@testable import HappyClawFeatures
+
+private struct StaleGuardCredentials: CredentialStoring {
+    func load() -> ServerCredentials? { nil }
+    func save(_ credentials: ServerCredentials) throws {}
+    func clear() {}
+}
+
+@Suite("Settings & Memory Stale-Response & Cancellation Guards", .timeLimit(.minutes(1)))
+@MainActor
+struct SettingsAndMemoryStaleCancellationTests {
+    private func makeAccount(transport: StubHTTPTransport, defaults: UserDefaults) throws -> AccountSession {
+        let url = try #require(URL(string: "https://stale-guard.example.com"))
+        let store = AppStore(
+            keychain: StaleGuardCredentials(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            httpTransport: transport,
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.apiClient = HappyClawAPIClient(baseURL: url, sessionToken: "fixture", transport: transport)
+        return AccountSession(transports: store.transports, store: store)
+    }
+
+    @Test("WorkspaceMemoryDetailScreenModel ignores late superseded reload and stays silent on cancellation")
+    func memoryDetailStaleReloadAndCancellation() async throws {
+        let suite = "hc-memory-detail-stale-\(UUID())"
+        let defaults = try #require(TestDefaults.suite(named: suite))
+        let firstStarted = AsyncStream.makeStream(of: Void.self)
+        let releaseFirst = AsyncStream.makeStream(of: Void.self)
+        defer {
+            firstStarted.continuation.finish()
+            releaseFirst.continuation.finish()
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        let callCount = LockedBox(0)
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { _ in
+            let index = callCount.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            if index == 1 {
+                firstStarted.continuation.yield(())
+                for await _ in releaseFirst.stream { break }
+                return (200, #"{"item":{"id":"mem-1","title":"Stale Old Title","content":"old","revision":1}}"#)
+            }
+            return (200, #"{"item":{"id":"mem-1","title":"Fresh New Title","content":"new","revision":2}}"#)
+        }
+
+        let account = try makeAccount(transport: transport, defaults: defaults)
+        let initial = WorkspaceMemoryItem(id: "mem-1", kind: .fact, title: "Initial", content: "v0", revision: 0)
+        let model = WorkspaceMemoryDetailScreenModel(item: initial, workspaceJid: "web:alpha", accountID: account.id)
+
+        // Start request #1 (slow), wait until it is in flight, then supersede with forced request #2
+        let firstTask = Task { await model.reload(for: account) }
+        var startedIter = firstStarted.stream.makeAsyncIterator()
+        try #require(await startedIter.next() != nil)
+
+        await model.reload(for: account, force: true)
+        #expect(model.item.title == "Fresh New Title")
+        #expect(model.item.revision == 2)
+        #expect(!model.isLoadingItem)
+
+        // Now release slow request #1: its stale payload must NOT overwrite the fresher revision
+        releaseFirst.continuation.finish()
+        await firstTask.value
+        #expect(model.item.title == "Fresh New Title")
+        #expect(model.item.revision == 2)
+        #expect(model.itemError == nil)
+        #expect(!model.isLoadingItem)
+
+        // URLError(.cancelled) stays completely silent and clears loading state
+        transport.statusBodyHandler = { _ in throw URLError(.cancelled) }
+        await model.reload(for: account, force: true)
+        #expect(model.itemError == nil)
+        #expect(!model.isLoadingItem)
+        #expect(model.item.title == "Fresh New Title")
+    }
+
+    @Test("WorkspaceMemoryDetailScreenModel.loadVersions blocks stale pagination overwrite and silences URLError(.cancelled)")
+    func memoryDetailVersionsGenerationGuard() async throws {
+        let suite = "hc-memory-versions-stale-\(UUID())"
+        let defaults = try #require(TestDefaults.suite(named: suite))
+        let firstStarted = AsyncStream.makeStream(of: Void.self)
+        let releaseFirst = AsyncStream.makeStream(of: Void.self)
+        defer {
+            firstStarted.continuation.finish()
+            releaseFirst.continuation.finish()
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        let callCount = LockedBox(0)
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { _ in
+            let index = callCount.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            if index == 1 {
+                firstStarted.continuation.yield(())
+                for await _ in releaseFirst.stream { break }
+                return (200, #"{"versions":[{"id":"mem-1","title":"Stale","revision":1}],"nextCursor":"stale-cursor"}"#)
+            }
+            return (200, #"{"versions":[{"id":"mem-1","title":"Latest","revision":3}],"nextCursor":"fresh-cursor"}"#)
+        }
+
+        let account = try makeAccount(transport: transport, defaults: defaults)
+        let initial = WorkspaceMemoryItem(id: "mem-1", kind: .fact, title: "Initial", content: "v0", revision: 0)
+        let model = WorkspaceMemoryDetailScreenModel(item: initial, workspaceJid: "web:alpha", accountID: account.id)
+
+        let firstTask = Task { await model.loadVersions(for: account) }
+        var startedIter = firstStarted.stream.makeAsyncIterator()
+        try #require(await startedIter.next() != nil)
+
+        await model.loadVersions(for: account, force: true)
+        #expect(model.versions.map(\.revision) == [3])
+        #expect(model.nextCursor == "fresh-cursor")
+
+        releaseFirst.continuation.finish()
+        await firstTask.value
+        #expect(model.versions.map(\.revision) == [3])
+        #expect(model.nextCursor == "fresh-cursor")
+        #expect(model.versionsError == nil)
+
+        // URLError(.cancelled) stays silent
+        transport.statusBodyHandler = { _ in throw URLError(.cancelled) }
+        await model.loadVersions(for: account, force: true)
+        #expect(model.versionsError == nil)
+        #expect(!model.isLoadingVersions)
+    }
+
+    @Test("UsageSummaryScreenModel, MonitorStatusScreenModel, and WorkspaceMemoryScreenModel stay silent on URLError(.cancelled)")
+    func platformModelsSilentOnURLErrorCancelled() async throws {
+        let suite = "hc-platform-cancel-\(UUID())"
+        let defaults = try #require(TestDefaults.suite(named: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let transport = StubHTTPTransport()
+        transport.statusBodyHandler = { _ in throw URLError(.cancelled) }
+        let account = try makeAccount(transport: transport, defaults: defaults)
+
+        let usage = UsageSummaryScreenModel()
+        await usage.load(for: account, force: true)
+        #expect(usage.errorMessage == nil)
+        #expect(!usage.isLoading)
+
+        let monitor = MonitorStatusScreenModel()
+        await monitor.load(for: account, force: true)
+        #expect(monitor.errorMessage == nil)
+        #expect(!monitor.isLoading)
+
+        let memory = WorkspaceMemoryScreenModel()
+        await memory.load(for: account, workspaceJid: "web:alpha", force: true)
+        #expect(memory.errorMessage == nil)
+        #expect(!memory.isLoading)
+    }
+}
