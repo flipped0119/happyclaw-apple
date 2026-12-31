@@ -338,3 +338,44 @@ struct ThreadStateLedgerTests {
         #expect(ThreadStateLedger.decideSnapshotApplication(isGenuineFetch: false, hasLiveState: true, allowsCacheSeed: false) == .cacheMetadataOnly)
     }
 }
+
+extension ThreadStateLedgerTests {
+    @Test func paginatedHistoryMergesTwoThousandHeldRowsInOrder() {
+        var ledger = ThreadStateLedger()
+        let history = (0..<2000).map { msg("history-\($0)", ts: "01") }
+        let page = (0..<50).map { msg("page-\($0)", ts: "02") }
+        let previous = history + Array(page.prefix(1))
+        let start = ContinuousClock.now
+        let result = ledger.reconcileSnapshot(
+            prev: previous, snapshot: page, requestedAt: Date(), for: sessionA, hasMore: true
+        )
+        let elapsed = start.duration(to: .now)
+        #expect(elapsed < .seconds(2))
+        #expect(result.messages.count == 2050)
+        #expect(result.messages.map(\.id) == (history + page).map(\.id))
+        #expect(result.dropped.isEmpty)
+    }
+
+    @Test func heldRowsUseEchoSendKeyAndIdAnchorsBeforeStableSort() {
+        var ledger = ThreadStateLedger()
+        ledger.addTombstone("deleted", for: sessionA)
+        let previous = [
+            msg("a", ts: "02"), msg("pending-1", ts: "02", deliveryStatus: "sending"),
+            msg("b", ts: "02"), msg("deleted", ts: "02"),
+            msg("reply-old", ts: "02", isFromMe: true, deliveryRunId: "run"),
+            msg("c", ts: "02"), msg("c", ts: "02"), msg("anchor", ts: "02"),
+            msg("pending-tail", ts: "02", deliveryStatus: "failed")
+        ]
+        let page = [
+            msg("anchor", ts: "02"), msg("echo", ts: "02", clientMessageId: "pending-1"),
+            msg("deleted", ts: "02"), msg("server", ts: "02", isFromMe: true, deliveryRunId: "run"),
+            msg("earlier", ts: "01"), msg("anchor", content: "latest", ts: "02")
+        ]
+        let result = ledger.reconcileSnapshot(
+            prev: previous, snapshot: page, requestedAt: Date(), for: sessionA, hasMore: false,
+            extraInFlightLiveIds: ["a", "b", "c"]
+        )
+        #expect(result.messages.map(\.id) == ["earlier", "c", "anchor", "a", "echo", "b", "server", "pending-tail"])
+        #expect(result.messages.first { $0.id == "anchor" }?.content == "latest")
+    }
+}

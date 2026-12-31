@@ -560,12 +560,11 @@ extension AppStore {
             guard (authoritativeMessageReconcileGenBySessionKey[key] ?? 0) == reconcileGen else { return }
             let existing = messagesBySessionKey[key] ?? []
             let existingIds = Set(existing.map(\.id))
-            let older = page.messages.filter {
-                !existingIds.contains($0.id) && !sharedData.threadLedger.isTombstoned($0.id, for: key)
-            }
+            let persisted = page.messages.filter { !sharedData.threadLedger.isTombstoned($0.id, for: key) }
+            let older = persisted.filter { !existingIds.contains($0.id) }
             messagesBySessionKey[key] = older + existing
             hasMoreMessagesBySessionKey[key] = page.hasMore && !older.isEmpty
-            activeEventRouter.enqueueMessagesPageCommit(sessionKey: key, messages: page.messages)
+            activeEventRouter.enqueueMessagesPageCommit(sessionKey: key, messages: persisted)
         } catch {
             guard scope.isActive else { return }
             chatError = error.localizedDescription

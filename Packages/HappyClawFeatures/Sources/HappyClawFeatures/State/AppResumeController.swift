@@ -717,18 +717,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
         }()
 
         if let page = await pageResult, live() {
-            // An empty page never wipes confirmed live messages; it still replaces disk-cache placeholders.
-            if !page.messages.isEmpty || !(store.cachePlaceholderIdsBySessionKey[key]?.isEmpty ?? true) {
-                store.reconcileLatestMessagesPage(
-                    fresh: page.messages,
-                    hasMore: page.hasMore,
-                    for: key,
-                    startedAtLiveGen: liveGen,
-                    ticket: fetchTicket
-                )
-            }
-            // Only a latest page that was actually applied (not stale, not cancelled) restarts the window.
-            if page.isLatestPage { clock.markApplied(key) }
+            applyResyncPage(page, for: key, store: store, liveGen: liveGen, ticket: fetchTicket, clock: clock)
         }
         if let items = await followUpsResult, let followUpTicket, live() {
             SocketEventProjector(store: store).applyFetchedFollowUps(items, ticket: followUpTicket, for: key)
@@ -736,5 +725,18 @@ final class AppStoreSyncExecutor: SyncExecuting {
         if let usage = await contextResult, live() {
             store.contextUsageBySessionKey[key] = usage
         }
+    }
+
+    static func applyResyncPage(
+        _ page: (messages: [ChatMessage], hasMore: Bool, isLatestPage: Bool),
+        for key: String, store: AppStore, liveGen: UInt64,
+        ticket: ThreadStateLedger.FetchTicket, clock: FullPageClock
+    ) {
+        // An empty page never wipes confirmed live messages, but replaces disk-cache placeholders.
+        guard !page.messages.isEmpty || !(store.cachePlaceholderIdsBySessionKey[key]?.isEmpty ?? true) else { return }
+        let result = SocketEventProjector(store: store).applyMessagesPage(
+            fresh: page.messages, hasMore: page.hasMore, for: key, startedAtLiveGen: liveGen, ticket: ticket
+        )
+        if page.isLatestPage && result.applied { clock.markApplied(key) }
     }
 }
