@@ -14,12 +14,13 @@ struct ChatActiveTodosStrip: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.hcScenePhase) private var scenePhase
+    var isKeyboardActive: Bool = false
     @State private var expansion = HCChatTodoPlanExpansionState()
 
     var body: some View {
         let todos = scene.activeTodos
         Group {
-            if !todos.isEmpty {
+            if !todos.isEmpty && !isKeyboardActive {
                 let summary = HCChatTodoPlanSummary(todos: todos)
                 let isExpanded = expansion.isExpanded(for: summary)
 

@@ -56,6 +56,7 @@ struct BackgroundWorkDockView: View {
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var isKeyboardActive: Bool = false
 
     @State private var model = BackgroundWorkDockModel()
     @State private var previewTarget: WorkItemPreviewTarget?
@@ -73,8 +74,10 @@ struct BackgroundWorkDockView: View {
         // Concrete zero-spacing VStack ensures `.background { BackgroundWorkDockObserver(...) }`
         // and lifecycle/dialog modifiers always mount even when `snapshot.isVisible == false`
         // (SwiftUI `Group` distributes modifiers to children and drops them when it has 0 children).
+        // Hide non-blocking secondary summary dock while keyboard is active to maximize reading space.
+        let showDockCard = snapshot.isVisible && (!isKeyboardActive || snapshot.summary.attention > 0)
         VStack(spacing: 0) {
-            if snapshot.isVisible {
+            if showDockCard {
                 dockCard(snapshot: snapshot, isExpanded: isExpanded)
                     .padding(.bottom, 6)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
