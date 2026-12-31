@@ -83,6 +83,9 @@ final class WorkItemsStore {
     }
     /// Bumps whenever `allItems` changes, so readers can cache derived indexes cheaply.
     private(set) var allItemsRevision: UInt64 = 0
+    /// Defensive marker bumped on `reset()` so a feed model reusing the same store instance
+    /// drops stale work-item cooldowns immediately (normal sign-out replaces the store instance).
+    private(set) var lastResetRevision: UInt64 = 0
 
     @ObservationIgnored private var reads: [String: Read] = [:]
     @ObservationIgnored private(set) var trailingTasks: [String: Task<Void, Never>] = [:]
@@ -258,6 +261,7 @@ final class WorkItemsStore {
         allItems = []
         cachedPresentations = [:]
         allItemsRevision &+= 1
+        lastResetRevision = allItemsRevision
         workspaceErrors = [:]
         detailErrors = [:]
         busyItemIDs = []

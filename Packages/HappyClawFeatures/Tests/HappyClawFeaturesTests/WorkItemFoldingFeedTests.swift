@@ -251,6 +251,109 @@ struct WorkItemFoldingFeedTests {
         #expect(!labels(model).contains("child:w-done"))
     }
 
+    @Test("A worker waits for its loaded parent behind another workspace's frontier")
+    func parentPastWorkspaceFrontier() throws {
+        let (store, defaults) = try makeStore()
+        store.sessionsByWorkspace[Self.jid]?.removeAll { $0.id == "p" }
+        store.sessionsByWorkspace[Self.jid, default: []].append(Self.session("p", minutesAgo: 9))
+        let other = "web:paging"
+        store.workspaces.append(WorkspaceGroup(jid: other, name: "分页", folder: "paging"))
+        // The orphan's origin exists only in the other workspace, also behind the frontier.
+        store.sessionsByWorkspace[other] = [Self.session("boundary", minutesAgo: 5)]
+        store.workspaces.append(WorkspaceGroup(jid: "web:third", name: "第三", folder: "third"))
+        store.sessionsByWorkspace["web:third"] = [Self.session("deleted", minutesAgo: 8)]
+        store.sessionPageStateByWorkspace = [other: SessionPageState(total: 2, hasMore: true)]
+        let model = makeModel(store, defaults: defaults)
+        #expect(rowState(model, "p") == nil)
+        #expect(rowState(model, "w-run") == nil)
+        #expect(rowState(model, "w-ask")?.workItemTag == "#4 后台任务")
+        #expect(rowState(model, "w-orphan")?.workItemTag == "#8 后台任务")
+
+        store.selectedWorkspaceJid = Self.jid
+        store.selectedSessionId = "w-run"
+        model.sync(now: Self.fixedNow, calendar: Self.utc)
+        #expect(rowState(model, "w-run")?.workItemTag == "#3 后台任务")
+
+        store.sessionPageStateByWorkspace = [:]
+        model.sync(now: Self.fixedNow, calendar: Self.utc)
+        #expect(rowState(model, "p")?.hasWorkItemFold == true)
+        #expect(disclosure(model)?.total == 4)
+        #expect(rowState(model, "w-run") == nil)
+        #expect(labels(model).contains("child:w-run"))
+    }
+
+    @Test("A pinned worker stays visible before and after its details arrive while its parent is held back",
+          arguments: [false, true])
+    func pinnedWorkerStaysVisibleAcrossDetailLoadWhenParentHeldBack(promotePinned: Bool) throws {
+        let (store, defaults) = try makeStore()
+        store.sessionsByWorkspace[Self.jid]?.removeAll { $0.id == "p" }
+        store.sessionsByWorkspace[Self.jid, default: []].append(Self.session("p", minutesAgo: 9))
+        let pinnedTime = Self.iso(minutesAgo: 2)
+        let pinnedWorker = SessionInfo(
+            id: "w-pin", name: "置顶运行中", status: "running",
+            createdAt: pinnedTime, lastActiveAt: pinnedTime, pinnedAt: pinnedTime,
+            sourceKind: "work_item"
+        )
+        store.sessionsByWorkspace[Self.jid, default: []].append(pinnedWorker)
+        let other = "web:paging"
+        store.workspaces.append(WorkspaceGroup(jid: other, name: "分页", folder: "paging"))
+        store.sessionsByWorkspace[other] = [Self.session("boundary", minutesAgo: 5)]
+        store.sessionPageStateByWorkspace = [other: SessionPageState(total: 2, hasMore: true)]
+
+        let model = SessionFeedModel(store: store, promotePinned: promotePinned, userDefaults: defaults)
+        model.workItemsLoader = { _ in true }
+        model.sync(now: Self.fixedNow, calendar: Self.utc)
+
+        // Parent is behind the frontier; pinned worker is visible even before its work item arrives.
+        #expect(rowState(model, "p") == nil)
+        #expect(rowState(model, "w-pin")?.isPinned == true)
+        #expect(rowState(model, "w-pin")?.worker?.canStop == false)
+
+        // Once work item details arrive, the pinned worker must NOT disappear while its parent is still held back.
+        store.handleSocketEvent(.workItemUpdated(
+            Self.item("pin-item", worker: "w-pin", origin: "p", stage: "working", seq: 9, minutesAgo: 2)
+        ))
+        model.sync(now: Self.fixedNow, calendar: Self.utc)
+        #expect(rowState(model, "p") == nil)
+        #expect(rowState(model, "w-pin")?.isPinned == true)
+        #expect(rowState(model, "w-pin")?.workItemTag == "#9 后台任务")
+        #expect(rowState(model, "w-pin")?.worker?.canStop == true)
+    }
+
+    @Test("A pinned worker can be unpinned while its work item is missing")
+    func pinnedUnknownWorkerStaysDrawn() throws {
+        let (store, defaults) = try makeStore()
+        let time = Self.iso(minutesAgo: 1)
+        let worker = SessionInfo(id: "w-new", name: "置顶", status: "idle", createdAt: time,
+                                 lastActiveAt: time, pinnedAt: time, sourceKind: "work_item")
+        store.sessionsByWorkspace[Self.jid, default: []].append(worker)
+        let model = makeModel(store, defaults: defaults)
+        #expect(rowState(model, "w-new")?.isPinned == true)
+        #expect(rowState(model, "w-new")?.worker?.canStop == false)
+        model.setScope(.pinned)
+        model.sync(now: Self.fixedNow, calendar: Self.utc)
+        #expect(rowState(model, "w-new")?.workItemTag == "后台任务")
+        model.setScope(.all)
+        store.sessionsByWorkspace[Self.jid] = [Self.session("w-new", minutesAgo: 1, worker: true)]
+        model.sync(now: Self.fixedNow, calendar: Self.utc)
+        #expect(rowState(model, "w-new") == nil)
+    }
+
+    @Test("Resetting the same store forgets the ten-minute work item request cooldown")
+    func resetAllowsImmediateWorkerReload() throws {
+        let (store, defaults) = try makeStore()
+        let model = makeModel(store, defaults: defaults)
+        let old = WorkItemRequest(at: Self.fixedNow, answered: true)
+        model.workItemRequests[Self.jid] = old
+        store.sharedData.workItemsStore.reset()
+        let now = Self.fixedNow.addingTimeInterval(1)
+        model.sync(now: now, calendar: Self.utc)
+        let retry = try #require(model.workItemRequests[Self.jid])
+        #expect(retry.token != old.token)
+        #expect(retry.at == now)
+        #expect(retry.answered == nil)
+    }
+
     @Test("The selected worker stays drawn while its work item is unknown, without a stop")
     func selectedUnknownWorkerStaysDrawn() throws {
         let (store, defaults) = try makeStore()

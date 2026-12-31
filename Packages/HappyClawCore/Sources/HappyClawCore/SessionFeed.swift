@@ -162,6 +162,8 @@ public enum SessionFeed {
         public var lineCount: Int { rows.count(where: \.countsTowardScreenful) }
         /// Listed loaded rows after the frontier (shown once more pages arrive).
         public var heldBackCount: Int
+        /// Eligible parents beyond the frontier, so workers can wait for them without changing paging.
+        public var heldBackParentIDs: Set<String> = []
         /// Workspace whose next page moves the frontier furthest; `nil` when the scope is complete.
         public var nextPageWorkspaceJid: String?
         public var counts: Counts
@@ -247,9 +249,17 @@ public enum SessionFeed {
         if cutAtFrontier, !isSearching, let bound {
             rows = keyed.filter { !(bound < $0.key) }
         }
+        var heldBackParentIDs = Set<String>()
+        if counts.workItems > 0, rows.count < keyed.count {
+            // The frontier cuts a prefix of the sorted list. Keep only eligible parent IDs.
+            for entry in keyed.dropFirst(rows.count) where entry.row.countsTowardScreenful {
+                heldBackParentIDs.insert(entry.row.id)
+            }
+        }
         return Snapshot(
             rows: rows.map(\.row),
             heldBackCount: keyed.count - rows.count,
+            heldBackParentIDs: heldBackParentIDs,
             nextPageWorkspaceJid: nextJid,
             counts: counts,
             progressToken: progress
