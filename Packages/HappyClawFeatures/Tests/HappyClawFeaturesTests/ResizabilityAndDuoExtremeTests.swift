@@ -198,6 +198,26 @@ struct ResizabilityAndDuoExtremeTests {
             inspectorPresented: true,
             currentVisibility: .all
         ))
+
+        // Expanding sidebar while Inspector is open on a narrow regular window (< 1100pt) dismisses Inspector.
+        #expect(HCDuoAdaptiveLayoutPolicy.shouldDismissInspectorForSidebarExpansion(
+            containerWidth: 1024,
+            isRegularWidth: true,
+            inspectorPresented: true,
+            nextVisibility: .all
+        ))
+        #expect(!HCDuoAdaptiveLayoutPolicy.shouldDismissInspectorForSidebarExpansion(
+            containerWidth: 1100,
+            isRegularWidth: true,
+            inspectorPresented: true,
+            nextVisibility: .all
+        ))
+        #expect(!HCDuoAdaptiveLayoutPolicy.shouldDismissInspectorForSidebarExpansion(
+            containerWidth: 951,
+            isRegularWidth: true,
+            inspectorPresented: true,
+            nextVisibility: .detailOnly
+        ))
     }
 
     @Test("Single quantized ShellLayoutMetrics merges posture, conflict, sidebar width, and inspector guard")
@@ -225,7 +245,8 @@ struct ResizabilityAndDuoExtremeTests {
 
     @Test("Agents and Settings deep navigation routes survive compact ⇄ regular resizing")
     func deepRoutesSurviveWindowResize() {
-        // Agents compact push -> regular preserves selected profile; regular -> compact keeps path.
+        // Agents compact push -> regular preserves selected profile; unified regular single-stack keeps
+        // empty list state empty on fold instead of re-pushing a dismissed detail view.
         let toRegularAgents = HCAdaptiveNavigationPolicy.transitionAgentSelection(
             toRegular: true,
             compactPath: ["agent-code"],
@@ -234,13 +255,30 @@ struct ResizabilityAndDuoExtremeTests {
         #expect(toRegularAgents.selectedProfileId == "agent-code")
         #expect(toRegularAgents.compactPath == ["agent-code"])
 
-        let toCompactAgents = HCAdaptiveNavigationPolicy.transitionAgentSelection(
+        let foldedOnAgentsRoot = HCAdaptiveNavigationPolicy.transitionAgentSelection(
             toRegular: false,
             compactPath: [],
             selectedProfileId: "agent-code"
         )
-        #expect(toCompactAgents.compactPath == ["agent-code"])
-        #expect(toCompactAgents.selectedProfileId == "agent-code")
+        #expect(foldedOnAgentsRoot.compactPath.isEmpty)
+        #expect(foldedOnAgentsRoot.selectedProfileId == "agent-code")
+
+        let foldedOnAgentsDetail = HCAdaptiveNavigationPolicy.transitionAgentSelection(
+            toRegular: false,
+            compactPath: ["agent-code"],
+            selectedProfileId: "agent-code"
+        )
+        #expect(foldedOnAgentsDetail.compactPath == ["agent-code"])
+        #expect(foldedOnAgentsDetail.selectedProfileId == "agent-code")
+
+        let foldedFromTwoColumnSplit = HCAdaptiveNavigationPolicy.transitionAgentSelection(
+            toRegular: false,
+            compactPath: [],
+            selectedProfileId: "agent-code",
+            usesSingleStackInRegular: false
+        )
+        #expect(foldedFromTwoColumnSplit.compactPath == ["agent-code"])
+        #expect(foldedFromTwoColumnSplit.selectedProfileId == "agent-code")
 
         // Settings deep detail path survives narrow -> wide -> narrow without popping to root.
         let wideSettings = HCAdaptiveNavigationPolicy.transitionPlatformState(

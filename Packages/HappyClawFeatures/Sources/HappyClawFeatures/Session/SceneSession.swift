@@ -572,6 +572,7 @@ public final class SceneSession: Identifiable {
     public func openPlatformDestination(_ destination: PlatformDestination) {
         selectedTab = .platform
         selectedPlatformDestination = destination
+        platformDetailPath = []
         platformPath = HCAdaptiveNavigationPolicy.platformPath(
             opening: destination,
             rootShowsSelection: AppStore.platformRootShowsSelection

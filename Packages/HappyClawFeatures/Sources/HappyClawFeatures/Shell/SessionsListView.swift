@@ -506,18 +506,36 @@ struct SessionsListContentView: View {
 
     private var cardControls: some View {
         Section {
-            HStack(spacing: 8) {
+            if isSidebarColumn {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        SessionListModeToggleBar(grouped: showWorkspaceDirectoryMode, palette: palette) {
+                            showWorkspaceDirectoryMode = $0
+                        }
+                        scopeTitleMenu(toolbarLayout, style: .compactPill)
+                            .layoutPriority(1)
+                            .padding(.trailing, 12)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        SessionListModeToggleBar(grouped: showWorkspaceDirectoryMode, palette: palette) {
+                            showWorkspaceDirectoryMode = $0
+                        }
+                        scopeTitleMenu(toolbarLayout, style: .compactPill)
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 4)
+                    }
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            } else {
                 SessionListModeToggleBar(grouped: showWorkspaceDirectoryMode, palette: palette) {
                     showWorkspaceDirectoryMode = $0
                 }
-                if isSidebarColumn {
-                    scopeTitleMenu(toolbarLayout, style: .compactPill)
-                        .padding(.trailing, 12)
-                }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
             }
-            .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
 
             if !showWorkspaceDirectoryMode {
                 let chips = SessionStatusFilter.visibleChips(counts: feedModel.statusCounts, selected: feedModel.statusFilter)

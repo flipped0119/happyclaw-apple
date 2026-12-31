@@ -289,5 +289,13 @@ struct ShellChromePolicyTests {
         scene.pushRegularChatWorkItemDetail(id: "wi-active")
         #expect(scene.escapeModalState.workItemDetail)
         #expect(!HCWindowCommandPolicy.canSendDraft(selectedTab: .chat, modal: scene.escapeModalState))
+
+        // Deep-linking into Settings clears stale platformDetailPath so the new target is never covered.
+        scene.selectedPlatformDestination = .settings
+        scene.platformDetailPath = [.voiceInput]
+        scene.openPlatformDestination(.workItems)
+        #expect(scene.selectedTab == .platform)
+        #expect(scene.selectedPlatformDestination == .workItems)
+        #expect(scene.platformDetailPath.isEmpty, "设置深链必须清空旧的详情栈")
     }
 }

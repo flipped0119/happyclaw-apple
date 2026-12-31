@@ -195,6 +195,11 @@ struct UnifiedRegularSplitShell: View {
         .onChange(of: scene.inspectorPresented) { _, _ in
             enforceInspectorSidebarProtectionIfNeeded()
         }
+        .onChange(of: scene.chatSplitVisibility) { oldVisibility, newVisibility in
+            if oldVisibility == .detailOnly && newVisibility != .detailOnly {
+                dismissInspectorForSidebarExpansionIfNeeded()
+            }
+        }
         .onChange(of: layoutMetrics.protectsInspectorSpace) { _, _ in
             enforceInspectorSidebarProtectionIfNeeded()
         }
@@ -289,14 +294,21 @@ struct UnifiedRegularSplitShell: View {
     }
 
     private func expandSidebar() {
+        dismissInspectorForSidebarExpansionIfNeeded()
         scene.hasConfiguredChatSplitVisibility = true
         scene.chatSplitVisibility = .all
     }
 
     private func expandSidebarAndSearch() {
+        dismissInspectorForSidebarExpansionIfNeeded()
         scene.hasConfiguredChatSplitVisibility = true
         scene.chatSplitVisibility = .all
         scene.sidebarSearchPresented = true
+    }
+
+    private func dismissInspectorForSidebarExpansionIfNeeded() {
+        guard layoutMetrics.protectsInspectorSpace, scene.inspectorPresented else { return }
+        scene.inspectorPresented = false
     }
 
     private func openNewSessionSheet() {

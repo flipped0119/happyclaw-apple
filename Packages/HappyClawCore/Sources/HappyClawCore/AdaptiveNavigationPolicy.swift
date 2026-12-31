@@ -60,16 +60,20 @@ public enum HCAdaptiveNavigationPolicy: Equatable, Sendable {
     }
 
     /// Preserves the active Agent profile route across compact ⇄ regular window resizing.
+    /// When regular width uses the unified single `NavigationStack` (`usesSingleStackInRegular == true`),
+    /// `compactPath` is the single source of truth across both size classes, so an empty stack (user on
+    /// the Agents list root or after navigating back) stays empty instead of auto-pushing a detail view.
     public static func transitionAgentSelection(
         toRegular: Bool,
         compactPath: [String],
-        selectedProfileId: String?
+        selectedProfileId: String?,
+        usesSingleStackInRegular: Bool = true
     ) -> (compactPath: [String], selectedProfileId: String?) {
         if toRegular {
             let resolved = compactPath.last ?? selectedProfileId
             return (compactPath: compactPath, selectedProfileId: resolved)
         } else {
-            if compactPath.isEmpty, let selectedProfileId {
+            if !usesSingleStackInRegular, compactPath.isEmpty, let selectedProfileId {
                 return (compactPath: [selectedProfileId], selectedProfileId: selectedProfileId)
             }
             return (compactPath: compactPath, selectedProfileId: compactPath.last ?? selectedProfileId)

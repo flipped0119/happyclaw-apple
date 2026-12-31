@@ -2,6 +2,7 @@ import SwiftUI
 import HappyClawDesignSystem
 
 struct SessionListModeToggleBar: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let grouped: Bool
     let palette: HappyClawPalette
     let onSelect: (Bool) -> Void
@@ -25,8 +26,8 @@ struct SessionListModeToggleBar: View {
         } label: {
             Text(title)
                 .font(.subheadline.weight(selected ? .semibold : .regular))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: false)
                 .foregroundStyle(selected ? palette.textPrimary : palette.textSecondary)
                 .frame(minHeight: 44)
                 .overlay(alignment: .bottom) {

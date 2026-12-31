@@ -44,8 +44,18 @@ struct PlatformHubView: View {
                         }
                 }
             } else {
+                let splitSelectionBinding = Binding<PlatformDestination?>(
+                    get: { scene.selectedPlatformDestination },
+                    set: { next in
+                        let changed = scene.selectedPlatformDestination != next
+                        scene.selectedPlatformDestination = next
+                        if changed && !scene.platformDetailPath.isEmpty {
+                            scene.platformDetailPath = []
+                        }
+                    }
+                )
                 NavigationSplitView {
-                    hubSplitList(selection: $bindableScene.selectedPlatformDestination)
+                    hubSplitList(selection: splitSelectionBinding)
                         .navigationSplitViewColumnWidth(min: 270, ideal: 310, max: 380)
                 } detail: {
                     NavigationStack(path: $bindableScene.platformDetailPath) {
@@ -66,11 +76,6 @@ struct PlatformHubView: View {
                     }
                 }
                 .navigationSplitViewStyle(.balanced)
-                .onChange(of: scene.selectedPlatformDestination) { _, _ in
-                    if !scene.platformDetailPath.isEmpty {
-                        scene.platformDetailPath = []
-                    }
-                }
             }
         }
         .task(id: scene.selectedWorkspaceJid) {

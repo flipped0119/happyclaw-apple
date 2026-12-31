@@ -34,72 +34,84 @@ struct CollapsedLeadingSectionRail: View {
     }
 
     private var canCreateSession: Bool {
-        !store.isCreatingSession && (scene.selectedWorkspaceJid ?? store.workspaces.first?.jid) != nil
+        !store.isCreatingSession && HCDuoAdaptiveLayoutPolicy.resolvedRailNewSessionWorkspaceJid(
+            feedTargetWorkspaceJid: scene.conversationFeedModel?.activeTargetWorkspace?.jid,
+            sceneSelectedWorkspaceJid: scene.selectedWorkspace?.jid,
+            storeSelectedWorkspaceJid: store.selectedWorkspace?.jid,
+            firstWorkspaceJid: store.workspaces.first?.jid
+        ) != nil
     }
 
     var body: some View {
-        VStack(spacing: 6) {
-            railActionButton(
-                symbol: "sidebar.leading",
-                label: "展开导航栏",
-                identifier: "collapsed-rail-expand",
-                action: onExpandSidebar
-            )
+        VStack(spacing: 0) {
+            ScrollView(.vertical) {
+                VStack(spacing: 6) {
+                    railActionButton(
+                        symbol: "sidebar.leading",
+                        label: "展开导航栏",
+                        identifier: "collapsed-rail-expand",
+                        action: onExpandSidebar
+                    )
 
-            railActionButton(
-                symbol: "square.and.pencil",
-                label: "新建会话",
-                identifier: "collapsed-rail-new-session",
-                disabled: !canCreateSession,
-                action: onNewSession
-            )
+                    railActionButton(
+                        symbol: "square.and.pencil",
+                        label: "新建会话",
+                        identifier: "collapsed-rail-new-session",
+                        disabled: !canCreateSession,
+                        action: onNewSession
+                    )
 
-            railActionButton(
-                symbol: "magnifyingglass",
-                label: "搜索会话",
-                identifier: "collapsed-rail-search",
-                action: onSearch
-            )
+                    railActionButton(
+                        symbol: "magnifyingglass",
+                        label: "搜索会话",
+                        identifier: "collapsed-rail-search",
+                        action: onSearch
+                    )
 
-            Divider()
-                .padding(.horizontal, 12)
-                .padding(.vertical, 2)
+                    Divider()
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 2)
 
-            sectionRailButton(
-                tab: .chat,
-                label: "对话",
-                systemImage: AppTab.chat.systemImage,
-                isSelected: activeSection == .chat && !scene.settingsSheetPresented,
-                badgeCount: 0,
-                identifier: "section-bar-chat"
-            )
+                    sectionRailButton(
+                        tab: .chat,
+                        label: "对话",
+                        systemImage: AppTab.chat.systemImage,
+                        isSelected: activeSection == .chat && !scene.settingsSheetPresented,
+                        badgeCount: 0,
+                        identifier: "section-bar-chat"
+                    )
 
-            sectionRailButton(
-                tab: .agents,
-                label: "智能体",
-                systemImage: AppTab.agents.systemImage,
-                isSelected: activeSection == .agents && !scene.settingsSheetPresented,
-                badgeCount: 0,
-                identifier: "section-bar-agents"
-            )
+                    sectionRailButton(
+                        tab: .agents,
+                        label: "智能体",
+                        systemImage: AppTab.agents.systemImage,
+                        isSelected: activeSection == .agents && !scene.settingsSheetPresented,
+                        badgeCount: 0,
+                        identifier: "section-bar-agents"
+                    )
 
-            sectionRailButton(
-                tab: .automations,
-                label: "自动化与工作项",
-                systemImage: AppTab.automations.systemImage,
-                isSelected: activeSection == .automations && !scene.settingsSheetPresented,
-                badgeCount: automationsActiveCount,
-                identifier: "section-bar-automations"
-            )
+                    sectionRailButton(
+                        tab: .automations,
+                        label: "自动化与工作项",
+                        systemImage: AppTab.automations.systemImage,
+                        isSelected: activeSection == .automations && !scene.settingsSheetPresented,
+                        badgeCount: automationsActiveCount,
+                        identifier: "section-bar-automations"
+                    )
 
-            inboxRailButton
-
-            Spacer(minLength: 8)
+                    inboxRailButton
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 8)
+                .padding(.bottom, 6)
+            }
+            .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize)
 
             settingsRailButton
+                .padding(.top, 4)
+                .padding(.bottom, 8)
         }
-        .padding(.top, 8)
-        .padding(.bottom, 8)
         .frame(width: HCShellChromePolicy.collapsedLeadingRailWidth)
         .frame(maxHeight: .infinity)
         .background {
