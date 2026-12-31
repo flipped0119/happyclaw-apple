@@ -216,7 +216,12 @@ public struct HCMermaidPNGTransfer: Transferable, Sendable {
 
     public init(bitmap: ChatBitmap, suggestedName: String) {
         self.bitmap = bitmap
-        self.suggestedName = suggestedName
+        self.suggestedName = HCTransferableFilename.sanitize(suggestedName, fallback: "HappyClaw-Mermaid")
+    }
+
+    /// Always non-empty, sanitized PNG filename for `Transferable` export.
+    public var exportFilename: String {
+        HCTransferableFilename.sanitizeBase(suggestedName, fallback: "HappyClaw-Mermaid", extension: "png")
     }
 
     public static var transferRepresentation: some TransferRepresentation {
@@ -226,6 +231,6 @@ public struct HCMermaidPNGTransfer: Transferable, Sendable {
             }
             return data
         }
-        .suggestedFileName { "\($0.suggestedName).png" }
+        .suggestedFileName { $0.exportFilename }
     }
 }

@@ -128,7 +128,7 @@ struct ChatRowActionPresenter: ViewModifier {
                 isPresented: $fileCoordinator.isExportingFile,
                 item: fileCoordinator.exportFile,
                 contentTypes: [.data],
-                defaultFilename: fileCoordinator.exportFile?.filename
+                defaultFilename: HCTransferableFilename.sanitize(fileCoordinator.exportFile?.filename, fallback: "file")
             ) { result in
                 fileCoordinator.handleExportCompletion(result)
             }
