@@ -301,7 +301,11 @@ struct SocketEventProjector {
                 store.messagesBySessionKey[chatJid] = list
                 store.markAuthoritativeMessageReconcile(for: chatJid)
                 store.serverConfirmedSessions.insert(chatJid)
-                store.persistCachedMessages(for: chatJid)
+                if store.sharedData.threadLedger.isAwaitingFullHistoryAfterEviction(for: chatJid) {
+                    SessionMessageCacheCoordinator.removeCachedMessage(id: messageId, for: chatJid, store: store)
+                } else {
+                    store.persistCachedMessages(for: chatJid)
+                }
             } else {
                 SessionMessageCacheCoordinator.removeCachedMessage(id: messageId, for: chatJid, store: store)
             }

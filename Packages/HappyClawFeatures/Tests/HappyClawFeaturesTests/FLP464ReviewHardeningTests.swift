@@ -395,6 +395,76 @@ struct FLP464ReviewHardeningTests {
         let cacheKey = SessionMessageCacheCoordinator.sessionMessagesCacheKey(for: key, store: store)
         let persisted = HCStateCache.load(cacheKey, as: [ChatMessage].self, in: store.stateCacheDirectory)
         #expect(persisted?.map(\.id) == ["m-1", "m-2", "m-3", "m-4", "m-5"])
+
+        // A `.messageDeleted` arriving while evicted+delta-only must still prune the deleted ID from disk.
+        SocketEventProjector(store: store).applyCommittedSocketEvent(.messageDeleted(chatJid: key, messageId: "m-2"))
+        HCStateCache.flush()
+        let afterDelete = HCStateCache.load(cacheKey, as: [ChatMessage].self, in: store.stateCacheDirectory)
+        #expect(afterDelete?.map(\.id) == ["m-1", "m-3", "m-4", "m-5"])
+        let tailAfterDelete = HCStateCache.loadTail(cacheKey, as: [ChatMessage].self, in: store.stateCacheDirectory)
+        #expect(tailAfterDelete?.map(\.id) == ["m-1", "m-3", "m-4", "m-5"])
+        SessionCacheMemoryManager.reset(for: store.sharedData)
+    }
+
+    @Test("Live message arriving during Stage 1 tail warmup does not overwrite full on-disk history snapshot")
+    func liveMessageDuringTailWarmupDoesNotOverwriteFullDiskSnapshot() async throws {
+        let suiteName = "io.happyclaw.flp464.tail-persist.\(UUID().uuidString)"
+        let defaults = try #require(TestDefaults.suite(named: suiteName))
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hc-flp464-tail-persist-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: cacheDir)
+        }
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            stateCacheDirectory: cacheDir,
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.activateOwnershipNamespace("https://example.test::bob")
+        let key = "ws:tail-guard#agent:s1"
+        let fullHistory = (1...5).map { idx in
+            ChatMessage(id: "m-\(idx)", chatJid: key, sender: "u", senderName: "U", content: "msg-\(idx)", timestamp: "2026-12-31T10:00:0\(idx)Z", isFromMe: true)
+        }
+        let tailOnly = [fullHistory[4]]
+        let cacheKey = SessionMessageCacheCoordinator.sessionMessagesCacheKey(for: key, store: store)
+        HCStateCache.saveIfChanged(cacheKey, value: fullHistory, in: store.stateCacheDirectory)
+        HCStateCache.saveTailIfChanged(cacheKey, value: tailOnly, in: store.stateCacheDirectory)
+        HCStateCache.flush()
+
+        let stage2Gate = SlowFailingPinTransport()
+        let hydrateTask = Task { @MainActor in
+            await SessionMessageCacheCoordinator.hydrateCachedMessagesAsync(
+                for: key,
+                tailLoader: { _, _ in tailOnly },
+                loader: { _, _ in
+                    _ = try? await stage2Gate.send(URLRequest(url: URL(string: "https://example.test")!))
+                    return fullHistory
+                },
+                store: store
+            )
+        }
+        await stage2Gate.waitUntilStarted()
+        // Stage 1 tail painted, Stage 2 still blocked.
+        #expect(store.messagesBySessionKey[key]?.map(\.id) == ["m-5"])
+        #expect(store.sharedData.threadLedger.isAwaitingFullHistoryAfterEviction(for: key))
+
+        // Live message arrives during tail warmup and tries to persist: full 5-message disk cache must stay intact.
+        let live = ChatMessage(id: "m-6", chatJid: key, sender: "assistant", senderName: "Bot", content: "live", timestamp: "2026-12-31T10:01:00Z", isFromMe: true)
+        store.sharedData.threadLedger.markLiveWrite(live, for: key)
+        store.messagesBySessionKey[key] = [fullHistory[4], live]
+        SessionMessageCacheCoordinator.persistCachedMessages(for: key, store: store)
+        HCStateCache.flush()
+
+        let persisted = HCStateCache.load(cacheKey, as: [ChatMessage].self, in: store.stateCacheDirectory)
+        #expect(persisted?.map(\.id) == ["m-1", "m-2", "m-3", "m-4", "m-5"])
+
+        stage2Gate.release()
+        await hydrateTask.value
         SessionCacheMemoryManager.reset(for: store.sharedData)
     }
 

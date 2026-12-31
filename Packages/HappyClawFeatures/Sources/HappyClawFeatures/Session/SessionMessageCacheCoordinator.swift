@@ -101,6 +101,7 @@ enum SessionMessageCacheCoordinator {
                     let ids = Set(seededTail.map(\.id))
                     appliedTailIds = ids
                     store.cachePlaceholderIdsBySessionKey[sessionKey] = ids
+                    store.sharedData.threadLedger.markTailCacheHydrated(sessionKey)
                     store.messagesBySessionKey[sessionKey] = seededTail
                     recordMemoryAccess(sessionKey, store: store)
                     if store.activeSessionKey == sessionKey { store.requestContentPlacement() }

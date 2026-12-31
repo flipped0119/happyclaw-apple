@@ -296,6 +296,12 @@ public struct ThreadStateLedger: Sendable {
         sessions[sessionKey] = state
     }
 
+    public mutating func markTailCacheHydrated(_ sessionKey: String) {
+        var state = sessions[sessionKey] ?? SessionState()
+        state.evictedIncompleteHistory = true
+        sessions[sessionKey] = state
+    }
+
     public mutating func markFullCacheHydrated(_ sessionKey: String) {
         guard var state = sessions[sessionKey] else { return }
         state.evictedIncompleteHistory = false
