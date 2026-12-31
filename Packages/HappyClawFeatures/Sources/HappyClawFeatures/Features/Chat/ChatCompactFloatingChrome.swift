@@ -223,7 +223,7 @@ struct ChatCompactTopCapsule: View {
                     .hcScaledFont(size: 16, weight: .semibold)
                     .foregroundStyle(palette.textPrimary)
                     .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
-                    .contentShape(Circle())
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("返回会话列表")
@@ -242,6 +242,7 @@ struct ChatCompactTopCapsule: View {
         .frame(minHeight: HCComposerHitTarget.minimum)
         .hcLiquidGlass(in: Capsule(), interactive: false)
         .overlay(Capsule().strokeBorder(strokeColor, lineWidth: 0.75))
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("compact-floating-top-capsule")
     }
 }
@@ -319,7 +320,7 @@ private struct ChatCompactContextRingButton: View {
             .dynamicTypeSize(...DynamicTypeSize.xxLarge)
             .frame(width: 34, height: 34)
             .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
-            .contentShape(Circle())
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityText(isConnected: isConnected, usedPercent: usedPercent))
@@ -436,7 +437,7 @@ struct ChatCompactBottomCluster: View {
                             .hcScaledFont(size: 18, weight: .medium)
                             .foregroundStyle(palette.textPrimary)
                             .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
-                            .contentShape(Circle())
+                            .contentShape(Rectangle())
                     }
                     .hcQuietMenu()
                     .accessibilityLabel("添加附件")
@@ -456,7 +457,7 @@ struct ChatCompactBottomCluster: View {
                                         .fill(isRunning ? palette.accent.opacity(palette.isDark ? 0.22 : 0.14) : Color.clear)
                                 )
                                 .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
-                                .contentShape(Circle())
+                                .contentShape(Rectangle())
 
                             if queuedCount > 0 {
                                 Text("\(queuedCount)")
@@ -480,6 +481,7 @@ struct ChatCompactBottomCluster: View {
                 .hcLiquidGlass(in: Capsule(), interactive: false)
                 .overlay(Capsule().strokeBorder(strokeColor, lineWidth: 0.75))
                 .hcGlassMorphID("compact-pill", in: glassNS)
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("compact-floating-composer-capsule")
 
                 if showScrollToBottom {

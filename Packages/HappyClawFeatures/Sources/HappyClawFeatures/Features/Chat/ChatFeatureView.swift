@@ -535,7 +535,7 @@ struct ChatMoreActionsMenu: View {
                     .hcScaledFont(size: 16, weight: .semibold)
                     .foregroundStyle(palette.textPrimary)
                     .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
-                    .contentShape(Circle())
+                    .contentShape(Rectangle())
             } else {
                 Image(systemName: "ellipsis.circle")
                     .foregroundStyle(palette.textPrimary)

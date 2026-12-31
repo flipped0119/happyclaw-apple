@@ -70,13 +70,14 @@ extension XCUIApplication {
     @MainActor
     func expandCompactComposerIfNeeded(timeout: TimeInterval = 5) {
         let inputPredicate = NSPredicate(format: "identifier == 'chat-composer-input'")
-        if textFields.matching(inputPredicate).firstMatch.exists
-            || textViews.matching(inputPredicate).firstMatch.exists {
+        if textViews.matching(inputPredicate).firstMatch.exists
+            || textFields.matching(inputPredicate).firstMatch.exists {
             return
         }
         let composeButton = buttons["compact-floating-compose"].firstMatch
         if composeButton.waitForExistence(timeout: timeout) {
             composeButton.tap()
+            _ = descendants(matching: .any).matching(inputPredicate).firstMatch.waitForExistence(timeout: timeout)
         }
     }
 }
