@@ -78,6 +78,7 @@ public struct HCNativeQuote: View {
             RoundedRectangle(cornerRadius: max(8, palette.cardCornerRadius - 4), style: .continuous)
                 .fill(palette.surface.opacity(0.6))
         )
+        .hcProseMeasure(enabled: true)
     }
 }
 

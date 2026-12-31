@@ -107,26 +107,23 @@ private final class RetryAfterDateParsers: @unchecked Sendable {
     static let shared = RetryAfterDateParsers()
 
     private let lock = NSLock()
-    private let formatters: [DateFormatter]
-
-    private init() {
-        let formats = [
-            "EEE, dd MMM yyyy HH:mm:ss zzz",
-            "EEEE, dd-MMM-yy HH:mm:ss zzz",
-            "EEE MMM d HH:mm:ss yyyy",
-        ]
-        self.formatters = formats.map { format in
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.timeZone = TimeZone(secondsFromGMT: 0)
-            formatter.dateFormat = format
-            return formatter
-        }
+    private nonisolated(unsafe) static let formatters: [DateFormatter] = [
+        "EEE, dd MMM yyyy HH:mm:ss zzz",
+        "EEEE, dd-MMM-yy HH:mm:ss zzz",
+        "EEE MMM d HH:mm:ss yyyy",
+    ].map { format in
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = format
+        return formatter
     }
+
+    private init() {}
 
     func parse(_ raw: String) -> Date? {
         lock.withLock {
-            for formatter in formatters {
+            for formatter in Self.formatters {
                 if let date = formatter.date(from: raw) {
                     return date
                 }

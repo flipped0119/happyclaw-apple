@@ -54,6 +54,7 @@ public extension HappyClawAPIClient {
         req.httpShouldHandleCookies = false
         req.setValue("bytes=0-0", forHTTPHeaderField: "Range")
         if let token = currentSessionToken() { Self.applyAuthHeader(token: token, to: &req) }
+        applyTraceParentIfEnabled(to: &req)
         let wire = try await Self.executeWireRequest(req, method: "GET", logTitle: "查询工作区文件大小", transport: transport)
         if wire.http.statusCode == 401 { throw HappyClawAPIError.unauthorized }
         guard wire.http.statusCode == 206 || wire.http.statusCode == 416 else { return nil }

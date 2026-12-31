@@ -57,13 +57,22 @@ public extension HappyClawAPIClient {
     func deleteMessage(chatJid: String, messageId: String) async throws {
         let _: EmptyJSON = try await request("DELETE", path: "/api/groups/\(encodePathSegment(chatJid))/messages/\(encodePathSegment(messageId))")
     }
-    func fetchMemoryItem(workspaceJid: String, itemId: String) async throws -> WorkspaceMemoryItem {
+    func fetchMemoryItem(workspaceJid: String, itemId: String, forceFresh: Bool = false) async throws -> WorkspaceMemoryItem {
         struct Envelope: Decodable { let item: WorkspaceMemoryItem }
-        let env: Envelope = try await request("GET", path: "/api/memory/workspaces/\(encodePathSegment(workspaceJid))/items/\(encodePathSegment(itemId))")
+        let env: Envelope = try await request(
+            "GET",
+            path: "/api/memory/workspaces/\(encodePathSegment(workspaceJid))/items/\(encodePathSegment(itemId))",
+            extraHeaders: forceFresh ? ["Cache-Control": "no-cache"] : [:]
+        )
         return env.item
     }
-    func fetchMemoryVersions(workspaceJid: String, itemId: String, cursor: String? = nil) async throws -> MemoryVersionPage {
-        return try await request("GET", path: "/api/memory/workspaces/\(encodePathSegment(workspaceJid))/items/\(encodePathSegment(itemId))/versions", queryItems: cursor.map { [URLQueryItem(name: "cursor", value: $0)] } ?? [])
+    func fetchMemoryVersions(workspaceJid: String, itemId: String, cursor: String? = nil, forceFresh: Bool = false) async throws -> MemoryVersionPage {
+        return try await request(
+            "GET",
+            path: "/api/memory/workspaces/\(encodePathSegment(workspaceJid))/items/\(encodePathSegment(itemId))/versions",
+            queryItems: cursor.map { [URLQueryItem(name: "cursor", value: $0)] } ?? [],
+            extraHeaders: forceFresh ? ["Cache-Control": "no-cache"] : [:]
+        )
     }
 }
 

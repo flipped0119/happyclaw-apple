@@ -12,11 +12,12 @@ regexTarget = "secret"
 regexes = ['''^happyclaw\.[a-z0-9_.]+$''']
 
 [[allowlists]]
-description = "诊断脱敏测试（DiagnosticsAndEffortTests）里故意构造的假 JWT 和假 API Key，用来断言导出时会被打码"
+description = "诊断脱敏测试（DiagnosticsAndEffortTests / SlowOperationAndMetricKitTests）里故意构造的假 JWT 和假 API Key，用来断言导出或采样时会被打码"
 regexTarget = "secret"
 regexes = [
   '''^eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.abcdef123456$''',
   '''^sk-testSecretKey1234567890$''',
+  '''^sk-1234567890abcdef$''',
 ]
 
 [[allowlists]]

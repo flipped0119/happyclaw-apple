@@ -39,12 +39,13 @@ final class UsageSummaryScreenModel {
         }
         do {
             let result = try await account.readUsageSummary()
-            guard requestID == request, account.taskScope.isActive, !account.isClosed else { return }
+            guard !Task.isCancelled, requestID == request, account.taskScope.isActive, !account.isClosed else { return }
             summary = result
             unavailable = false
         } catch is CancellationError {
             return
         } catch {
+            if Task.isCancelled || (error as? URLError)?.code == .cancelled { return }
             guard requestID == request, account.taskScope.isActive, !account.isClosed else { return }
             if let apiError = error as? HappyClawAPIError,
                apiError.knownCode?.isMissingRouteCode ?? (apiError.statusCode == 404 || apiError.statusCode == 405) {

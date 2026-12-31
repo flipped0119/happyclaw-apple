@@ -134,7 +134,7 @@ struct MemoryDetailView: View {
                     Text(model.item.title).font(.headline)
                     Text(model.item.content).textSelection(.enabled)
                     Button("重新加载最新版本", systemImage: "arrow.clockwise") {
-                        Task { await model.reload(for: account) }
+                        model.triggerReload(for: account)
                     }.frame(minHeight: 44).disabled(model.isLoadingItem)
                 }
                 Section {
@@ -152,7 +152,7 @@ struct MemoryDetailView: View {
                         }
                     }
                     if let cursor = model.nextCursor {
-                        Button("加载更早版本") { Task { await model.loadVersions(for: account, cursor: cursor) } }
+                        Button("加载更早版本") { model.triggerLoadMoreVersions(for: account, cursor: cursor) }
                             .frame(minHeight: 44).disabled(model.isLoadingVersions)
                     }
                     if model.versions.isEmpty { Text("暂无版本记录").foregroundStyle(.secondary) }
@@ -162,6 +162,9 @@ struct MemoryDetailView: View {
             .task(id: model.itemId) {
                 await model.reload(for: account)
                 await model.loadVersions(for: account)
+            }
+            .onDisappear {
+                model.cancelPending()
             }
         }
     }

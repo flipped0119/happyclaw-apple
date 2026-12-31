@@ -105,12 +105,14 @@ public extension HappyClawAPIClient {
         }
 
         let token = currentSessionToken()
+        let traceEnabled = isTraceParentEnabled
         return try await Self.executeMultipartTranscription(
             url: url,
             authApplier: { req in
                 if let token {
                     Self.applyAuthHeader(token: token, to: &req)
                 }
+                HCW3CTraceContext.applyIfEnabled(traceEnabled, to: &req)
             },
             wavData: wavData,
             filename: filename,

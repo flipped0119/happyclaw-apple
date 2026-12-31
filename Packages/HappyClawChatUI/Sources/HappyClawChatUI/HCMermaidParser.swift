@@ -728,6 +728,7 @@ public enum HCMermaidParseMemo {
     private static let cache: NSCache<NSString, Box> = {
         let cache = NSCache<NSString, Box>()
         cache.countLimit = 200
+        cache.totalCostLimit = 4 * 1024 * 1024
         return cache
     }()
 
@@ -750,7 +751,7 @@ public enum HCMermaidParseMemo {
             hasMoreEdges: output.hasMoreEdges,
             isOversized: oversized
         )
-        cache.setObject(Box(parsed), forKey: source as NSString)
+        cache.setObject(Box(parsed), forKey: source as NSString, cost: max(64, source.utf8.count))
         return parsed
     }
 

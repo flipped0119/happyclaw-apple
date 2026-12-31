@@ -209,6 +209,7 @@ public enum HCSyntaxHighlighter {
 
 public struct HCLaTeXBlockView: View {
     @Environment(\.hcPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.chatRowUIState) private var rowUI
     @Environment(\.chatRowStateScope) private var rowScope
     public let latex: String
@@ -222,6 +223,12 @@ public struct HCLaTeXBlockView: View {
         let radius = max(10, palette.cardCornerRadius - 2)
         let canFormat = HCLaTeXMathFormatter.canFormat(latex)
         let showRaw = showRawBinding.wrappedValue
+        let metrics = HCFormulaMetrics.resolve(
+            basePointSize: HCMarkdownProseStyle.Level.body.basePointSize,
+            dynamicTypeSize: dynamicTypeSize,
+            textSize: palette.textSize,
+            isBlock: true
+        )
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "function")
@@ -252,13 +259,17 @@ public struct HCLaTeXBlockView: View {
             if showRaw || !canFormat {
                 Text(latex)
                     .font(palette.codeFont)
+                    .tracking(0)
                     .foregroundStyle(palette.textSecondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 ScrollView(.horizontal) {
                     Text(HCLaTeXMathFormatter.format(latex))
-                        .hcFont(.body, weight: .medium, design: .serif)
+                        .font(.system(size: metrics.pointSize, weight: .medium, design: .serif)) // hc-allow-fixed-font: dynamically scaled by DynamicTypeSize and palette.textSize
+                        .baselineOffset(metrics.baselineOffset)
+                        .tracking(0)
                         .foregroundStyle(palette.textPrimary)
+                        .frame(minHeight: metrics.minLineHeight, alignment: .leading)
                         .padding(.vertical, 4)
                 }
                 .scrollIndicators(.hidden)

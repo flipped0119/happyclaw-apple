@@ -42,12 +42,12 @@ extension AccountSession {
         }
     }
 
-    func readMemoryDetail(workspaceJid: String, itemId: String) async throws -> WorkspaceMemoryItem {
-        try await withManagementClient { try await $0.fetchMemoryItem(workspaceJid: workspaceJid, itemId: itemId) }
+    func readMemoryDetail(workspaceJid: String, itemId: String, forceFresh: Bool = false) async throws -> WorkspaceMemoryItem {
+        try await withManagementClient { try await $0.fetchMemoryItem(workspaceJid: workspaceJid, itemId: itemId, forceFresh: forceFresh) }
     }
 
-    func readMemoryVersions(workspaceJid: String, itemId: String, cursor: String?) async throws -> MemoryVersionPage {
-        try await withManagementClient { try await $0.fetchMemoryVersions(workspaceJid: workspaceJid, itemId: itemId, cursor: cursor) }
+    func readMemoryVersions(workspaceJid: String, itemId: String, cursor: String?, forceFresh: Bool = false) async throws -> MemoryVersionPage {
+        try await withManagementClient { try await $0.fetchMemoryVersions(workspaceJid: workspaceJid, itemId: itemId, cursor: cursor, forceFresh: forceFresh) }
     }
 
     /// 单次管理请求绑定发起时的客户端，取消、关闭账号或客户端替换后的旧结果一律丢弃。
