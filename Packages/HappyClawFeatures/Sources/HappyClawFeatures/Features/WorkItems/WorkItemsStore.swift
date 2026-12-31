@@ -83,7 +83,8 @@ final class WorkItemsStore {
     }
     /// Bumps whenever `allItems` changes, so readers can cache derived indexes cheaply.
     private(set) var allItemsRevision: UInt64 = 0
-    /// A list may outlive a reset of this store, even when the same account signs back in.
+    /// Defensive marker bumped on `reset()` so a feed model reusing the same store instance
+    /// drops stale work-item cooldowns immediately (normal sign-out replaces the store instance).
     private(set) var lastResetRevision: UInt64 = 0
 
     @ObservationIgnored private var reads: [String: Read] = [:]

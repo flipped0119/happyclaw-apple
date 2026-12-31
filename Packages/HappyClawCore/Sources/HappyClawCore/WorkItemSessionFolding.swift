@@ -131,9 +131,9 @@ public enum WorkItemSessionFolding {
     ///
     /// - `drawn`: the rows the list draws (the paged cut); `nil` draws every row. A worker whose
     ///   parent is loaded but not drawn yet waits to fold under it, so it does not jump from a row
-    ///   of its own into the fold while the list pages; only a worker waiting on you is drawn on
-    ///   its own meanwhile, because a question must not hide; so is a row `alwaysDrawn` names (the
-    ///   worker session itself waiting on an answer, or the selected one).
+    ///   of its own into the fold while the list pages; only a worker waiting on you, a pinned
+    ///   worker, or a row `alwaysDrawn` names (the worker session itself waiting on an answer, or
+    ///   the selected one) is drawn on its own meanwhile.
     /// - `heldBackParentIDs`: parents already loaded but absent from `rows` while another workspace pages.
     /// - `hidingUnknownWorkers`: hide workers with no known item until it arrives, except pinned
     ///   and `alwaysDrawn` rows. Those stay visible without a stop action. The same exceptions
@@ -171,7 +171,7 @@ public enum WorkItemSessionFolding {
                 let child = Child(row: row, item: item)
                 if drawnParents.contains(parentId) {
                     collected[parentId, default: []].append(child)
-                } else if child.phase == .needsYou || alwaysDrawn(row), isDrawn(row) {
+                } else if child.phase == .needsYou || row.session.isPinned || alwaysDrawn(row), isDrawn(row) {
                     result.rows.append(row)
                     result.standalone[row.id] = .some(item)
                 }

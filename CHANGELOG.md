@@ -39,7 +39,8 @@ How to write an entry:
 
 ### Fixes
 
-- Background tasks now wait for their parent conversation while other workspaces load. Pinned tasks stay visible while details load, and signing back in refreshes missing task details without a ten-minute delay. (#304)
+- Background tasks whose parent conversation is already loaded now wait for it while other workspaces page instead of appearing briefly on their own (#304)
+- Pinned background tasks stay visible so they can be unpinned both before task details load and while their parent conversation is behind another workspace's page (#304)
 
 - Returning to the app from the background—including in Dark Mode with the keyboard open, after the system reclaims a background window, or after closing and reopening the app—now keeps your current conversation on screen and loads messages received while away, and deleting a conversation only updates windows viewing it without switching other open windows (#139, #158)
 

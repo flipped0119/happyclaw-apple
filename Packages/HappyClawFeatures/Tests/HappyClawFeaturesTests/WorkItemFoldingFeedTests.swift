@@ -282,6 +282,44 @@ struct WorkItemFoldingFeedTests {
         #expect(labels(model).contains("child:w-run"))
     }
 
+    @Test("A pinned worker stays visible before and after its details arrive while its parent is held back",
+          arguments: [false, true])
+    func pinnedWorkerStaysVisibleAcrossDetailLoadWhenParentHeldBack(promotePinned: Bool) throws {
+        let (store, defaults) = try makeStore()
+        store.sessionsByWorkspace[Self.jid]?.removeAll { $0.id == "p" }
+        store.sessionsByWorkspace[Self.jid, default: []].append(Self.session("p", minutesAgo: 9))
+        let pinnedTime = Self.iso(minutesAgo: 2)
+        let pinnedWorker = SessionInfo(
+            id: "w-pin", name: "置顶运行中", status: "running",
+            createdAt: pinnedTime, lastActiveAt: pinnedTime, pinnedAt: pinnedTime,
+            sourceKind: "work_item"
+        )
+        store.sessionsByWorkspace[Self.jid, default: []].append(pinnedWorker)
+        let other = "web:paging"
+        store.workspaces.append(WorkspaceGroup(jid: other, name: "分页", folder: "paging"))
+        store.sessionsByWorkspace[other] = [Self.session("boundary", minutesAgo: 5)]
+        store.sessionPageStateByWorkspace = [other: SessionPageState(total: 2, hasMore: true)]
+
+        let model = SessionFeedModel(store: store, promotePinned: promotePinned, userDefaults: defaults)
+        model.workItemsLoader = { _ in true }
+        model.sync(now: Self.fixedNow, calendar: Self.utc)
+
+        // Parent is behind the frontier; pinned worker is visible even before its work item arrives.
+        #expect(rowState(model, "p") == nil)
+        #expect(rowState(model, "w-pin")?.isPinned == true)
+        #expect(rowState(model, "w-pin")?.worker?.canStop == false)
+
+        // Once work item details arrive, the pinned worker must NOT disappear while its parent is still held back.
+        store.handleSocketEvent(.workItemUpdated(
+            Self.item("pin-item", worker: "w-pin", origin: "p", stage: "working", seq: 9, minutesAgo: 2)
+        ))
+        model.sync(now: Self.fixedNow, calendar: Self.utc)
+        #expect(rowState(model, "p") == nil)
+        #expect(rowState(model, "w-pin")?.isPinned == true)
+        #expect(rowState(model, "w-pin")?.workItemTag == "#9 后台任务")
+        #expect(rowState(model, "w-pin")?.worker?.canStop == true)
+    }
+
     @Test("A pinned worker can be unpinned while its work item is missing")
     func pinnedUnknownWorkerStaysDrawn() throws {
         let (store, defaults) = try makeStore()

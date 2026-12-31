@@ -408,4 +408,39 @@ struct SessionFeedTests {
         #expect(SessionFeed.prefix(rows, lines: 3).map(\.session.id) == ["c0", "r0", "c1", "r1", "r2"])
         #expect(SessionFeed.prefix(rows, lines: 9).count == 6)
     }
+
+    @Test("Snapshot records eligible parent IDs held back behind the paging frontier only when workers exist")
+    func snapshotTracksHeldBackParentIDs() {
+        let a = Self.workspace("web:a"), b = Self.workspace("web:b")
+        let states = ["web:b": SessionPageState(total: 5, hasMore: true)]
+
+        let withoutWorkers = SessionFeed.snapshot(
+            workspaces: [a, b],
+            sessions: [
+                "web:a": [Self.session("p-old", minutesAgo: 20)],
+                "web:b": [Self.session("b0", minutesAgo: 5)],
+            ],
+            states: states,
+            scope: .all
+        )
+        #expect(withoutWorkers.heldBackCount == 1)
+        #expect(withoutWorkers.heldBackParentIDs.isEmpty)
+
+        let withWorkers = SessionFeed.snapshot(
+            workspaces: [a, b],
+            sessions: [
+                "web:a": [
+                    Self.session("w0", minutesAgo: 1, source: "work_item"),
+                    Self.session("p-old", minutesAgo: 20),
+                    Self.session("auto-old", minutesAgo: 21, source: "automation"),
+                    Self.session("w-old", minutesAgo: 22, source: "work_item"),
+                ],
+                "web:b": [Self.session("b0", minutesAgo: 5)],
+            ],
+            states: states,
+            scope: .all
+        )
+        #expect(withWorkers.rows.map(\.session.id) == ["w0", "b0"])
+        #expect(withWorkers.heldBackParentIDs == ["web:a::p-old"])
+    }
 }
