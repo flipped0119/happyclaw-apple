@@ -2,22 +2,12 @@ import Foundation
 
 /// Shared formatters are protected because this utility is used by UI and background tasks.
 public enum LocalDateTimeFormatter {
-    private static let storage = Formatters()
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static let display = DateFormatter()
+
     public static func string(from timestamp: String, timeZone: TimeZone = .current, locale: Locale = .current) -> String {
-        storage.string(from: timestamp, timeZone: timeZone, locale: locale)
-    }
-    private final class Formatters: @unchecked Sendable {
-        let lock = NSLock()
-        let fractional = ISO8601DateFormatter()
-        let plain = ISO8601DateFormatter()
-        let display = DateFormatter()
-        init() {
-            fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            plain.formatOptions = [.withInternetDateTime]
-        }
-        func string(from timestamp: String, timeZone: TimeZone, locale: Locale) -> String {
-            lock.lock(); defer { lock.unlock() }
-            guard let date = fractional.date(from: timestamp) ?? plain.date(from: timestamp) else { return timestamp }
+        guard let date = HCISO8601.date(from: timestamp) else { return timestamp }
+        return lock.withLock {
             display.locale = locale
             display.calendar = Calendar(identifier: .gregorian)
             display.timeZone = timeZone

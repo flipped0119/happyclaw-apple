@@ -54,27 +54,36 @@ public enum SessionOrdering {
         }
     }
 
-    /// Reusable ISO-8601 timestamp parser shared with `HappyClawCore` so timestamp parsing
-    /// rules stay in one place.
-    public struct TimestampParser {
-        private let withFractional: ISO8601DateFormatter = {
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            return formatter
-        }()
-        private let plain: ISO8601DateFormatter = {
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime]
-            return formatter
-        }()
-
+    /// Reusable ISO-8601 timestamp parser backed by lock-protected static formatters
+    /// (zero per-call formatter allocation, safe under concurrent calls).
+    public struct TimestampParser: Sendable {
         public init() {}
 
         public func parse(_ value: String) -> TimeInterval {
-            if let date = withFractional.date(from: value) {
-                return date.timeIntervalSince1970
-            }
-            return plain.date(from: value)?.timeIntervalSince1970 ?? 0
+            HCKitISO8601.date(from: value)?.timeIntervalSince1970 ?? 0
+        }
+    }
+}
+
+/// Thread-safe shared ISO-8601 parser for `HappyClawKit` hot paths (`SessionOrdering`, `TurnTraceData`).
+/// Guarded by `NSLock` so concurrent calls never race on Foundation formatter internals.
+enum HCKitISO8601 {
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static let withFractional: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+    private nonisolated(unsafe) static let plain: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter
+    }()
+
+    static func date(from value: String) -> Date? {
+        guard !value.isEmpty else { return nil }
+        return lock.withLock {
+            withFractional.date(from: value) ?? plain.date(from: value)
         }
     }
 }

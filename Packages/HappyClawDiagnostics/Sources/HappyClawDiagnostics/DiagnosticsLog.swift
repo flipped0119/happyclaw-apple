@@ -14,6 +14,17 @@ public final class HCDiagnosticsLog: @unchecked Sendable {
         HCDiagnosticSink.setHandler { event in
             HCDiagnosticsLog.shared.record(event)
         }
+        HCSlowOperationSink.setHandler { operation, durationMs, detail in
+            if HCSlowOperationRecorder.shared.record(operation: operation, durationMs: durationMs, detail: detail) {
+                HCDiagnosticsLog.shared.record(
+                    category: .app,
+                    level: .warning,
+                    title: "Slow operation: \(operation)",
+                    detail: detail,
+                    durationMs: durationMs
+                )
+            }
+        }
     }
 
     /// Task-scoped bridge for tests: routes `HappyClawKit` events recorded inside `operation`
@@ -151,6 +162,9 @@ public final class HCDiagnosticsLog: @unchecked Sendable {
             entries.removeAll()
             pendingDiskLines.removeAll()
             diskFlushScheduled = false
+        }
+        if self === Self.shared {
+            HCSlowOperationRecorder.shared.reset()
         }
         let targetURL = logFileURL
         diskQueue.async {

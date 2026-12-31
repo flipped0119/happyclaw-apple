@@ -1,12 +1,9 @@
 import Foundation
 
-public enum MemoryDreamOperationKind: String, Codable, Sendable, Equatable {
+public enum MemoryDreamOperationKind: String, Codable, UnknownFallbackEnum, Sendable, Equatable {
     case create, update, supersede, forget, unknown
 
-    public init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        self = Self(rawValue: raw) ?? .unknown
-    }
+    public static func unknownFallback(_ rawValue: String) -> MemoryDreamOperationKind { .unknown }
 }
 
 public struct MemoryDreamEvidenceQuote: Codable, Sendable, Equatable {

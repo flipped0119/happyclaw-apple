@@ -225,4 +225,8 @@ if ! grep -q '"HC_UITEST_SILENCE_CONSOLE"' "Apps/iOS/UITests/XCUIApplication+Hap
   exit 1
 fi
 
+# 14. Static performance guards (FLP-462): bounded NSCache, reused Foundation formatters,
+#     no UserDefaults.synchronize(), no unpaused TimelineView(.animation), and .frame(in: .global) ratchet.
+python3 -I ci/check_perf_guards.py
+
 echo "All engineering & crash-safety guards passed."

@@ -45,12 +45,14 @@ public enum HCStateCache {
 
     public static func load<T: Decodable>(_ key: String, as type: T.Type = T.self, in directory: URL? = nil) -> T? {
         guard let url = fileURL(for: key, directory: directory) else { return nil }
-        // Read on `writeQueue.sync` so every load observes all prior `saveIfChanged`/`remove` calls (read-after-write consistency).
-        let data: Data? = writeQueue.sync {
-            try? Data(contentsOf: url)
+        return HCPerf.measure(.messageCacheRead) {
+            // Read on `writeQueue.sync` so every load observes all prior `saveIfChanged`/`remove` calls (read-after-write consistency).
+            let data: Data? = writeQueue.sync {
+                try? Data(contentsOf: url)
+            }
+            guard let data else { return nil }
+            return try? JSONDecoder().decode(T.self, from: data)
         }
-        guard let data else { return nil }
-        return try? JSONDecoder().decode(T.self, from: data)
     }
 
     public static func flush() {
@@ -71,11 +73,12 @@ public enum HCStateCache {
         }
         return await withCheckedContinuation { continuation in
             writeQueue.async(qos: .userInitiated) {
-                guard let data = try? Data(contentsOf: url) else {
-                    continuation.resume(returning: nil)
-                    return
+                let decoded: T? = HCPerf.measure(.messageCacheRead) {
+                    guard let data = try? Data(contentsOf: url) else {
+                        return nil
+                    }
+                    return try? JSONDecoder().decode(T.self, from: data)
                 }
-                let decoded = try? JSONDecoder().decode(T.self, from: data)
                 continuation.resume(returning: decoded)
             }
         }
@@ -92,29 +95,35 @@ public enum HCStateCache {
             guard currentGeneration(for: dir) == expectedGeneration else {
                 return
             }
-            guard let data = HCPerf.measure(.messageCacheWrite, { try? encoder.encode(value) }) else {
-                return
+            HCPerf.measure(.messageCacheWrite) {
+                guard let data = try? encoder.encode(value) else {
+                    return
+                }
+                guard currentGeneration(for: dir) == expectedGeneration else {
+                    return
+                }
+                writeBytesIfChanged(data, to: url)
             }
-            guard currentGeneration(for: dir) == expectedGeneration else {
-                return
-            }
-            writeBytesIfChanged(data, to: url)
         }
     }
 
     public static func saveSync<T: Encodable>(_ key: String, value: T, in directory: URL? = nil) {
         guard let dir = resolvedDirectory(directory),
-              let url = fileURL(for: key, directory: dir),
-              let data = try? encoder.encode(value)
+              let url = fileURL(for: key, directory: dir)
         else {
             return
         }
         let expectedGeneration = currentGeneration(for: dir)
-        writeQueue.sync {
-            guard currentGeneration(for: dir) == expectedGeneration else {
+        HCPerf.measure(.messageCacheWrite) {
+            guard let data = try? encoder.encode(value) else {
                 return
             }
-            writeBytesIfChanged(data, to: url)
+            writeQueue.sync {
+                guard currentGeneration(for: dir) == expectedGeneration else {
+                    return
+                }
+                writeBytesIfChanged(data, to: url)
+            }
         }
     }
 

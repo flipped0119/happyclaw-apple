@@ -26,6 +26,7 @@ public enum HCPerf {
         case codeHighlight = "markdown.code_highlight"
         case streamDelta = "stream.delta_apply"
         case streamReveal = "stream.reveal"
+        case messageCacheRead = "cache.message_read"
         case messageCacheWrite = "cache.message_write"
         case localStoreWrite = "store.sqlite_write"
         case sessionOpen = "session.open"
@@ -58,8 +59,17 @@ public enum HCPerf {
     @inline(__always)
     public static func end(_ interval: Interval) {
         if let state = interval.state { signposter.endInterval(interval.lane.signpostName, state) }
+        let endedAt = DispatchTime.now().uptimeNanoseconds
         if let crumb = interval.breadcrumb {
-            HCPerfBreadcrumbs.shared.close(crumb, lane: interval.lane, startedAt: interval.startNanos, endedAt: DispatchTime.now().uptimeNanoseconds)
+            HCPerfBreadcrumbs.shared.close(crumb, lane: interval.lane, startedAt: interval.startNanos, endedAt: endedAt)
+        }
+        let elapsedNanos = endedAt >= interval.startNanos ? endedAt - interval.startNanos : 0
+        if elapsedNanos >= HCSlowOperationSink.thresholdNanos {
+            HCSlowOperationSink.emit(
+                operation: interval.lane.rawValue,
+                durationMs: Int(elapsedNanos / 1_000_000),
+                detail: nil
+            )
         }
     }
 
@@ -121,6 +131,7 @@ extension HCPerf.Lane {
         case .codeHighlight: "markdown.code_highlight"
         case .streamDelta: "stream.delta_apply"
         case .streamReveal: "stream.reveal"
+        case .messageCacheRead: "cache.message_read"
         case .messageCacheWrite: "cache.message_write"
         case .localStoreWrite: "store.sqlite_write"
         case .sessionOpen: "session.open"
@@ -241,5 +252,57 @@ public final class HCPerfBreadcrumbs: @unchecked Sendable {
 
     @_spi(Testing) public func closeForTesting(_ token: UInt64, lane: HCPerf.Lane, startedAt: UInt64, endedAt: UInt64) {
         close(token, lane: lane, startedAt: startedAt, endedAt: endedAt)
+    }
+}
+
+/// Zero-overhead slow-operation forwarding hook (`>= 16ms`) from `HappyClawKit`/`HappyClawCore`
+/// to `HappyClawDiagnostics.HCSlowOperationRecorder`. When no handler is installed (Widgets,
+/// ShareExtension), recording is a fast no-op.
+public enum HCSlowOperationSink {
+    public static let thresholdMs = 16
+    static let thresholdNanos: UInt64 = UInt64(thresholdMs) * 1_000_000
+
+    public typealias Handler = @Sendable (_ operation: String, _ durationMs: Int, _ detail: String?) -> Void
+
+    private enum ScopedOverride: Sendable {
+        case disabled
+        case handler(Handler)
+    }
+
+    private final class Box: @unchecked Sendable {
+        private let lock = OSAllocatedUnfairLock()
+        private var handler: Handler?
+
+        func get() -> Handler? { lock.withLock { handler } }
+        func set(_ next: Handler?) { lock.withLock { handler = next } }
+    }
+
+    private static let box = Box()
+    @TaskLocal private static var scopedOverride: ScopedOverride?
+
+    public static func setHandler(_ handler: Handler?) {
+        box.set(handler)
+    }
+
+    public static func withScopedHandler<T>(_ handler: @escaping Handler, operation: () throws -> T) rethrows -> T {
+        try $scopedOverride.withValue(.handler(handler), operation: operation)
+    }
+
+    public static func withScopedHandler<T>(_ handler: @escaping Handler, operation: () async throws -> T) async rethrows -> T {
+        try await $scopedOverride.withValue(.handler(handler), operation: operation)
+    }
+
+    public static func emit(operation: String, durationMs: Int, detail: String? = nil) {
+        guard durationMs >= thresholdMs else { return }
+        let active: Handler?
+        switch scopedOverride {
+        case .disabled:
+            return
+        case let .handler(override):
+            active = override
+        case nil:
+            active = box.get()
+        }
+        active?(operation, durationMs, detail)
     }
 }

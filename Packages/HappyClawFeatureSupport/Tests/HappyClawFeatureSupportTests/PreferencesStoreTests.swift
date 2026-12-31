@@ -83,6 +83,31 @@ struct PreferencesStoreTests {
         #expect(PreferencesStore(userDefaults: defaults).iCloudKeychainEnabled)
     }
 
+    @Test("未落盘且默认从钥匙串推导为开启时，显式关闭会持久化为 false 不再回弹")
+    func preferencesStorePersistsExplicitKeychainOptOutWhenDefaultIsTrue() throws {
+        let suite = "hc-keychain-optout-\(UUID())"
+        let defaults = try #require(TestDefaults.suite(named: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: HCRetiredVoiceEngineCleanup.completedDefaultsKey)
+
+        // Legacy state: no UserDefaults entry yet, but keychain reports a synchronizable profile.
+        #expect(defaults.object(forKey: PreferencesStore.iCloudKeychainEnabledKey) == nil)
+        let preferences = PreferencesStore(userDefaults: defaults, defaultKeychainSync: true)
+        #expect(preferences.iCloudKeychainEnabled)
+
+        var applied: Bool?
+        preferences.changeKeychainSync = { applied = $0 }
+        preferences.iCloudKeychainEnabled = false
+
+        #expect(applied == false)
+        #expect(!preferences.iCloudKeychainEnabled)
+        #expect((defaults.object(forKey: PreferencesStore.iCloudKeychainEnabledKey) as? Bool) == false)
+
+        // Even if keychain still reports synchronizable on next launch, explicit opt-out wins.
+        let restarted = PreferencesStore(userDefaults: defaults, defaultKeychainSync: true)
+        #expect(!restarted.iCloudKeychainEnabled)
+    }
+
     @Test("没有 KVS 能力时保留同步选项但不触发云请求")
     func preferencesStoreDoesNotRequestUnavailableCloud() throws {
         let suite = "hc-cloud-disabled-prefs-\(UUID())"
