@@ -23,15 +23,15 @@ struct TransferableFilenameRegressionTests {
     }
 
     private func assertValidFileWrapperFilename(_ name: String) {
+        let forbiddenScalars: Set<Unicode.Scalar> = ["/", "\\", ":"]
         #expect(!name.isEmpty)
-        #expect(name != ".")
-        #expect(name != "..")
-        #expect(!name.contains("/"))
-        #expect(!name.contains("\\"))
-        #expect(!name.contains(":"))
-        #expect(!name.contains("\0"))
-        #expect(!name.contains("\n"))
-        #expect(!name.contains("\r"))
+        #expect(name.utf8.count <= HCTransferableFilename.maxUTF8ByteLength)
+        #expect(!name.unicodeScalars.allSatisfy { $0 == "." })
+        #expect(!name.unicodeScalars.contains { scalar in
+            forbiddenScalars.contains(scalar)
+                || CharacterSet.controlCharacters.contains(scalar)
+                || CharacterSet.newlines.contains(scalar)
+        })
 
         let wrapper = FileWrapper(regularFileWithContents: Data("ok".utf8))
         wrapper.preferredFilename = name
@@ -48,8 +48,11 @@ struct TransferableFilenameRegressionTests {
         #expect(HCTransferableFilename.sanitize(" / \\ : ") == "file")
         #expect(HCTransferableFilename.sanitize(".") == "file")
         #expect(HCTransferableFilename.sanitize("..") == "file")
+        #expect(HCTransferableFilename.sanitize("...") == "file")
+        #expect(HCTransferableFilename.sanitize("  ....  ") == "file")
         #expect(HCTransferableFilename.sanitize("/.") == "file")
         #expect(HCTransferableFilename.sanitize("/..") == "file")
+        #expect(HCTransferableFilename.sanitize("/...") == "file")
         #expect(HCTransferableFilename.sanitize("\0\n\r") == "file")
 
         #expect(HCTransferableFilename.sanitize("/../secret/a.txt") == "..-secret-a.txt")
@@ -57,14 +60,63 @@ struct TransferableFilenameRegressionTests {
         #expect(HCTransferableFilename.sanitize("2026/12/31: 复盘\\v1.md") == "2026-12-31- 复盘-v1.md")
         #expect(HCTransferableFilename.sanitize(".gitignore") == ".gitignore")
         #expect(HCTransferableFilename.sanitize("", fallback: "/") == "file")
+        #expect(HCTransferableFilename.sanitize("...", fallback: "....") == "file")
+        #expect(HCTransferableFilename.sanitize("...", fallback: "backup.md") == "backup.md")
+
+        // Combining marks attached to path separators must not bypass scalar-level replacement.
+        for combiningInput in ["a/\u{0301}b.txt", "a\\\u{0301}b.txt", "a:\u{0301}b.txt"] {
+            let sanitized = HCTransferableFilename.sanitize(combiningInput)
+            #expect(sanitized == "a-\u{0301}b.txt")
+            assertValidFileWrapperFilename(sanitized)
+        }
 
         #expect(HCTransferableFilename.sanitizeBase(nil, fallback: "HappyClaw-Image", extension: "png") == "HappyClaw-Image.png")
         #expect(HCTransferableFilename.sanitizeBase("", fallback: "HappyClaw-Chat", extension: "txt") == "HappyClaw-Chat.txt")
+        #expect(HCTransferableFilename.sanitizeBase("...", fallback: "HappyClaw-Chat", extension: "txt") == "HappyClaw-Chat.txt")
+        #expect(HCTransferableFilename.sanitizeBase("...", fallback: "....", extension: "txt") == "file.txt")
         #expect(HCTransferableFilename.sanitizeBase("photo.png", fallback: "HappyClaw-Image", extension: "png") == "photo.png")
         #expect(HCTransferableFilename.sanitizeBase("photo.PNG", fallback: "HappyClaw-Image", extension: "png") == "photo.PNG")
         #expect(HCTransferableFilename.sanitizeBase(".png", fallback: "HappyClaw-Image", extension: "png") == "HappyClaw-Image.png")
         #expect(HCTransferableFilename.sanitizeBase("a/b", fallback: "HappyClaw-Chat", extension: ".txt") == "a-b.txt")
         #expect(HCTransferableFilename.sanitizeBase("diagram", fallback: "HappyClaw-Mermaid", extension: "") == "diagram")
+    }
+
+    @Test("HCTransferableFilename bounds ASCII and multibyte UTF-8 lengths while preserving extensions")
+    func transferableFilenameBoundsLengthAndPreservesExtensions() {
+        let longASCII255 = String(repeating: "a", count: 255)
+        let longBaseTxt = HCTransferableFilename.sanitizeBase(longASCII255, fallback: "HappyClaw-Chat", extension: "txt")
+        assertValidFileWrapperFilename(longBaseTxt)
+        #expect(longBaseTxt.hasSuffix(".txt"))
+        #expect(longBaseTxt.utf8.count == HCTransferableFilename.maxUTF8ByteLength)
+
+        let longAlreadySuffixed = HCTransferableFilename.sanitizeBase(
+            "\(longASCII255).txt",
+            fallback: "HappyClaw-Chat",
+            extension: "txt"
+        )
+        assertValidFileWrapperFilename(longAlreadySuffixed)
+        #expect(longAlreadySuffixed.hasSuffix(".txt"))
+        #expect(longAlreadySuffixed.utf8.count == HCTransferableFilename.maxUTF8ByteLength)
+
+        let longSanitizeWithExt = HCTransferableFilename.sanitize("\(String(repeating: "x", count: 300)).pdf")
+        assertValidFileWrapperFilename(longSanitizeWithExt)
+        #expect(longSanitizeWithExt.hasSuffix(".pdf"))
+        #expect(longSanitizeWithExt.utf8.count == HCTransferableFilename.maxUTF8ByteLength)
+
+        let longCJK = String(repeating: "复", count: 100) // 300 UTF-8 bytes
+        let boundedCJK = HCTransferableFilename.sanitizeBase(longCJK, fallback: "HappyClaw-Chat", extension: "txt")
+        assertValidFileWrapperFilename(boundedCJK)
+        #expect(boundedCJK.hasSuffix(".txt"))
+        #expect(boundedCJK.utf8.count <= HCTransferableFilename.maxUTF8ByteLength)
+
+        let longEmoji = String(repeating: "👨‍👩‍👧‍👦", count: 20) // 500 UTF-8 bytes
+        let boundedEmoji = HCTransferableFilename.sanitizeBase(longEmoji, fallback: "HappyClaw-Image", extension: "png")
+        assertValidFileWrapperFilename(boundedEmoji)
+        #expect(boundedEmoji.hasSuffix(".png"))
+        #expect(boundedEmoji.utf8.count <= HCTransferableFilename.maxUTF8ByteLength)
+
+        let dotsThenLetter = String(repeating: ".", count: 260) + "a"
+        #expect(HCTransferableFilename.sanitize(dotsThenLetter, fallback: "safe.txt") == "safe.txt")
     }
 
     @Test("HCExportableFile handles filename fallbacks and root URL boundary safely")
@@ -76,6 +128,7 @@ struct TransferableFilenameRegressionTests {
         #expect(HCExportableFile(url: regularURL, filename: "/").filename == "report.xlsx")
         #expect(HCExportableFile(url: regularURL, filename: ".").filename == "report.xlsx")
         #expect(HCExportableFile(url: regularURL, filename: "..").filename == "report.xlsx")
+        #expect(HCExportableFile(url: regularURL, filename: "...").filename == "report.xlsx")
 
         let rootURL = URL(fileURLWithPath: "/")
         #expect(HCExportableFile(url: rootURL).filename == "file")
@@ -83,8 +136,10 @@ struct TransferableFilenameRegressionTests {
         #expect(HCExportableFile(url: rootURL, filename: "   \n\t  ").filename == "file")
         #expect(HCExportableFile(url: rootURL, filename: "/").filename == "file")
         #expect(HCExportableFile(url: rootURL, filename: "..").filename == "file")
+        #expect(HCExportableFile(url: rootURL, filename: "...").filename == "file")
         #expect(HCExportableFile(url: rootURL, filename: "/../secret/a.txt").filename == "..-secret-a.txt")
         #expect(HCExportableFile(url: rootURL, filename: "a\0b\nc.pdf").filename == "abc.pdf")
+        #expect(HCExportableFile(url: rootURL, filename: "a/\u{0301}b.txt").filename == "a-\u{0301}b.txt")
     }
 
     @Test("All Transferable export types produce FileWrapper-safe preferredFilename values")
@@ -103,12 +158,18 @@ struct TransferableFilenameRegressionTests {
             "/../secret/a.txt",
             ".",
             "..",
+            "...",
             "\0\n\r",
             "a\0/b\\c:d\ne",
+            "a/\u{0301}b.txt",
+            "a\\\u{0301}b.txt",
+            "a:\u{0301}b.txt",
             ".png",
             "already.png",
             "chat.txt",
             "技术复盘",
+            String(repeating: "a", count: 255),
+            String(repeating: "复", count: 100),
         ]
 
         for raw in adversarialInputs {
