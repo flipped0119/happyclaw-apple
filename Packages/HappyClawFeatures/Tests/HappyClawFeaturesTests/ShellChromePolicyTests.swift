@@ -39,6 +39,49 @@ struct ShellChromePolicyTests {
         for tab in HCShellChromePolicy.sectionTabs {
             #expect(HCShellChromePolicy.section(for: tab) == tab)
         }
+        // Opening Settings (.platform) in regular width keeps the underlying detail section mounted.
+        #expect(HCShellChromePolicy.regularDetailSection(for: .platform, lastDetailSection: .chat) == .chat)
+        #expect(HCShellChromePolicy.regularDetailSection(for: .platform, lastDetailSection: .agents) == .agents)
+        #expect(HCShellChromePolicy.regularDetailSection(for: .platform, lastDetailSection: .automations) == .automations)
+        #expect(HCShellChromePolicy.regularDetailSection(for: .platform, lastDetailSection: .platform) == .chat)
+    }
+
+    @Test func collapsedLeadingRailIsMutuallyExclusiveWithExpandedSidebar() {
+        #expect(HCShellChromePolicy.collapsedLeadingRailWidth == 56)
+        // Compact width never shows the regular collapsed leading rail.
+        #expect(!HCShellChromePolicy.showsCollapsedLeadingRail(
+            isRegularWidth: false, splitVisibility: .detailOnly, hasConfiguredVisibility: true
+        ))
+        // Unconfigured initial visibility never flashes the rail before posture seeds.
+        #expect(!HCShellChromePolicy.showsCollapsedLeadingRail(
+            isRegularWidth: true, splitVisibility: .detailOnly, hasConfiguredVisibility: false
+        ))
+        // Expanded sidebar (.all / .doubleColumn) hides the 56pt rail completely.
+        #expect(!HCShellChromePolicy.showsCollapsedLeadingRail(
+            isRegularWidth: true, splitVisibility: .all, hasConfiguredVisibility: true
+        ))
+        #expect(!HCShellChromePolicy.showsCollapsedLeadingRail(
+            isRegularWidth: true, splitVisibility: .doubleColumn, hasConfiguredVisibility: true
+        ))
+        // Regular width + explicitly collapsed sidebar (.detailOnly) shows the 56pt rail.
+        #expect(HCShellChromePolicy.showsCollapsedLeadingRail(
+            isRegularWidth: true, splitVisibility: .detailOnly, hasConfiguredVisibility: true
+        ))
+    }
+
+    @Test func hardwareKeyboardSendShortcutsRequireActiveChatWithNoModal() {
+        let none = HCEscapeStopPolicy.ModalState()
+        #expect(HCWindowCommandPolicy.canSendDraft(selectedTab: .chat, modal: none))
+        #expect(HCWindowCommandPolicy.canSendDraft(selectedTab: .workspaces, modal: none))
+        #expect(!HCWindowCommandPolicy.canSendDraft(selectedTab: .agents, modal: none))
+        #expect(!HCWindowCommandPolicy.canSendDraft(selectedTab: .automations, modal: none))
+        #expect(!HCWindowCommandPolicy.canSendDraft(selectedTab: .platform, modal: none))
+        // Blocking modals (including the native Settings Sheet) block both ⌘↩ send and Esc stop.
+        let settingsOpen = HCEscapeStopPolicy.ModalState(settingsSheet: true)
+        #expect(!HCWindowCommandPolicy.canSendDraft(selectedTab: .chat, modal: settingsOpen))
+        #expect(!HCEscapeStopPolicy.shouldStop(isRunning: true, isStopping: false, modal: settingsOpen))
+        #expect(!HCWindowCommandPolicy.canSendDraft(selectedTab: .chat, modal: .init(commandPalette: true)))
+        #expect(!HCWindowCommandPolicy.canSendDraft(selectedTab: .chat, modal: .init(inbox: true)))
     }
 
     @Test func sidebarColumnFitsCardsAndLeavesTheDetailRoom() {
@@ -104,6 +147,12 @@ struct ShellChromePolicyTests {
         let scene = env.makeSceneSession(isMainWindow: true)
         defer { scene.disconnect() }
         scene.agentsSelectedProfileId = "profile-1"
+        scene.agentsCompactPath = ["profile-1"]
+        scene.automationsPath = [.automation(id: "auto-1")]
+        scene.chatDetailPath = [.workItem(id: "wi-1")]
+        scene.platformDetailPath = [.voiceInput]
+        scene.settingsSheetPresented = true
+        scene.sidebarSearchPresented = true
         scene.automationsSegment = 1
         scene.automationsWorkItemFilter = .needsMe
         scene.automationsWorkspaceJid = "web:home"
@@ -116,6 +165,12 @@ struct ShellChromePolicyTests {
         #expect(scene.conversationListGroupedByWorkspace, "对话列表的分组开关也跨分区保留")
         scene.rebind(to: nil)
         #expect(scene.agentsSelectedProfileId == nil)
+        #expect(scene.agentsCompactPath.isEmpty)
+        #expect(scene.automationsPath.isEmpty)
+        #expect(scene.chatDetailPath.isEmpty)
+        #expect(scene.platformDetailPath.isEmpty)
+        #expect(!scene.settingsSheetPresented)
+        #expect(!scene.sidebarSearchPresented)
         #expect(scene.automationsSegment == 0 && scene.automationsWorkItemFilter == .all && scene.automationsWorkspaceJid == nil)
         #expect(!scene.conversationListGroupedByWorkspace)
         #expect(scene.chatSplitVisibility == .automatic)

@@ -98,12 +98,15 @@ struct DuoAdaptiveLayoutTests {
                 #expect(Layout.hidesBottomTabBarInChat(
                     posture: posture, hasActiveSession: active, wideWindowConflict: true
                 ) == (active && posture != .compact))
-                #expect(HCShellChromePolicy.showsSidebarSectionBar(
-                    usesSectionShell: false, hidesChatTabBar: hidden
-                ) == hidden)
             }
         }
-        #expect(HCShellChromePolicy.showsSidebarSectionBar(usesSectionShell: true, hidesChatTabBar: false))
+        // Regular windows collapse to the 56pt icon rail when sidebar is .detailOnly and hide it when .all.
+        #expect(HCShellChromePolicy.showsCollapsedLeadingRail(
+            isRegularWidth: true, splitVisibility: .detailOnly, hasConfiguredVisibility: true
+        ))
+        #expect(!HCShellChromePolicy.showsCollapsedLeadingRail(
+            isRegularWidth: true, splitVisibility: .all, hasConfiguredVisibility: true
+        ))
     }
 
     @Test func wideConflictRespondsPurelyToWindowGeometry() {

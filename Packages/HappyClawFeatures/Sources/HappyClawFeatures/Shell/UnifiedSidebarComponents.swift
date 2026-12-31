@@ -247,8 +247,7 @@ struct UnifiedSidebarFooterRow: View {
                 .fill(palette.border.opacity(0.6))
                 .frame(height: 0.5)
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(scene.settingsSheetPresented ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAddTraits(scene.settingsSheetPresented ? .isSelected : [])
         .accessibilityLabel("账号与设置，\(displayName)")
         .accessibilityIdentifier("section-bar-platform")
     }

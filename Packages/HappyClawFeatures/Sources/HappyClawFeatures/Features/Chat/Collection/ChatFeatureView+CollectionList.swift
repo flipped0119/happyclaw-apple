@@ -160,7 +160,7 @@ extension ChatFeatureView {
             resignComposerOnTap: {
                 guard HCComposerFocusPolicy.resignsOnConversationTap(
                     composerFocused: isComposerFocused,
-                    keyboardShown: isHardwareOrSoftwareKeyboardShown,
+                    keyboardShown: isSoftwareKeyboardCoveringComposer,
                     hardwareKeyboard: HCComposerFocusPolicy.hardwareKeyboardAttached
                 ) else { return false }
                 isComposerFocused = false

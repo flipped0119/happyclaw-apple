@@ -84,8 +84,6 @@ struct ChatTitleCapsule: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isButton)
         .accessibilityLabel(
             ChatTitleCapsuleLayout.accessibilityLabel(
                 sessionName: scene.selectedSession?.name,

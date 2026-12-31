@@ -66,7 +66,6 @@ struct ShellLayoutMetrics: Equatable, Sendable {
 struct UnifiedRegularSplitShell: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
-    @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let layoutMetrics: ShellLayoutMetrics

@@ -41,7 +41,19 @@ struct ChatFeatureView: View {
         let rowPin = ChatRowPin()
         let collectionViewport = CollectionChatViewportAdapter()
         let compactFloating = HCCompactFloatingController()
+        #if canImport(UIKit)
+        let windowBox = WeakWindowBox()
+        #endif
     }
+
+    #if canImport(UIKit)
+    /// Non-reactive reference box capturing the local scene `UIWindow` so multi-window keyboard
+    /// geometry conversion never falls back to global key-window lookups or triggers SwiftUI redraws.
+    @MainActor
+    final class WeakWindowBox {
+        weak var window: UIWindow?
+    }
+    #endif
 
     @State private var coordinators = Coordinators()
     /// Owns every programmatic movement of the list; the view only forwards events to it.
@@ -69,7 +81,9 @@ struct ChatFeatureView: View {
     @State var inChatSearchQuery = ""
     @State var cachedSearchMatchIds: [String] = []
     @State var activeSearchMatchIndex = 0
-    @State var isHardwareOrSoftwareKeyboardShown = false
+    /// True only when a docked software keyboard physically overlaps the composer in THIS window
+    /// (distinct from `isComposerFocused`, which is also true with an external hardware keyboard).
+    @State var isSoftwareKeyboardCoveringComposer = false
     @State var isComposerFocused: Bool = false
     @State var liveTurn = ChatLiveTurnState()
     @State var rowAction: ChatRowAction?
@@ -82,7 +96,7 @@ struct ChatFeatureView: View {
     nonisolated static let contentSpace = "chat-scroll-content"
 
     var isKeyboardActive: Bool {
-        isComposerFocused || isHardwareOrSoftwareKeyboardShown
+        isComposerFocused || isSoftwareKeyboardCoveringComposer
     }
 
     var compactFloatingInputs: CompactFloatingChromeInputs {
@@ -215,11 +229,12 @@ struct ChatFeatureView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(horizontalSizeClass == .compact ? .hidden : .automatic, for: .tabBar)
             .toolbar(isCompactFloatingEligible ? .hidden : .automatic, for: .navigationBar)
+            .background { HCChatWindowAnchor(windowBox: coordinators.windowBox) }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
-                isHardwareOrSoftwareKeyboardShown = HCKeyboardFramePolicy.coversComposer(note)
+                isSoftwareKeyboardCoveringComposer = HCKeyboardFramePolicy.coversComposer(note, in: coordinators.windowBox.window)
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-                isHardwareOrSoftwareKeyboardShown = false
+                isSoftwareKeyboardCoveringComposer = false
             }
         #else
             // macOS: the window draws the title itself (session name, then workspace and
@@ -547,3 +562,38 @@ struct ChatMoreActionsMenu: View {
         .accessibilityLabel("更多会话操作")
     }
 }
+
+#if canImport(UIKit)
+/// Zero-size UIKit anchor capturing the enclosing `UIWindow` for multi-window keyboard geometry.
+private struct HCChatWindowAnchor: UIViewRepresentable {
+    let windowBox: ChatFeatureView.WeakWindowBox
+
+    final class AnchorView: UIView {
+        var onWindowChange: (@MainActor (UIWindow?) -> Void)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            onWindowChange?(window)
+        }
+    }
+
+    func makeUIView(context: Context) -> AnchorView {
+        let view = AnchorView(frame: .zero)
+        view.isHidden = true
+        view.isUserInteractionEnabled = false
+        view.onWindowChange = { window in
+            windowBox.window = window
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: AnchorView, context: Context) {
+        uiView.onWindowChange = { window in
+            windowBox.window = window
+        }
+        if uiView.window !== windowBox.window {
+            windowBox.window = uiView.window
+        }
+    }
+}
+#endif

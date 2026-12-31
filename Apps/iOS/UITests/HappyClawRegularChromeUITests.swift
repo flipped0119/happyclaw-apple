@@ -50,6 +50,12 @@ final class HappyClawRegularChromeUITests: XCTestCase {
     private func revealSidebar(_ app: XCUIApplication) {
         let list = app.collectionViews["sidebar-list"]
         if list.waitForExistence(timeout: 8), list.isHittable { return }
+        let railExpand = app.buttons["collapsed-rail-expand"]
+        if railExpand.waitForExistence(timeout: 4), railExpand.isHittable {
+            railExpand.tap()
+            _ = list.waitForExistence(timeout: 6)
+            return
+        }
         let show = app.buttons.matching(NSPredicate(format: "label IN %@", ["显示边栏", "显示侧边栏", "Show Sidebar"])).firstMatch
         if show.waitForExistence(timeout: 4) { show.tap() }
         _ = list.waitForExistence(timeout: 6)
@@ -74,17 +80,18 @@ final class HappyClawRegularChromeUITests: XCTestCase {
         snapshot("\(tag)-1-sidebar")
         checkRegularChrome(app, "\(tag) 侧栏")
         if asserts {
-            // The title has its own row under the bar instead of an ellipsis next to 更多.
-            let more = app.buttons["chat-list-more-menu"]
-            XCTAssertTrue(more.waitForExistence(timeout: 4))
-            XCTAssertGreaterThan(scope.frame.minY, more.frame.minY + 10, "\(tag)：范围标题在顶栏下方单独一行")
+            let newSession = app.buttons["chat-list-new-session"]
+            XCTAssertTrue(newSession.waitForExistence(timeout: 4))
+            XCTAssertGreaterThan(scope.frame.minY, newSession.frame.minY + 10, "\(tag)：范围切换在顶栏下方列表内")
             let sidebarEdge = app.collectionViews["sidebar-list"].frame.maxX
             let sidebarOverflow = app.buttons.matching(identifier: "TopOverflowBarButtonItem").allElementsBoundByIndex
                 .filter { $0.exists && $0.frame.maxX <= sidebarEdge + 1 }
             XCTAssertTrue(sidebarOverflow.isEmpty, "\(tag)：侧栏顶栏没有系统溢出菜单")
-            XCTAssertTrue(app.buttons["section-bar-agents"].exists, "\(tag)：侧栏底部有分区切换")
-            // The demo inbox has pending items: it sits in 更多, which carries the count.
-            XCTAssertTrue(more.label.contains("待处理"), "\(tag)：「更多」读出收件箱待处理数，当前：\(more.label)")
+            XCTAssertTrue(app.buttons["section-bar-chat"].exists, "\(tag)：统一侧栏包含对话入口")
+            XCTAssertTrue(app.buttons["section-bar-agents"].exists, "\(tag)：统一侧栏包含智能体入口")
+            XCTAssertTrue(app.buttons["section-bar-automations"].exists, "\(tag)：统一侧栏包含自动化与工作项入口")
+            XCTAssertTrue(app.buttons["section-bar-platform"].exists, "\(tag)：统一侧栏底部包含账号与设置入口")
+            XCTAssertFalse(app.otherElements["collapsed-leading-section-rail"].exists, "\(tag)：展开侧栏时互斥隐藏 56pt 折叠图标轨")
         }
 
         if scopeVisible {
@@ -121,29 +128,32 @@ final class HappyClawRegularChromeUITests: XCTestCase {
                 waiting.tap()
                 app.buttons["section-bar-automations"].tap()
                 app.buttons["section-bar-chat"].tap()
-                // The sidebar comes back as it was left (open), with the filter still applied.
+                // The sidebar stays mounted and keeps the waiting filter applied.
                 let back = app.buttons["chat-list-filter-waiting"]
                 XCTAssertTrue(back.waitForExistence(timeout: 6))
                 XCTAssertTrue(back.isSelected, "\(tag)：切回对话后状态筛选仍是「等待」")
                 back.tap() // back to 全部 for the rest of the run
                 app.buttons["chat-list-filter-all"].firstMatch.tap()
             }
-            // The 智能体 selection survives a trip through another section (only one is mounted).
+            // Switching to Agents and Automations keeps the unified sidebar with single NavigationSplitView.
             app.buttons["section-bar-agents"].tap()
-            let firstProfile = app.collectionViews.cells.element(boundBy: 1)
-            if firstProfile.waitForExistence(timeout: 6) {
-                firstProfile.tap()
-                let selected = app.collectionViews.cells.matching(NSPredicate(format: "isSelected == true")).firstMatch.label
-                app.buttons["section-bar-automations"].tap()
-                app.buttons["section-bar-agents"].tap()
-                let again = app.collectionViews.cells.matching(NSPredicate(format: "isSelected == true")).firstMatch
-                XCTAssertTrue(again.waitForExistence(timeout: 6), "\(tag)：切回智能体仍有选中项")
-                XCTAssertEqual(again.label, selected, "\(tag)：切回智能体保留原来的选中项")
-            }
-            app.buttons["section-bar-platform"].tap()
-            XCTAssertTrue(app.buttons["section-bar-chat"].waitForExistence(timeout: 6), "\(tag)：设置分区底部能切回对话")
-            snapshot("\(tag)-4-settings")
+            checkRegularChrome(app, "\(tag) 智能体")
+            app.buttons["section-bar-automations"].tap()
+            checkRegularChrome(app, "\(tag) 自动化")
             app.buttons["section-bar-chat"].tap()
+
+            // Settings opens as a native large Sheet over the live conversation and closes cleanly back to Chat.
+            app.buttons["section-bar-platform"].tap()
+            let closeSettings = app.buttons["settings-sheet-close"]
+            let closeSettingsDetail = app.buttons["settings-sheet-detail-close"]
+            let settingsOpened = closeSettings.waitForExistence(timeout: 6) || closeSettingsDetail.waitForExistence(timeout: 2)
+            XCTAssertTrue(settingsOpened, "\(tag)：设置应以原生大尺寸 Sheet 呈现")
+            snapshot("\(tag)-4-settings")
+            if closeSettings.exists && closeSettings.isHittable {
+                closeSettings.tap()
+            } else if closeSettingsDetail.exists && closeSettingsDetail.isHittable {
+                closeSettingsDetail.tap()
+            }
         }
         app.terminate()
     }

@@ -310,9 +310,6 @@ struct SessionsListContentView: View {
     }
 
     var body: some View {
-        @Bindable var bindableFeed = feedModel
-        @Bindable var bindableScene = scene
-
         let configuredList = applyingSidebarSearch(to: sidebarList
             .hcListDensity()
             .onChange(of: activeWorkItemWorkspace) { previous, jid in
