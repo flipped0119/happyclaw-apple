@@ -34,8 +34,13 @@ enum HCShellChromePolicy: Equatable, Sendable {
         navigation(isRegularWidth: isRegularWidth) == .sectionShell
     }
 
-    static func showsSidebarSectionBar(usesSectionShell: Bool, hidesChatTabBar: Bool) -> Bool {
-        usesSectionShell || hidesChatTabBar
+    static func showsSidebarSectionBar(
+        usesSectionShell: Bool,
+        hidesChatTabBar: Bool,
+        hidesForTrailingActionRail: Bool = false
+    ) -> Bool {
+        guard !hidesForTrailingActionRail else { return false }
+        return usesSectionShell || hidesChatTabBar
     }
 
     /// Sections offered by the section switcher, in tab order.

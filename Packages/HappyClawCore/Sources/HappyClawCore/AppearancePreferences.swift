@@ -289,8 +289,14 @@ public struct AppearancePreferences: Codable, Sendable, Equatable {
     /// When true (default), compact-width chat screens (`horizontalSizeClass == .compact`) use
     /// minimalist floating corner Liquid Glass capsules and auto-collapse the empty composer on scroll.
     public var compactFloatingChrome: Bool
+    /// Unfolded iPhone Duo landscape opt-in: moves New Chat, Search, and Settings into a 48pt
+    /// trailing Liquid Glass capsule while keeping Chat, Agents, and Automations in the sidebar bar (default `false`).
+    public var duoTrailingActionRail: Bool
+    /// Persisted user-dragged regular-width sidebar width in points (`220...340`), or `nil` for policy default.
+    public var regularSidebarWidth: Double?
 
     public static let codeFontSizeRange: ClosedRange<Double> = 10 ... 24
+    public static let regularSidebarWidthRange: ClosedRange<Double> = 220 ... 340
 
     public init(
         colorScheme: HappyClawColorScheme = .orange,
@@ -307,7 +313,9 @@ public struct AppearancePreferences: Codable, Sendable, Equatable {
         assistantIconStyle: HCAssistantIconStyle = .classic,
         reduceGlassEffects: Bool = false,
         returnKeySendsMessage: Bool = true,
-        compactFloatingChrome: Bool = true
+        compactFloatingChrome: Bool = true,
+        duoTrailingActionRail: Bool = false,
+        regularSidebarWidth: Double? = nil
     ) {
         self.colorScheme = colorScheme
         self.separateLightDarkThemes = separateLightDarkThemes
@@ -324,6 +332,13 @@ public struct AppearancePreferences: Codable, Sendable, Equatable {
         self.reduceGlassEffects = reduceGlassEffects
         self.returnKeySendsMessage = returnKeySendsMessage
         self.compactFloatingChrome = compactFloatingChrome
+        self.duoTrailingActionRail = duoTrailingActionRail
+        self.regularSidebarWidth = Self.clampedSidebarWidth(regularSidebarWidth)
+    }
+
+    public static func clampedSidebarWidth(_ width: Double?) -> Double? {
+        guard let width, width.isFinite else { return nil }
+        return min(max(width, regularSidebarWidthRange.lowerBound), regularSidebarWidthRange.upperBound)
     }
 
     public func resolvedScheme(isDark: Bool) -> HappyClawColorScheme {
@@ -347,6 +362,8 @@ public struct AppearancePreferences: Codable, Sendable, Equatable {
         case reduceGlassEffects
         case returnKeySendsMessage
         case compactFloatingChrome
+        case duoTrailingActionRail
+        case regularSidebarWidth
     }
 
     public init(from decoder: Decoder) throws {
@@ -369,5 +386,7 @@ public struct AppearancePreferences: Codable, Sendable, Equatable {
         reduceGlassEffects = try c.decodeIfPresent(Bool.self, forKey: .reduceGlassEffects) ?? false
         returnKeySendsMessage = try c.decodeIfPresent(Bool.self, forKey: .returnKeySendsMessage) ?? true
         compactFloatingChrome = try c.decodeIfPresent(Bool.self, forKey: .compactFloatingChrome) ?? true
+        duoTrailingActionRail = try c.decodeIfPresent(Bool.self, forKey: .duoTrailingActionRail) ?? false
+        regularSidebarWidth = Self.clampedSidebarWidth(try c.decodeIfPresent(Double.self, forKey: .regularSidebarWidth))
     }
 }

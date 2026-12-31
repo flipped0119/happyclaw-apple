@@ -26,7 +26,13 @@ extension SessionsListContentView {
     var hasDetailColumn: Bool { HCShellChromePolicy.hasDetailColumn(inCompactStack: onOpenCompactSession != nil) }
 
     var toolbarLayout: HCConversationListToolbarLayout {
-        HCConversationListToolbarLayout(pendingInboxCount: store.pendingInboxBadgeCount, isSidebarColumn: isSidebarColumn)
+        HCConversationListToolbarLayout(
+            pendingInboxCount: store.pendingInboxBadgeCount,
+            isSidebarColumn: isSidebarColumn,
+            omitsNewSession: HCDuoAdaptiveLayoutPolicy.omitsDuplicatedSidebarActions(
+                showsTrailingActionRail: duoTrailingActionRailShown
+            )
+        )
     }
 
     var showsScopeHeader: Bool { toolbarLayout.scopeTitlePlacement == .sidebarHeader }

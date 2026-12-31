@@ -78,32 +78,12 @@ private struct SceneSelectionSeedObserver: View {
     }
 }
 
-private struct AppLockOverlayDismissModifier: ViewModifier {
-    let coordinator: AppLockCoordinator
-    let scene: SceneSession
-    let store: AppStore
-
-    func body(content: Content) -> some View {
-        content
-            .onChange(of: coordinator.isLocked, initial: true) { _, locked in
-                if locked {
-                    scene.dismissTransientOverlaysForAppLock()
-                    store.dismissTransientOverlaysForAppLock()
-                }
-            }
-    }
-}
-
 private struct RootContentContainer: View {
     @Environment(AppStore.self) private var store
-    @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var toolbarVerticalEdge: HorizontalEdge? = nil
-    @State private var pendingPaletteAction: (@MainActor () -> Void)? = nil
 
     var body: some View {
-        @Bindable var bindableScene = scene
         let appLock = AppLockCoordinator.shared
 
         ZStack(alignment: .top) {
@@ -132,105 +112,22 @@ private struct RootContentContainer: View {
             }
 
             #if !canImport(UIKit)
-            if let toast = store.platformToast {
-                HCToastCapsule(
-                    message: toast,
-                    style: toast.contains("失败") || toast.contains("错误") ? .error : .success,
-                    onDismiss: { store.platformToast = nil }
-                )
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+            RootMacToastOverlay()
                 .zIndex(100)
-            }
             #endif
         }
         .hcAppLockGate(coordinator: appLock)
-        .modifier(AppLockOverlayDismissModifier(coordinator: appLock, scene: scene, store: store))
-        #if canImport(UIKit)
-        // RFC-0003 P1-5: the toast lives in its own pass-through window above sheets.
-        .background(HCToastWindowAnchor(toast: store.platformToast, palette: palette) { store.platformToast = nil })
-        #else
-        .animation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion), value: store.platformToast)
-        #endif
-        .confirmationDialog("清空当前会话上下文？", isPresented: Binding(
-            get: { scene.contextResetTarget != nil },
-            set: { if !$0 { scene.contextResetTarget = nil } }
-        ), titleVisibility: .visible) {
-            Button("删除当前会话消息并清空上下文", role: .destructive) {
-                let target = scene.contextResetTarget
-                scene.contextResetTarget = nil
-                if let target { Task { await scene.clearActiveHistory(sessionKey: target) } }
-            }
-            Button("取消", role: .cancel) { scene.contextResetTarget = nil }
-        } message: {
-            Text("会删除当前会话消息并清空模型上下文。工作区文件和持久记忆会保留。")
-        }
-        .sheet(
-            isPresented: $bindableScene.commandPalettePresented,
-            onDismiss: {
-                let action = pendingPaletteAction
-                pendingPaletteAction = nil
-                guard !appLock.isLocked else { return }
-                action?()
-            }
-        ) {
-            CommandPaletteView { deferred in
-                pendingPaletteAction = deferred
-            }
-        }
-        .openWebRoute(on: Binding(
-            get: { scene.showCreateWorkspace ? true : nil },
-            set: { scene.showCreateWorkspace = $0 ?? false }
-        )) { _ in .newWorkspace }
-        .sheet(isPresented: Binding(get: { scene.newSessionWorkspaceJid != nil }, set: { if !$0 { scene.newSessionWorkspaceJid = nil } })) {
-            if let jid = scene.newSessionWorkspaceJid { SessionCreationSheet(workspaceJid: jid).id(jid) }
-        }
-        .sheet(item: Binding(
-            get: { scene.presentedWorkItemDetailID.map(HCWorkItemSheetTarget.init) },
-            set: { if $0 == nil { scene.presentedWorkItemDetailID = nil } }
-        )) { target in
-            WorkItemDetailSheetByID(workItemID: target.id) {
-                scene.presentedWorkItemDetailID = nil
-            }
-        }
-        .openWebRoute(on: $bindableScene.profileBindingWorkspaceJid) { jid in
-            store.workspaces.first { $0.jid == jid }.map { HCWebRoute.workspaceSettings(folder: $0.folder) } ?? .home
-        }
-        .openWebRoute(on: $bindableScene.imBindingTarget) { _ in .imBindings }
+        .background { RootModalPresentationDriver() }
+        .background { RootSystemEffectsDriver() }
         .background { SceneSelectionSeedObserver() }
         // RFC-0003 P0-1: `systemSnapshot` / `pendingInboxCount` read every reducer, so they change at
         // the 20Hz streaming flush rate. Observe them in a zero-size leaf so only that leaf re-runs,
         // not this root body (and everything it rebuilds).
         .background { HCSystemSnapshotObserver() }
-        .task(id: store.connectionState) {
-            await store.consumePendingSystemRoute()
-            await scene.seedSelectionIfNeeded(respectPendingSystemRoute: true)
-        }
         .hcReadsVerticalToolbarEdge($toolbarVerticalEdge)
         .environment(\.hcToolbarVerticalEdge, toolbarVerticalEdge)
         .onOpenURL { url in
             store.handleIncomingURL(url)
-        }
-        .alert(
-            store.pendingPairConfirmation?.title ?? "确认配对？",
-            isPresented: Binding(
-                get: { store.pendingPairConfirmation != nil },
-                set: { if !$0 { store.pendingPairConfirmation = nil } }
-            ),
-            presenting: store.pendingPairConfirmation
-        ) { confirmation in
-            if confirmation.canConnect {
-                Button(confirmation.confirmTitle, role: confirmation.isDestructive ? .destructive : nil) {
-                    HCHaptics.medium()
-                    Task { await store.redeemPairingLink(confirmation.link) }
-                }
-            }
-            Button("取消", role: .cancel) {
-                store.pendingPairConfirmation = nil
-            }
-        } message: { confirmation in
-            Text(confirmation.message)
         }
     }
 }
@@ -321,13 +218,15 @@ private struct MainShellView: View {
             }
     }
 
-    @ViewBuilder private func tabContent(_ tab: AppTab) -> some View {
+    private func tabContent(_ tab: AppTab) -> AnyView {
+        // Erase the top-level section type at the tab stage boundary so unoptimized Debug builds
+        // do not stack-allocate all four section view hierarchies on one main-thread frame.
         switch tab {
         case .chat, .workspaces:
-            ChatWorkbenchView(posture: posture, wideWindowConflict: wideWindowConflict, sidebarWidth: sidebarWidth)
-        case .agents: AgentsFeatureView()
-        case .automations: AutomationsFeatureView()
-        case .platform: PlatformHubView()
+            AnyView(ChatWorkbenchView(posture: posture, wideWindowConflict: wideWindowConflict, sidebarWidth: sidebarWidth))
+        case .agents: AnyView(AgentsFeatureView())
+        case .automations: AnyView(AutomationsFeatureView())
+        case .platform: AnyView(PlatformHubView())
         }
     }
 
@@ -371,7 +270,11 @@ private struct ChatWorkbenchView: View {
         )
     }
 
+    @Environment(AppEnvironment.self) private var environment
+    @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
+    @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if canImport(UIKit)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -379,6 +282,8 @@ private struct ChatWorkbenchView: View {
     @State private var preferredCompactColumn: NavigationSplitViewColumn = .detail
     @State private var compactPath: [CompactChatRoute] = []
     @State private var didSeedInitialCompactRoute = false
+    @State private var liveDragSidebarWidth: CGFloat? = nil
+    @State private var isCollapsedToIconRail = false
     /// Launch arguments apply once per process: the section shell remounts this view on every
     /// switch back to 对话.
     @MainActor private static var didApplyLaunchArgs = false
@@ -389,6 +294,62 @@ private struct ChatWorkbenchView: View {
         #else
         true
         #endif
+    }
+
+    private var trailingActionRailEdge: HorizontalEdge? {
+        HCDuoAdaptiveLayoutPolicy.trailingActionRailEdge(
+            enabledInPreferences: environment.preferences.appearance.duoTrailingActionRail,
+            posture: posture,
+            toolbarVerticalEdge: toolbarVerticalEdge,
+            isMac: HCPlatform.isMac
+        )
+    }
+
+    private var showsTrailingActionRail: Bool {
+        trailingActionRailEdge != nil
+    }
+
+    private var persistedRegularSidebarWidth: Double? {
+        environment.preferences.appearance.regularSidebarWidth
+    }
+
+    private var activeSidebarWidth: CGFloat {
+        if let liveDragSidebarWidth {
+            return liveDragSidebarWidth
+        }
+        return HCDuoAdaptiveLayoutPolicy.resolvedDraggableSidebarWidth(
+            savedWidth: persistedRegularSidebarWidth,
+            fallback: sidebarWidth.ideal
+        )
+    }
+
+    private var effectiveSplitColumnWidth: HCShellChromePolicy.ColumnWidth {
+        if let liveDragSidebarWidth {
+            return .init(min: liveDragSidebarWidth, ideal: liveDragSidebarWidth, max: liveDragSidebarWidth)
+        }
+        if let saved = persistedRegularSidebarWidth {
+            let clamped = HCDuoAdaptiveLayoutPolicy.clampedDraggableSidebarWidth(CGFloat(saved))
+            return .init(min: clamped, ideal: clamped, max: clamped)
+        }
+        return sidebarWidth
+    }
+
+    private var isSidebarColumnCurrentlyVisible: Bool {
+        isRegularWidth && !isCollapsedToIconRail && scene.chatSplitVisibility != .detailOnly
+    }
+
+    private var targetNewSessionWorkspaceJid: String? {
+        scene.selectedWorkspaceJid ?? store.selectedWorkspaceJid ?? store.workspaces.first?.jid
+    }
+
+    private func triggerNewSessionFromRail() {
+        guard let jid = targetNewSessionWorkspaceJid else { return }
+        scene.newSessionWorkspaceJid = jid
+    }
+
+    private func triggerSearchFromRail() {
+        scene.commandPaletteSearchOnly = true
+        scene.commandPalettePresented = true
     }
 
     /// Regular width: `HCSectionShell` replaces the TabView, so the chat sidebar footer carries
@@ -454,35 +415,100 @@ private struct ChatWorkbenchView: View {
                     SessionInspectorView()
                 }
             } else {
-                NavigationSplitView(
-                    columnVisibility: $bindableScene.chatSplitVisibility,
-                    preferredCompactColumn: $preferredCompactColumn
-                ) {
-                    WorkspaceSessionSidebarView(
-                        preferredCompactColumn: $preferredCompactColumn,
-                        onOpenCompactSession: nil
-                    )
-                    .hcSafeAreaBar(edge: .bottom, spacing: 0) {
-                        if HCShellChromePolicy.showsSidebarSectionBar(
-                            usesSectionShell: usesSectionShell, hidesChatTabBar: hidesTabBar
-                        ) { HCSectionBar() }
+                HStack(spacing: 0) {
+                    if isCollapsedToIconRail {
+                        DuoCollapsedIconRail(
+                            showsTrailingActionRail: showsTrailingActionRail,
+                            onExpandSidebar: {
+                                withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
+                                    isCollapsedToIconRail = false
+                                    scene.chatSplitVisibility = .all
+                                }
+                            },
+                            onNewChat: triggerNewSessionFromRail,
+                            onOpenSearch: triggerSearchFromRail
+                        )
                     }
-                    .navigationSplitViewColumnWidth(
-                        min: sidebarWidth.min, ideal: sidebarWidth.ideal, max: sidebarWidth.max
-                    )
-                } detail: {
-                    ChatFeatureView()
-                        .inspector(isPresented: $bindableScene.inspectorPresented) {
-                            if scene.inspectorPresented {
-                                SessionInspectorView()
-                                    .inspectorColumnWidth(min: 260, ideal: 300, max: 360)
-                            }
+
+                    NavigationSplitView(
+                        columnVisibility: $bindableScene.chatSplitVisibility,
+                        preferredCompactColumn: $preferredCompactColumn
+                    ) {
+                        WorkspaceSessionSidebarView(
+                            preferredCompactColumn: $preferredCompactColumn,
+                            onOpenCompactSession: nil
+                        )
+                        .environment(\.hcIsSidebarVisible, isSidebarColumnCurrentlyVisible)
+                        .environment(\.hcDuoTrailingActionRailShown, showsTrailingActionRail)
+                        .hcSafeAreaBar(edge: .bottom, spacing: 0) {
+                            if HCShellChromePolicy.showsSidebarSectionBar(
+                                usesSectionShell: usesSectionShell,
+                                hidesChatTabBar: hidesTabBar,
+                                hidesForTrailingActionRail: HCDuoAdaptiveLayoutPolicy.hidesSidebarBottomFooter(
+                                    showsTrailingActionRail: showsTrailingActionRail
+                                )
+                            ) { HCSectionBar() }
                         }
+                        .overlay(alignment: .trailing) {
+                            DuoSplitDividerHandle(
+                                currentWidth: activeSidebarWidth,
+                                onDragChanged: { evaluation in
+                                    liveDragSidebarWidth = evaluation.previewWidth
+                                },
+                                onCommitWidth: { width in
+                                    liveDragSidebarWidth = nil
+                                    environment.preferences.appearance.regularSidebarWidth = Double(width)
+                                },
+                                onCollapse: {
+                                    liveDragSidebarWidth = nil
+                                    withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
+                                        isCollapsedToIconRail = true
+                                        scene.chatSplitVisibility = .detailOnly
+                                    }
+                                }
+                            )
+                        }
+                        .navigationSplitViewColumnWidth(
+                            min: effectiveSplitColumnWidth.min,
+                            ideal: effectiveSplitColumnWidth.ideal,
+                            max: effectiveSplitColumnWidth.max
+                        )
+                    } detail: {
+                        ChatFeatureView()
+                            .inspector(isPresented: $bindableScene.inspectorPresented) {
+                                if scene.inspectorPresented {
+                                    SessionInspectorView()
+                                        .inspectorColumnWidth(min: 260, ideal: 300, max: 360)
+                                }
+                            }
+                    }
+                    .navigationSplitViewStyle(.balanced)
                 }
-                .navigationSplitViewStyle(.balanced)
+                .coordinateSpace(.named(DuoSplitSpace.name))
+                .overlay(alignment: trailingActionRailEdge == .leading ? .bottomLeading : .bottomTrailing) {
+                    if showsTrailingActionRail {
+                        DuoTrailingActionRail(
+                            pendingInboxCount: store.pendingInboxBadgeCount,
+                            canCreateSession: targetNewSessionWorkspaceJid != nil,
+                            onNewChat: triggerNewSessionFromRail,
+                            onSearch: triggerSearchFromRail,
+                            onSettings: { scene.selectedTab = .platform }
+                        )
+                        // Center the 48pt capsule inside the 84pt unfolded Duo landscape system side column
+                        // right beneath the clock / battery / vertical toolbar so it never overlaps the composer.
+                        .padding(.horizontal, 18)
+                        .padding(.bottom, 16)
+                        .ignoresSafeArea(.container, edges: trailingActionRailEdge == .leading ? .leading : .trailing)
+                    }
+                }
                 #if canImport(UIKit)
                 .toolbar(hidesTabBar ? .hidden : .automatic, for: .tabBar)
                 #endif
+                .onChange(of: scene.chatSplitVisibility) { _, visibility in
+                    if visibility != .detailOnly && isCollapsedToIconRail {
+                        isCollapsedToIconRail = false
+                    }
+                }
                 .sheet(isPresented: $bindableScene.chatInboxPresented) {
                     NavigationStack {
                         PendingInboxView()
@@ -546,6 +572,10 @@ private struct ChatWorkbenchView: View {
             }
         }
         .onChange(of: isRegularWidth) { wasRegular, regular in
+            if !regular {
+                liveDragSidebarWidth = nil
+                isCollapsedToIconRail = false
+            }
             let next = HCAdaptiveNavigationPolicy.transitionChatPresentation(
                 fromRegular: wasRegular,
                 toRegular: regular,
