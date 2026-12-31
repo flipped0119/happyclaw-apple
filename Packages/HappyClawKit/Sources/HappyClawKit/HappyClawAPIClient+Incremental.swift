@@ -47,10 +47,12 @@ public struct PendingQuestionInfo: Decodable, Sendable, Equatable {
 public struct MessageDeltaPage: Sendable, Equatable {
     public let messages: [ChatMessage]
     public let honored: Bool
+    public let hasMoreAfter: Bool?
 
-    public init(messages: [ChatMessage], honored: Bool) {
+    public init(messages: [ChatMessage], honored: Bool, hasMoreAfter: Bool? = nil) {
         self.messages = messages
         self.honored = honored
+        self.hasMoreAfter = hasMoreAfter
     }
 }
 
@@ -83,6 +85,7 @@ public extension HappyClawAPIClient {
         struct Envelope: Decodable {
             let messages: ResilientArray<ChatMessage>
             let hasMore: Bool?
+            let hasMoreAfter: Bool?
         }
         let envelope: Envelope = try await request(
             "GET",
@@ -95,11 +98,14 @@ public extension HappyClawAPIClient {
         )
         envelope.messages.logDroppedIfNeeded(context: "GET /api/groups/\(workspaceJid)/messages?afterSequence")
         let messages = MessagePageOrdering.chronological(envelope.messages.elements)
-        return MessageDeltaPage(messages: messages, honored: Self.isDeltaHonored(
-            messages: messages, hasMoreKeyPresent: envelope.hasMore != nil, afterSequence: afterSequence))
+        return MessageDeltaPage(
+            messages: messages,
+            honored: Self.isDeltaHonored(messages: messages, hasMoreKeyPresent: envelope.hasMore != nil, afterSequence: afterSequence),
+            hasMoreAfter: envelope.hasMoreAfter
+        )
     }
 
-    /// The delta route answers `{messages}` only, every row past the cursor; the latest-page route always adds `hasMore`.
+    /// Only the latest-page route sets `hasMore`; delta pages may carry `hasMoreAfter`, and every row must be past `afterSequence`.
     static func isDeltaHonored(messages: [ChatMessage], hasMoreKeyPresent: Bool, afterSequence: Int) -> Bool {
         guard !hasMoreKeyPresent else { return false }
         return messages.allSatisfy { ($0.ingestSequence ?? Int.min) > afterSequence }

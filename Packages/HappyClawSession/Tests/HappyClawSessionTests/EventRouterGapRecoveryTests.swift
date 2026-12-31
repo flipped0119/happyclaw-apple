@@ -80,6 +80,47 @@ struct EventRouterGapRecoveryTests {
         try LocalStore.openInMemory(account: try AccountIdentityKey(serverURL: "https://claw.example", userId: "alice"))
     }
 
+    @Test(arguments: [Int64(0), 5], ["new-stream", "", nil] as [String?])
+    func freshAckReplacesPersistedBaseline(latest: Int64, stream: String?) async throws {
+        let store = try store()
+        defer { try? store.close() }
+        let previous = EventRouter(localStore: store)
+        try await previous.handleResumeAck(WSResumeAckPayload(latestSeq: 42, streamId: "old-stream"))
+        let router = EventRouter()
+        await router.attach(localStore: store)
+        #expect(router.cursor == 42)
+        #expect(router.streamId == "old-stream")
+        let sink = GapToCoordinatorSink()
+        router.projectionSink = sink
+        router.beginFreshConnection()
+
+        let ack = WSResumeAckPayload(afterSeq: latest, latestSeq: latest, replayed: 0, gap: false, streamId: stream)
+        let decision = try await router.handleResumeAck(ack)
+        let expectedStream = stream == "" ? nil : stream
+        #expect(decision == .inSync(cursor: latest, streamId: expectedStream))
+        #expect(router.cursor == latest)
+        #expect(router.streamId == expectedStream)
+        let persisted = try await store.reader.fetchSyncState()
+        #expect(persisted.cursor == latest)
+        #expect(persisted.streamId == expectedStream)
+        #expect(!router.isBufferingForResync)
+        let next = try await router.route(frame: frame("next", seq: latest + 1))
+        #expect(next == .contiguous(nextSeq: latest + 1))
+        #expect(sink.gaps.isEmpty)
+    }
+
+    @Test func freshAckStillRespectsExplicitGap() async throws {
+        let router = EventRouter()
+        let sink = GapToCoordinatorSink()
+        router.projectionSink = sink
+        router.beginFreshConnection()
+        defer { router.abortResyncBuffering() }
+        let decision = try await router.handleResumeAck(WSResumeAckPayload(latestSeq: 5, gap: true))
+        #expect(decision == .gap(nextCursor: 5, streamId: nil, reason: .serverReportedGap))
+        #expect(router.isBufferingForResync)
+        #expect(sink.gaps == [.serverReportedGap])
+    }
+
     @Test("In-connection jump 7 → 8 → 11 requests a resync that backfills, drains the buffer and projects 11")
     func liveGapDrivesCoordinatorBackfill() async throws {
         let store = try store()

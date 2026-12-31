@@ -163,8 +163,6 @@ private final class LegacyExecutorAdapter: SyncExecuting {
 @MainActor
 final class AppStoreSyncExecutor: SyncExecuting {
     private weak var store: AppStore?
-    /// Per-account: dies with the `AccountSession` that owns this executor.
-    private let fullPageClock = FullPageClock()
 
     init(store: AppStore) { self.store = store }
 
@@ -229,8 +227,16 @@ final class AppStoreSyncExecutor: SyncExecuting {
         let router = store.activeEventRouter
         router.resyncDidStart()
         defer { router.resyncDidFinish() }
-        await Self.pull(domains: domains, keys: keys, store: store, client: client, clock: fullPageClock)
-        await Self.backfillSequenceGap(keys: keys, router: store.activeEventRouter, client: client)
+        let startUserEpoch = store.sharedData.messageCacheUserEpoch
+        let generation = router.resyncGeneration
+        let pages = await Self.pull(domains: domains, keys: keys, store: store, client: client)
+        guard store.sharedData.messageCacheUserEpoch == startUserEpoch,
+              store.apiClient === client, store.activeEventRouter === router else { return }
+        // A gap that opened during the pull needs its own snapshot.
+        await Self.backfillSequenceGap(
+            keys: keys, router: router, client: client, store: store,
+            startUserEpoch: startUserEpoch, latestPages: generation == router.resyncGeneration ? pages : [:]
+        )
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--demo-live-resume-double"),
            !Task.isCancelled, store.apiClient === client {
@@ -240,7 +246,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
                 return
             }
             guard !Task.isCancelled, store.apiClient === client else { return }
-            await Self.pull(domains: domains, keys: keys, store: store, client: client, clock: fullPageClock)
+            _ = await Self.pull(domains: domains, keys: keys, store: store, client: client)
         }
         #endif
         guard !Task.isCancelled, store.apiClient === client else { return }
@@ -251,10 +257,24 @@ final class AppStoreSyncExecutor: SyncExecuting {
     /// A sequence gap detected by `EventRouter` (live frame or `ws_resume_ack`) holds live frames
     /// in its resync buffer. Drive the budgeted backfill for the visible sessions, which replays
     /// the buffer with dedup and commits `meta.ws_cursor` in the same transaction (#111).
-    static func backfillSequenceGap(keys: Set<String>, router: EventRouter, client: HappyClawAPIClient) async {
+    private static func backfillSequenceGap(
+        keys: Set<String>, router: EventRouter, client: HappyClawAPIClient,
+        store: AppStore, startUserEpoch: UInt64, latestPages: [String: PulledPage]
+    ) async {
         guard !Task.isCancelled, router.isBufferingForResync else { return }
         do {
-            _ = try await router.performResyncBackfill(sessions: keys.sorted()) { key, beforeSequence in
+            _ = try await router.performResyncBackfill(sessions: keys.sorted()) { @MainActor key, beforeSequence in
+                // A reset can reuse the same applied sequence in a different user's ledger.
+                guard store.sharedData.messageCacheUserEpoch == startUserEpoch else { throw CancellationError() }
+                if beforeSequence == nil, let latest = latestPages[key], latest.isCurrent(in: store) {
+                    let persisted = latest.page.messages.filter { !store.sharedData.threadLedger.isTombstoned($0.id, for: key) }
+                    return ResyncBackfillPage(
+                        sessionKey: latest.page.sessionKey,
+                        messages: persisted,
+                        hasMore: latest.page.hasMore,
+                        coveredRange: latest.page.coveredRange
+                    )
+                }
                 let (workspaceJid, sid) = SessionAddress.split(key)
                 guard let sid else { return ResyncBackfillPage(sessionKey: key, messages: [], hasMore: false) }
                 let page = try await client.fetchMessagesPage(
@@ -262,13 +282,17 @@ final class AppStoreSyncExecutor: SyncExecuting {
                     sessionId: sid,
                     beforeSequence: beforeSequence
                 )
+                guard store.sharedData.messageCacheUserEpoch == startUserEpoch else { throw CancellationError() }
+                let persisted = page.messages.filter { !store.sharedData.threadLedger.isTombstoned($0.id, for: key) }
                 return ResyncBackfillPage(
                     sessionKey: key,
-                    messages: page.messages,
+                    messages: persisted,
                     hasMore: page.hasMore,
                     coveredRange: EventRouter.inferCoverageInterval(from: page.messages)
                 )
             }
+        } catch is CancellationError {
+            return
         } catch {
             HCDiagnosticSink.record(
                 category: .websocket,
@@ -279,9 +303,20 @@ final class AppStoreSyncExecutor: SyncExecuting {
         }
     }
 
+    private struct PulledPage: Sendable {
+        let page: ResyncBackfillPage
+        let appliedSeq: UInt64
+
+        // Another session's backfill can suspend long enough for a clear or a newer fetch.
+        @MainActor func isCurrent(in store: AppStore) -> Bool {
+            store.sharedData.threadLedger.appliedFetchSeq(for: page.sessionKey) == appliedSeq
+        }
+    }
+
     private enum PullOutcome: Sendable {
         case status(HCRefreshOutcome)
         case activity(HCRefreshOutcome)
+        case latest(PulledPage)
     }
 
     /// One structured fan-out: cancelling the caller cancels every fetch and aggregates
@@ -290,9 +325,9 @@ final class AppStoreSyncExecutor: SyncExecuting {
         domains: Set<HCSyncDomain>,
         keys: Set<String>,
         store: AppStore,
-        client: HappyClawAPIClient,
-        clock: FullPageClock
-    ) async {
+        client: HappyClawAPIClient
+    ) async -> [String: PulledPage] {
+        var latest: [String: PulledPage] = [:]
         var statusOutcomes: [HCRefreshOutcome] = []
         var activityOutcomes: [HCRefreshOutcome] = []
 
@@ -340,8 +375,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
             }
             for key in keys {
                 group.addTask {
-                    await resyncSession(key: key, domains: domains, store: store, client: client, clock: clock)
-                    return []
+                    await resyncSession(key: key, domains: domains, store: store, client: client)
                 }
             }
             if let account = store.accountSession,
@@ -358,12 +392,13 @@ final class AppStoreSyncExecutor: SyncExecuting {
                     switch item {
                     case let .status(outcome): statusOutcomes.append(outcome)
                     case let .activity(outcome): activityOutcomes.append(outcome)
+                    case let .latest(entry): latest[entry.page.sessionKey] = entry
                     }
                 }
             }
         }
 
-        guard !Task.isCancelled, store.apiClient === client else { return }
+        guard !Task.isCancelled, store.apiClient === client else { return [:] }
         let statusFresh = !statusOutcomes.isEmpty
             && statusOutcomes.contains(where: \.isFreshSuccess)
             && !statusOutcomes.contains(where: { $0 == .partialFailure || $0 == .failed || $0 == .cancelled })
@@ -378,6 +413,7 @@ final class AppStoreSyncExecutor: SyncExecuting {
                 at: store.now()
             )
         }
+        return latest
     }
 
     private static func resyncVisibleWorkspaceWorkItems(
@@ -605,20 +641,14 @@ final class AppStoreSyncExecutor: SyncExecuting {
     /// only by a latest page. Each session gets a latest page at least this often.
     nonisolated static let fullPageRefreshInterval: TimeInterval = 600
 
-    /// When each session last had a latest page applied, so delta resync stays bounded in staleness.
-    @MainActor final class FullPageClock {
-        private var appliedAt: [String: Date] = [:]
-        func lastApplied(_ key: String) -> Date? { appliedAt[key] }
-        func markApplied(_ key: String, at date: Date = Date()) { appliedAt[key] = date }
-    }
-
     nonisolated static func allowsDelta(lastFullPageAt: Date?, now: Date) -> Bool {
         guard let lastFullPageAt else { return false }
         return now.timeIntervalSince(lastFullPageAt) < fullPageRefreshInterval
     }
 
-    /// A full delta page means the gap may be larger: page normally instead.
+    /// Match the web client's MAX_REFRESH_PAGES budget (up to 200 messages).
     nonisolated static let deltaPageLimit = 50
+    nonisolated static let maxDeltaPages = 4
 
     /// The newest confirmed `ingest_sequence` to resync after, or nil when only a latest page is safe
     /// (disk-cache placeholders still need replacing, or nothing confirmed is loaded).
@@ -640,18 +670,19 @@ final class AppStoreSyncExecutor: SyncExecuting {
         key: String,
         domains: Set<HCSyncDomain>,
         store: AppStore,
-        client: HappyClawAPIClient,
-        clock: FullPageClock
-    ) async {
+        client: HappyClawAPIClient
+    ) async -> [PullOutcome] {
         let (workspaceJid, sid) = SessionAddress.split(key)
         guard let sid else {
             if domains.contains(.followUps) { await store.loadFollowUps(for: key) }
-            return
+            return []
         }
+        let startUserEpoch = store.sharedData.messageCacheUserEpoch
         let sessionEpoch = store.sessionPaging.sessionIdentityEpochByKey[key] ?? 0
         let live = {
             !Task.isCancelled
                 && store.apiClient === client
+                && store.sharedData.messageCacheUserEpoch == startUserEpoch
                 && (store.sessionPaging.sessionIdentityEpochByKey[key] ?? 0) == sessionEpoch
         }
         let liveGen = store.currentLiveMessageGen(for: key)
@@ -660,23 +691,11 @@ final class AppStoreSyncExecutor: SyncExecuting {
             ? store.sharedData.threadLedger.beginFollowUpFetch(for: key)
             : nil
 
-        let existing = store.messagesBySessionKey[key] ?? []
-        let deltaCursor = Self.allowsDelta(lastFullPageAt: clock.lastApplied(key), now: Date())
-            ? Self.deltaCursor(existing: existing, hasPlaceholders: !(store.cachePlaceholderIdsBySessionKey[key]?.isEmpty ?? true))
-            : nil
-        let storedHasMore = store.hasMoreMessagesBySessionKey[key] ?? true
-        async let pageResult: (messages: [ChatMessage], hasMore: Bool, isLatestPage: Bool)? = {
+        let refresh = MessagePageRefresh(store: store, key: key)
+        async let pageResult: MessagePageRefresh.Result? = {
             guard domains.contains(.messages) else { return nil }
             do {
-                if let deltaCursor {
-                    let delta = try await client.fetchMessagesAfter(workspaceJid: workspaceJid, sessionId: sid,
-                        afterSequence: deltaCursor, limit: Self.deltaPageLimit)
-                    if delta.honored && delta.messages.count < Self.deltaPageLimit {
-                        return (Self.mergeDelta(existing: existing, delta: delta.messages), storedHasMore, false)
-                    }
-                }
-                let page = try await client.fetchMessagesPage(workspaceJid: workspaceJid, sessionId: sid)
-                return (page.messages, page.hasMore, true)
+                return try await refresh.fetch(client: client, workspaceJid: workspaceJid, sessionId: sid)
             } catch {
                 HCDiagnosticSink.record(
                     category: .websocket,
@@ -716,8 +735,18 @@ final class AppStoreSyncExecutor: SyncExecuting {
             }
         }()
 
+        var outcomes: [PullOutcome] = []
         if let page = await pageResult, live() {
-            applyResyncPage(page, for: key, store: store, liveGen: liveGen, ticket: fetchTicket, clock: clock)
+            applyResyncPage(page, for: key, store: store, liveGen: liveGen, ticket: fetchTicket)
+            // Pass the unmerged REST rows through the router's normal coverage and replay path.
+            let appliedSeq = store.sharedData.threadLedger.appliedFetchSeq(for: key)
+            if page.isLatestPage, appliedSeq <= fetchTicket.seq, store.activeEventRouter.isBufferingForResync {
+                let backfill = ResyncBackfillPage(
+                    sessionKey: key, messages: page.messages, hasMore: page.hasMore,
+                    coveredRange: EventRouter.inferCoverageInterval(from: page.messages)
+                )
+                outcomes.append(.latest(PulledPage(page: backfill, appliedSeq: appliedSeq)))
+            }
         }
         if let items = await followUpsResult, let followUpTicket, live() {
             SocketEventProjector(store: store).applyFetchedFollowUps(items, ticket: followUpTicket, for: key)
@@ -725,18 +754,18 @@ final class AppStoreSyncExecutor: SyncExecuting {
         if let usage = await contextResult, live() {
             store.contextUsageBySessionKey[key] = usage
         }
+        return live() ? outcomes : []
     }
 
     static func applyResyncPage(
-        _ page: (messages: [ChatMessage], hasMore: Bool, isLatestPage: Bool),
+        _ page: MessagePageRefresh.Result,
         for key: String, store: AppStore, liveGen: UInt64,
-        ticket: ThreadStateLedger.FetchTicket, clock: FullPageClock
+        ticket: ThreadStateLedger.FetchTicket
     ) {
         // An empty page never wipes confirmed live messages, but replaces disk-cache placeholders.
         guard !page.messages.isEmpty || !(store.cachePlaceholderIdsBySessionKey[key]?.isEmpty ?? true) else { return }
-        let result = SocketEventProjector(store: store).applyMessagesPage(
-            fresh: page.messages, hasMore: page.hasMore, for: key, startedAtLiveGen: liveGen, ticket: ticket
+        _ = SocketEventProjector(store: store).applyMessagesPage(
+            fresh: page.messages, hasMore: page.hasMore, for: key, startedAtLiveGen: liveGen, ticket: ticket, delta: page.delta
         )
-        if page.isLatestPage && result.applied { clock.markApplied(key) }
     }
 }
