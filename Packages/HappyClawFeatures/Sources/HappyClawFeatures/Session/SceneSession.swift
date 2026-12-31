@@ -123,11 +123,19 @@ public final class SceneSession: Identifiable {
 
     // MARK: - Window-Local Composer & Loading State
 
+    /// Quantized O(1) boundary state derived from `composerText`.
+    /// Mutated only when a boundary flips (`isEmpty` / `hasSlashPrefix` / `hasMentionTrigger` / `offersPageEditor`)
+    /// so outer composer views never redraw per keystroke during ordinary typing.
+    public private(set) var composerDraftBoundaries: HCComposerDraftBoundaries = .empty
+
     public var composerText: String = "" {
         didSet {
+            let nextBoundaries = HCComposerDraftBoundaries.evaluate(composerText)
+            if composerDraftBoundaries != nextBoundaries {
+                composerDraftBoundaries = nextBoundaries
+            }
             guard !isSwitchingSessionDraft, !store.isApplyingCloudSnapshot, let key = activeSessionKey else { return }
-            let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty {
+            if nextBoundaries.isEmpty {
                 store.deleteDraft(for: key)
             } else {
                 let scoped = store.draftKey(key)

@@ -285,3 +285,25 @@ public enum HCComposerFocusPolicy {
         return isFirstResponder
     }
 }
+
+/// Pure single-line layout & scroll-flush skip policy for `HCComposerTextView`.
+///
+/// While a draft stays on a single non-overflowing line (`!isScrollEnabled`, no newlines),
+/// including during CJK IME marked-text composition, UIKit already positions the caret cleanly
+/// without forcing a synchronous `layoutIfNeeded()` or `scrollRangeToVisible(_:)` pass on every
+/// keystroke.
+public enum HCComposerSingleLineScrollPolicy {
+    public static func shouldSkipLayoutAndScroll(
+        isScrollEnabled: Bool,
+        text: String,
+        hasMarkedText: Bool
+    ) -> Bool {
+        guard !isScrollEnabled else { return false }
+        // Even with active CJK IME marked text, a single-line non-overflowing field does not
+        // need a forced layout flush or scroll-to-caret adjustment.
+        if hasMarkedText {
+            return !text.contains(where: \.isNewline)
+        }
+        return !text.contains(where: \.isNewline)
+    }
+}

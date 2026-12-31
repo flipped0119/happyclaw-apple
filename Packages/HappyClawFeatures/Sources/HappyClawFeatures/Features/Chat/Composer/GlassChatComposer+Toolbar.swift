@@ -11,30 +11,38 @@ extension GlassChatComposer {
     @ViewBuilder
     func modelControl(layout: HCComposerToolbarPolicy.Layout) -> some View {
         let isCompactModel = layout.isCompactModelControl
-        // Quiet Claude/ChatGPT borderless model selector; tightens on crowded narrow streaming drafts.
+        let fullModelLabel = activeModelLabel
+        let compactModelLabel = HCModelDisplayNamePolicy.compactCandidate(for: fullModelLabel)
+        let modelInkColor = palette.isDark ? palette.textPrimary.opacity(0.92) : palette.textSecondary
+        let modelFont = (isCompactModel ? Font.caption : Font.subheadline).weight(.medium)
+        // Quiet borderless model selector; adaptively switches to compact display names on narrow
+        // screens via single-pass `HCFirstFittingLabel` while VoiceOver always announces the full name.
         Button {
             HCHaptics.light()
             isComposerFocused.wrappedValue = false
             showModelPicker = true
         } label: {
             HStack(spacing: isCompactModel ? 3 : 4) {
-                Text(activeModelLabel)
-                    .font((isCompactModel ? Font.caption : Font.subheadline).weight(.medium))
-                    .foregroundStyle(palette.textSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                HCFirstFittingLabel(
+                    fullText: fullModelLabel,
+                    compactText: compactModelLabel,
+                    font: modelFont,
+                    color: modelInkColor
+                )
                 Image(systemName: "chevron.down")
                     .hcScaledFont(size: 9, weight: .semibold)
-                    .foregroundStyle(palette.textMuted)
+                    .foregroundStyle(palette.isDark ? palette.textSecondary : palette.textMuted)
+                    .fixedSize()
             }
             .padding(.horizontal, isCompactModel ? 4 : 6)
-            .frame(maxWidth: isCompactModel ? 108 : nil, alignment: .leading)
+            .frame(maxWidth: isCompactModel ? 112 : nil, alignment: .leading)
             .frame(minHeight: HCComposerHitTarget.minimum)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .layoutPriority(isCompactModel ? 0 : 1)
-        .accessibilityLabel("选择模型：\(activeModelLabel)")
+        .accessibilityLabel("选择模型：\(fullModelLabel)")
+        .accessibilityIdentifier("chat-model-selector")
 
         if layout.showsEffortControl,
            let selection = scene.activeModelSelection,
@@ -63,11 +71,8 @@ extension GlassChatComposer {
                     .transition(.hcComposerSwap(reduceMotion: reduceMotion))
             }
 
-            if !canSend && !streaming || voiceDictation.state != .idle {
-                micControl
-            }
-
             // Primary & secondary run/send actions with explicit anti-mistap gap when both appear.
+            // Empty-state voice/phone controls are intentionally omitted (FLP-463).
             HStack(spacing: layout.actionButtonSpacing) {
                 if showStop {
                     stopActionButton(stopping: stopping, style: layout.stopButtonStyle)

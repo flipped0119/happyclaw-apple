@@ -44,7 +44,10 @@ public enum HCComposerToolbarPolicy {
         let activeRun = isStreaming || isStopping
         let crowded = isCompactWidth && activeRun && hasDraft
         return Layout(
-            showsDismissKeyboardButton: isKeyboardActive && !crowded,
+            // Standalone dismiss-keyboard button removed (FLP-463): tapping the conversation,
+            // interactive drag-down dismissal, and the composer's VoiceOver action dismiss cleanly
+            // without consuming horizontal toolbar space.
+            showsDismissKeyboardButton: false,
             modelControlStyle: crowded ? .compact : .regular,
             showsEffortControl: !crowded,
             stopButtonStyle: !activeRun ? .hidden : (hasDraft ? .secondaryOutlined : .prominent),
