@@ -365,26 +365,6 @@ struct AppearanceSettingsView: View {
                 }
                 .listRowBackground(palette.groupedCard)
             }
-
-            if !HCPlatform.isMac {
-                Section {
-                    Toggle(isOn: $preferences.appearance.duoTrailingActionRail) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("展开态右侧拇指动作轨")
-                            Text("仅在 iPhone Duo 展开态横屏生效：将新建对话、搜索与设置移至右侧液态玻璃胶囊（左侧底栏保留对话、智能体与自动化切换）")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .onChange(of: preferences.appearance.duoTrailingActionRail) { _, _ in
-                        HCHaptics.selection()
-                    }
-                    .accessibilityIdentifier("appearance-duo-trailing-rail-toggle")
-                    .listRowBackground(palette.groupedCard)
-                } header: {
-                    Text("iPhone Duo 展开态布局")
-                }
-            }
         }
         .hcGroupedFormStyle()
         .navigationTitle("主题、字体与液态玻璃")

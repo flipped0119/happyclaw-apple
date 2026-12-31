@@ -123,6 +123,7 @@ struct UnifiedRegularSplitShell: View {
                     preferredCompactColumn: $preferredCompactColumn,
                     onOpenCompactSession: nil
                 )
+                .environment(\.hcIsSidebarVisible, !showsCollapsedRail)
                 .hcSafeAreaBar(edge: .bottom, spacing: 0) {
                     UnifiedSidebarFooterRow {
                         scene.settingsSheetPresented = true
