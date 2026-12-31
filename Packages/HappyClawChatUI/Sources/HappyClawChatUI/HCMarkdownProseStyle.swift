@@ -6,12 +6,15 @@ import SwiftUI
 import UIKit
 #endif
 
-/// Wide-screen reading column measure (680 pt), size-tuned typography tracking, top-heavy heading
-/// rhythm, and Dynamic Type–responsive formula metrics for chat Markdown rendering.
+/// Wide-screen reading column measure (760 pt, matching the unified centered chat column),
+/// size-tuned typography tracking, top-heavy heading rhythm, and Dynamic Type–responsive formula
+/// metrics for chat Markdown rendering.
 public enum HCMarkdownProseStyle {
     /// Comfortable maximum reading column width in points for wide iPad and macOS viewports.
+    /// Aligned with `HCReadingColumnPolicy.defaultContentMaxWidth` (760 pt) so prose fills the
+    /// centered reading column evenly without a left-biased dead zone on the right.
     /// Narrower phone / split-view columns naturally offer less width, so the cap is a no-op there.
-    public static let readingMeasure: CGFloat = 680
+    public static let readingMeasure: CGFloat = 760
 
     /// Semantic prose hierarchy used to compute size-tuned tracking.
     public enum Level: Sendable, Equatable, CaseIterable {

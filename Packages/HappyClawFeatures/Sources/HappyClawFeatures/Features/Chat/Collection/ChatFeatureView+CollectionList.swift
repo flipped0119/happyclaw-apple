@@ -11,7 +11,7 @@ extension ChatFeatureView {
     /// identifier (`chat-message-scroll`), edge effects and keyboard dismissal.
     var collectionScrollSurface: some View {
         collectionMessageList(timeline: scene.activeMessages)
-            .hcSoftScrollEdge()
+            .hcBottomSoftScrollEdge()
             .hcTopScrollEdgeBlur(isContentUnderBar: isContentUnderTopBar)
             .overlay(alignment: .bottom) { HCFooterFog(color: palette.canvas) }
             // Row expand/collapse flags and row sheets live at list scope so a recycled row

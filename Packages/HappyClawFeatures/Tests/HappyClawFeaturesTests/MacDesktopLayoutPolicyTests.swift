@@ -22,11 +22,29 @@ struct MacDesktopLayoutPolicyTests {
         #expect(!HCMacSidebarWidthPolicy.shouldPersist(measured: 500, stored: 420))
     }
 
-    @Test func readingColumnIsNarrowerOnMacOnly() {
+    @Test func readingColumnUsesUnified760WidthAcrossRegularPlatforms() {
         #expect(HCReadingColumnPolicy.contentMaxWidth(isMac: true) == 760)
         #expect(HCReadingColumnPolicy.composerMaxWidth(isMac: true) == 760)
-        #expect(HCReadingColumnPolicy.contentMaxWidth(isMac: false) == 860)
-        #expect(HCReadingColumnPolicy.composerMaxWidth(isMac: false) == HCComposerLayoutPolicy.composerMaxWidth)
+        #expect(HCReadingColumnPolicy.contentMaxWidth(isMac: false) == 760)
+        #expect(HCReadingColumnPolicy.composerMaxWidth(isMac: false) == 760)
+        #expect(HCReadingColumnPolicy.regularHorizontalPadding == 24)
+    }
+
+    @Test func chatToolbarMinimizationDisablesScrollCollapseInRegularAndFloatingModes() {
+        #expect(ChatFeatureView.toolbarMinimizationPolicy(isRegularWidth: true, isCompactFloatingEligible: false) == .never)
+        #expect(ChatFeatureView.toolbarMinimizationPolicy(isRegularWidth: true, isCompactFloatingEligible: true) == .never)
+        #expect(ChatFeatureView.toolbarMinimizationPolicy(isRegularWidth: false, isCompactFloatingEligible: true) == .never)
+        #expect(ChatFeatureView.toolbarMinimizationPolicy(isRegularWidth: false, isCompactFloatingEligible: false) == .onScrollDown)
+    }
+
+    @Test func chatTitleCapsuleBoundsAndVoiceOverLabel() {
+        #expect(ChatTitleCapsuleLayout.maxWidth(isRegularWidth: true, hasVerticalSystemToolbar: false) == 280)
+        #expect(ChatTitleCapsuleLayout.maxWidth(isRegularWidth: false, hasVerticalSystemToolbar: true) < ChatTitleCapsuleLayout.maxWidth(isRegularWidth: false, hasVerticalSystemToolbar: false))
+        let label = ChatTitleCapsuleLayout.accessibilityLabel(sessionName: "架构评审", workspaceName: "主工作区")
+        #expect(label.contains("架构评审"))
+        #expect(label.contains("主工作区"))
+        let fallback = ChatTitleCapsuleLayout.accessibilityLabel(sessionName: nil, workspaceName: nil)
+        #expect(fallback.contains("新对话"))
     }
 
     @Test func composerCentersOnlyForEmptyIdleMacSession() {

@@ -309,8 +309,8 @@ public final class ChatCollectionListCoordinator: NSObject, UICollectionViewDele
             ChatTopAlignedRowLayout {
                 ChatCollectionHostedRow(rowID: id, environment: environment) {
                     row
-                        .padding(.horizontal, appearance.column.horizontalPadding)
                         .frame(maxWidth: appearance.column.contentMaxWidth)
+                        .padding(.horizontal, appearance.column.horizontalPadding)
                         .frame(maxWidth: .infinity)
                 }
             }

@@ -1,6 +1,6 @@
 import SwiftUI
 import HappyClawChatUI
-#if os(iOS)
+#if canImport(UIKit)
 import UIKit
 #endif
 import HappyClawCore
@@ -15,7 +15,7 @@ struct ChatFeatureView: View {
     @Environment(\.hcPalette) var palette
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.hcToolbarVerticalEdge) var toolbarVerticalEdge
-    #if os(iOS)
+    #if canImport(UIKit)
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
     #endif
 
@@ -121,17 +121,25 @@ struct ChatFeatureView: View {
         }
     }
 
+    var isRegularWidth: Bool {
+        #if canImport(UIKit)
+        horizontalSizeClass == .regular
+        #else
+        true
+        #endif
+    }
+
     var composerHorizontalPadding: CGFloat {
-        #if os(iOS)
+        #if canImport(UIKit)
+        if isRegularWidth {
+            return HCReadingColumnPolicy.regularHorizontalPadding
+        }
         return HCComposerLayoutPolicy.composerHorizontalPadding(
-            isRegularWidth: horizontalSizeClass == .regular,
+            isRegularWidth: false,
             hasVerticalSideToolbar: toolbarVerticalEdge != nil
         )
         #else
-        return HCComposerLayoutPolicy.composerHorizontalPadding(
-            isRegularWidth: true,
-            hasVerticalSideToolbar: false
-        )
+        return HCReadingColumnPolicy.regularHorizontalPadding
         #endif
     }
 
@@ -158,13 +166,24 @@ struct ChatFeatureView: View {
     }
 
     var horizontalPadding: CGFloat {
-        #if os(iOS)
-        if horizontalSizeClass == .regular { return 24 }
+        #if canImport(UIKit)
+        if isRegularWidth { return HCReadingColumnPolicy.regularHorizontalPadding }
         // On iPhone Duo's 5.4" outer display with a vertical side toolbar, tighten side margins slightly.
         return toolbarVerticalEdge != nil ? 14 : 20
         #else
-        return 24
+        return HCReadingColumnPolicy.regularHorizontalPadding
         #endif
+    }
+
+    /// Regular-width detail screens (iPad / unfolded Duo) keep the navigation bar pinned so the
+    /// glass title capsule never collapses onto scrolled prose; only compact non-floating mode
+    /// minimizes on scroll down.
+    nonisolated static func toolbarMinimizationPolicy(
+        isRegularWidth: Bool,
+        isCompactFloatingEligible: Bool
+    ) -> HCToolbarMinimizationPolicy {
+        if isRegularWidth || isCompactFloatingEligible { return .never }
+        return .onScrollDown
     }
 
     func requestSearchJump(to messageId: String) {
@@ -192,7 +211,7 @@ struct ChatFeatureView: View {
         @Bindable var bindableScene = scene
         let baseContent = chatContentVStack
             .navigationTitle(scene.selectedSession?.name ?? "HappyClaw")
-        #if os(iOS)
+        #if canImport(UIKit)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(horizontalSizeClass == .compact ? .hidden : .automatic, for: .tabBar)
             .toolbar(isCompactFloatingEligible ? .hidden : .automatic, for: .navigationBar)
@@ -258,11 +277,15 @@ struct ChatFeatureView: View {
     /// `ToolbarContentBuilder.buildLimitedAvailability` link failures (see `ChatTraceStyle.swift`).
     @ViewBuilder
     private func applyingChatToolbar<V: View>(to view: V) -> some View {
+        let minimizationPolicy = Self.toolbarMinimizationPolicy(
+            isRegularWidth: isRegularWidth,
+            isCompactFloatingEligible: isCompactFloatingEligible
+        )
         #if compiler(>=6.4)
         if #available(iOS 27.0, macOS 27.0, *) {
             view
                 .hcToolbar(plainGlyphsOnMac: true) { chatToolbar27 }
-                .hcToolbarMinimizeOnScrollDown()
+                .hcToolbarMinimizationBehavior(minimizationPolicy)
         } else {
             view.hcToolbar(plainGlyphsOnMac: true) { chatToolbarLegacy }
         }
@@ -277,30 +300,31 @@ struct ChatFeatureView: View {
     private var chatToolbar27: some ToolbarContent {
         #if canImport(UIKit)
         ToolbarItem(placement: .principal) {
-            chatPrincipalTitleButton
+            ChatTitleCapsule()
         }
         .contentMarginsRemoved()
         .visibilityPriority(.high)
         #endif
 
-        if scene.selectedWorkspace != nil || scene.activeSessionKey != nil {
-            ToolbarItemGroup(placement: .primaryAction) {
-                if scene.selectedWorkspace != nil {
-                    chatFilesToolbarButton
-                }
-                // 检查器的一键入口：原来只能从「更多」菜单里点，菜单收起动画结束后才开始呈现，
-                // 体感就是「点了没反应」。菜单里的入口保留。
-                if scene.activeSessionKey != nil {
-                    inspectorToolbarButton()
-                }
+        if scene.selectedWorkspace != nil {
+            ToolbarItem(placement: .primaryAction) {
+                chatFilesToolbarButton
             }
-            .visibilityPriority(.high)
+            .visibilityPriority(.automatic)
+        }
+
+        // Inspector is also reachable from the More menu, so let it collapse first in narrow columns.
+        if scene.activeSessionKey != nil {
+            ToolbarItem(placement: .primaryAction) {
+                inspectorToolbarButton()
+            }
+            .visibilityPriority(.low)
         }
 
         ToolbarItem(placement: .primaryAction) {
             chatMoreActionsToolbarMenu
         }
-        .visibilityPriority(.low)
+        .visibilityPriority(.high)
     }
     #endif
 
@@ -308,7 +332,7 @@ struct ChatFeatureView: View {
     private var chatToolbarLegacy: some ToolbarContent {
         #if canImport(UIKit)
         ToolbarItem(placement: .principal) {
-            chatPrincipalTitleButton
+            ChatTitleCapsule()
         }
         #endif
 
@@ -324,30 +348,6 @@ struct ChatFeatureView: View {
             chatMoreActionsToolbarMenu
         }
     }
-
-    #if canImport(UIKit)
-    private var chatPrincipalTitleButton: some View {
-        Button {
-            scene.showQuickSwitcher = true
-        } label: {
-            VStack(spacing: 1) {
-                HStack(spacing: 4) {
-                    Text(scene.selectedSession?.name ?? "新对话")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(palette.textPrimary)
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .hcFont(.micro, weight: .semibold)
-                        .foregroundStyle(palette.textMuted)
-                }
-                ChatConnectionSubtitle(workspaceName: scene.selectedWorkspace?.name ?? "HappyClaw")
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("切换工作区与会话")
-        .accessibilityValue(store.wsConnected ? "已连接" : "重连中")
-    }
-    #endif
 
     private var chatFilesToolbarButton: some View {
         Button {

@@ -149,17 +149,23 @@ struct ItemPresentationAndToolbar27Tests {
     @Test("Toolbar minimization and status bar visibility modifiers construct cleanly across platforms")
     func toolbarAndStatusBarModifiersConstruct() {
         let minimized = Text("chat").hcToolbarMinimizeOnScrollDown()
+        let neverMinimized = Text("chat").hcToolbarMinimizationBehavior(.never)
+        let automaticMinimized = Text("chat").hcToolbarMinimizationBehavior(.automatic)
         let hiddenStatusBar = Text("viewer").hcStatusBarHidden(true)
         let automaticStatusBar = Text("viewer").hcStatusBarHidden(false)
 
         let hiddenModifier = HCStatusBarHiddenModifier(hidden: true)
         let shownModifier = HCStatusBarHiddenModifier(hidden: false)
         let minimizeModifier = HCToolbarMinimizeOnScrollDownModifier()
+        let neverModifier = HCToolbarMinimizationModifier(policy: .never)
 
         #expect(hiddenModifier.hidden == true)
         #expect(shownModifier.hidden == false)
+        #expect(neverModifier.policy == .never)
         #expect(String(describing: type(of: minimizeModifier)).isEmpty == false)
         #expect(String(describing: type(of: minimized)).isEmpty == false)
+        #expect(String(describing: type(of: neverMinimized)).isEmpty == false)
+        #expect(String(describing: type(of: automaticMinimized)).isEmpty == false)
         #expect(String(describing: type(of: hiddenStatusBar)).isEmpty == false)
         #expect(String(describing: type(of: automaticStatusBar)).isEmpty == false)
     }

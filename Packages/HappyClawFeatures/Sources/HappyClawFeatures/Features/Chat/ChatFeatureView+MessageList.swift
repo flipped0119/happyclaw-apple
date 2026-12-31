@@ -347,9 +347,9 @@ extension ChatFeatureView {
                 .accessibilityHidden(true)
                 .id(SwiftUIChatViewportAdapter.bottomAnchorId)
         }
-        .padding(.horizontal, horizontalPadding)
         .padding(.top, isCompactFloatingEligible ? 58 : 10)
         .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
+        .padding(.horizontal, horizontalPadding)
         .frame(maxWidth: .infinity)
         .coordinateSpace(.named(Self.contentSpace))
         .hcResignsComposerOnConversationTap {
