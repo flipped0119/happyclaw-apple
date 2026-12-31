@@ -21,10 +21,39 @@ public enum SidebarCustomGroupCoordinator {
     private struct PrefsMutationTracker {
         let box: WeakPrefsBox
         var tokenBySessionKey: [String: UInt64] = [:]
+        var activeOperationBySessionKey: [String: (id: UUID, task: Task<Bool, Never>)] = [:]
     }
 
     private static var mutationTrackers: [ObjectIdentifier: PrefsMutationTracker] = [:]
     private static var nextMutationToken: UInt64 = 0
+
+    /// Serializes pin/group transitions per `(prefs, sessionKey)` so overlapping moves (e.g. pinned →
+    /// group A → group B while A's unpin is in flight) settle in order and never leave a restored pin
+    /// masking a persisted custom group.
+    private static func serialized(
+        for runtimeKey: String,
+        in prefs: WorkspaceSidebarPrefsStore?,
+        operation: @escaping @MainActor () async -> Bool
+    ) async -> Bool {
+        guard let prefs else { return await operation() }
+        mutationTrackers = mutationTrackers.filter { $0.value.box.value != nil }
+        let id = ObjectIdentifier(prefs)
+        var tracker = mutationTrackers[id] ?? PrefsMutationTracker(box: WeakPrefsBox(prefs))
+        let previous = tracker.activeOperationBySessionKey[runtimeKey]?.task
+        let opID = UUID()
+        let task = Task<Bool, Never> { @MainActor in
+            _ = await previous?.value
+            let outcome = await operation()
+            if var current = mutationTrackers[id], current.activeOperationBySessionKey[runtimeKey]?.id == opID {
+                current.activeOperationBySessionKey.removeValue(forKey: runtimeKey)
+                mutationTrackers[id] = current
+            }
+            return outcome
+        }
+        tracker.activeOperationBySessionKey[runtimeKey] = (opID, task)
+        mutationTrackers[id] = tracker
+        return await task.value
+    }
 
     private static func beginMutation(for runtimeKey: String, in prefs: WorkspaceSidebarPrefsStore) -> UInt64 {
         mutationTrackers = mutationTrackers.filter { $0.value.box.value != nil }
@@ -107,9 +136,31 @@ public enum SidebarCustomGroupCoordinator {
         prefs: WorkspaceSidebarPrefsStore,
         remoteSync: (any SidebarCustomGroupRemoteSyncing)? = nil
     ) async -> Bool {
+        let runtimeKey = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: session.id)
+        return await serialized(for: runtimeKey, in: prefs) {
+            await performMoveSessionToGroup(
+                workspaceJid: workspaceJid,
+                session: session,
+                runtimeKey: runtimeKey,
+                groupId: groupId,
+                store: store,
+                prefs: prefs,
+                remoteSync: remoteSync
+            )
+        }
+    }
+
+    private static func performMoveSessionToGroup(
+        workspaceJid: String,
+        session: SessionInfo,
+        runtimeKey: String,
+        groupId: String?,
+        store: AppStore,
+        prefs: WorkspaceSidebarPrefsStore,
+        remoteSync: (any SidebarCustomGroupRemoteSyncing)?
+    ) async -> Bool {
         let scope = store.taskScope
         guard scope.isActive, AppLockActionGate.allows(store) else { return false }
-        let runtimeKey = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: session.id)
         let previousGroupId = prefs.customGroupId(forSessionKey: runtimeKey)
         let wasArchived = prefs.isSessionArchived(runtimeKey)
         let targetGroup = groupId.flatMap { id in prefs.customGroups.first { $0.id == id } }
@@ -181,9 +232,29 @@ public enum SidebarCustomGroupCoordinator {
         prefs: WorkspaceSidebarPrefsStore?,
         remoteSync: (any SidebarCustomGroupRemoteSyncing)? = nil
     ) async -> Bool {
+        let runtimeKey = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: session.id)
+        return await serialized(for: runtimeKey, in: prefs) {
+            await performTogglePinSession(
+                workspaceJid: workspaceJid,
+                session: session,
+                runtimeKey: runtimeKey,
+                store: store,
+                prefs: prefs,
+                remoteSync: remoteSync
+            )
+        }
+    }
+
+    private static func performTogglePinSession(
+        workspaceJid: String,
+        session: SessionInfo,
+        runtimeKey: String,
+        store: AppStore,
+        prefs: WorkspaceSidebarPrefsStore?,
+        remoteSync: (any SidebarCustomGroupRemoteSyncing)?
+    ) async -> Bool {
         let scope = store.taskScope
         guard scope.isActive, AppLockActionGate.allows(store) else { return false }
-        let runtimeKey = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: session.id)
         let latestSession = currentSession(workspaceJid: workspaceJid, sessionId: session.id, in: store) ?? session
         let willPin = !latestSession.isPinned
         let previousGroupId = willPin ? prefs?.customGroupId(forSessionKey: runtimeKey) : nil

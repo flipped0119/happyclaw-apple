@@ -57,10 +57,11 @@ extension SessionFeedModel {
         guard isSidebarVisible != visible else { return }
         isSidebarVisible = visible
         if visible {
-            if isDirty || cachedSnapshot == nil {
-                isDirty = false
-                sync(now: now, calendar: calendar)
-            }
+            // Sync unconditionally before replacing the observation pass so any mutation that landed
+            // while hidden (even before its queued `onChange` MainActor task ran) is never dropped.
+            // When nothing changed, `sync` returns immediately via Fast Path 1.
+            isDirty = false
+            sync(now: now, calendar: calendar)
             if isObserving {
                 observationPassGeneration &+= 1
                 scheduleObservationPass(generation: observationPassGeneration)

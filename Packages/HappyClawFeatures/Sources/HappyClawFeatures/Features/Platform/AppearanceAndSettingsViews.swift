@@ -371,7 +371,7 @@ struct AppearanceSettingsView: View {
                     Toggle(isOn: $preferences.appearance.duoTrailingActionRail) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("展开态右侧拇指动作轨")
-                            Text("仅在 iPhone Duo 展开态横屏生效：将新建对话、搜索与设置移至右侧液态玻璃胶囊并隐藏左侧底栏")
+                            Text("仅在 iPhone Duo 展开态横屏生效：将新建对话、搜索与设置移至右侧液态玻璃胶囊（左侧底栏保留对话、智能体与自动化切换）")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }

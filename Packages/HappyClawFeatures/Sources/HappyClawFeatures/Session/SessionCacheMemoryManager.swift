@@ -35,10 +35,11 @@ enum SessionCacheMemoryManager {
     }
 
     /// Computes session keys whose in-memory messages must never be evicted:
-    /// visible in any window, currently streaming/stopping/waiting, owning pending outbox sends,
+    /// selected in any registered scene (including backgrounded scenes so returning offline never
+    /// shows an empty chat), currently streaming/stopping/waiting, owning pending outbox sends,
     /// or waiting for a scheduled disk-cache write to flush.
     static func protectedMessageSessionKeys(in sharedData: HCSharedAppData) -> Set<String> {
-        var protected = sharedData.resume.sceneRegistry?.visibleSessionKeys ?? []
+        var protected = sharedData.resume.sceneRegistry?.allRegisteredSessionKeys ?? []
         protected.formUnion(sharedData.streamingSessionKeys)
         protected.formUnion(sharedData.stoppingSessionKeys)
         protected.formUnion(sharedData.sendingSessionKeys)

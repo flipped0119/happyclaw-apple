@@ -734,5 +734,56 @@ struct FLP464FeaturesTests {
         ctx.store.apiClient = nil
         await ctx.store.deleteSession(workspaceJid: ws.jid, sessionId: session.id)
         #expect(prefs.customGroupId(forSessionKey: runtimeKey) == groupB.id)
+
+        // Remote removal (`event.isRemoved`) must clear sidebar group and archive metadata.
+        prefs.setSessionArchived(true, for: runtimeKey)
+        SessionPagingCoordinator.applyAgentStatus(
+            store: ctx.store,
+            event: AgentStatusEvent(workspaceJid: ws.jid, agentId: session.id, status: "idle", resultSummary: "__removed__")
+        )
+        #expect(prefs.customGroupId(forSessionKey: runtimeKey) == nil)
+        #expect(!prefs.isSessionArchived(runtimeKey))
+    }
+
+    @Test("Backgrounded scene selection stays protected from memory warning and immediate sidebar reveal syncs pre-delivery mutations")
+    func backgroundSceneProtectionAndImmediateSidebarReveal() throws {
+        let ctx = try makeIsolatedStore()
+        defer {
+            ctx.defaults.removePersistentDomain(forName: ctx.suiteName)
+            try? FileManager.default.removeItem(at: ctx.cacheDir)
+        }
+        let shared = ctx.store.sharedData
+        let registry = SceneRegistry()
+        let bgScene = SceneID()
+        let bgKey = "ws:bg#agent:selected"
+        let coldKey = "ws:bg#agent:cold"
+        registry.updatePhase(scene: bgScene, phase: .background)
+        registry.updateVisibleSession(scene: bgScene, sessionKey: bgKey)
+        shared.resume.sceneRegistry = registry
+        shared.messagesBySessionKey = [
+            bgKey: [makeMessage(id: "bg-1", sessionKey: bgKey, index: 1)],
+            coldKey: [makeMessage(id: "cold-1", sessionKey: coldKey, index: 2)],
+        ]
+
+        let dropped = SessionCacheMemoryManager.purgeRefetchableCaches(in: shared)
+        #expect(dropped == [coldKey])
+        #expect(shared.messagesBySessionKey[bgKey] != nil)
+        SessionCacheMemoryManager.reset(for: shared)
+
+        // Mutate upstream while hidden and reveal synchronously BEFORE queued `onChange` task executes.
+        let model = SessionFeedModel(store: ctx.store, userDefaults: ctx.defaults)
+        model.startObserving()
+        defer { model.stopObserving() }
+        model.setSidebarVisible(false)
+        let ws = try #require(ctx.store.workspaces.first)
+        let added = SessionInfo(id: "s-immediate-reveal", name: "Immediate Reveal", createdAt: "2026-12-31T10:20:00Z", lastActiveAt: "2026-12-31T10:20:00Z")
+        ctx.store.sessionsByWorkspace[ws.jid] = (ctx.store.sessionsByWorkspace[ws.jid] ?? []) + [added]
+        #expect(!model.isDirty) // queued MainActor Task has not run yet
+        model.setSidebarVisible(true)
+        let renderedIds = model.renderedSections.flatMap(\.entries).compactMap { entry -> String? in
+            if case let .row(row) = entry { return row.sessionId }
+            return nil
+        }
+        #expect(renderedIds.contains("s-immediate-reveal"))
     }
 }

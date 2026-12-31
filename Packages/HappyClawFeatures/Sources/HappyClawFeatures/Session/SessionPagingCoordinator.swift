@@ -360,6 +360,7 @@ enum SessionPagingCoordinator {
             store.turnTraceFailedKeys = store.turnTraceFailedKeys.filter { !$0.hasPrefix(tracePrefix) }
             store.serverConfirmedSessions.insert(deletedKey)
             store.evictCachedMessages(for: deletedKey)
+            store.accountSession?.workspaceSidebarPrefs.removeSessionMetadata(for: deletedKey)
             if store.appEnvironment == nil, store.selectedWorkspaceJid == jid, store.selectedSessionId == event.agentId {
                 store.selectedSessionId = nil
             }

@@ -405,6 +405,16 @@ private struct SessionFeedEntryActions: ViewModifier {
                         } label: {
                             Label(state.isUnread ? "标为已读" : "标为未读", systemImage: state.isUnread ? "envelope.open" : "envelope.badge")
                         }
+                        if let onToggleArchive = callbacks.onToggleArchive {
+                            Button {
+                                onToggleArchive(state)
+                            } label: {
+                                Label(
+                                    state.isArchived ? "取消归档" : "归档",
+                                    systemImage: state.isArchived ? "archivebox.fill" : "archivebox"
+                                )
+                            }
+                        }
                         if state.workspaceTag != nil {
                             Button {
                                 callbacks.onOpenWorkspace(state)
