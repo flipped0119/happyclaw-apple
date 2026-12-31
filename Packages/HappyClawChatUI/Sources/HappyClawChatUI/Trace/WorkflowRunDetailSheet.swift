@@ -83,7 +83,7 @@ public struct WorkflowRunDetailSheet: View {
             .frame(minWidth: 560, idealWidth: 660, minHeight: 480, idealHeight: 620)
         #elseif canImport(UIKit)
         content()
-            .presentationDetents([.medium, .large])
+            .hcMediumOrLargeSheetDetents()
             .presentationDragIndicator(.visible)
         #else
         content()

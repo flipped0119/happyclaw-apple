@@ -33,7 +33,7 @@ public struct ComposerPastedTextStrip: View {
             .scrollIndicators(.hidden)
             .sheet(item: $previewing) { block in
                 PastedTextPreview(block: block, onRemove: onRemove, onExpandToComposer: onExpandToComposer)
-                    .presentationDetents([.medium, .large])
+                    .hcMediumOrLargeSheetDetents()
                     .presentationDragIndicator(.visible)
             }
         }

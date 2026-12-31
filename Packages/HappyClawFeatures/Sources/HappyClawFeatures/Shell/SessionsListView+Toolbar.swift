@@ -284,27 +284,12 @@ extension SessionsListContentView {
         ) { hasAttention in
             switch style {
             case .bar:
-                HStack(spacing: 4) {
-                    Text(title)
-                        .hcFont(.title, weight: .semibold)
-                        .foregroundStyle(palette.textPrimary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .truncationMode(.middle)
-                    if hasAttention {
-                        Circle().fill(palette.accent).frame(width: 6, height: 6).fixedSize()
-                    }
-                    Image(systemName: "chevron.down")
-                        .hcFont(.micro, weight: .semibold)
-                        .foregroundStyle(palette.textSecondary)
-                }
-                // The bar drops a principal item that does not fit; cap it so a long workspace
-                // name never pushes the menu (the only way back to 全部) out of the bar.
-                .frame(
-                    maxWidth: max(HCShellChromePolicy.compactScopeTitleMaxWidth, min(220, listWidth - 260)),
-                    minHeight: 44
+                CompactScopeBarTitleLabel(
+                    title: title,
+                    hasAttention: hasAttention,
+                    listWidth: listWidth,
+                    hasInlineInboxButton: layout.barItems.contains(.action(.inbox))
                 )
-                .contentShape(Rectangle())
             case .header:
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(title)
@@ -399,5 +384,45 @@ extension SessionsListContentView {
             .accessibilityLabel("新建会话")
             .accessibilityIdentifier("chat-list-new-session")
         }
+    }
+}
+
+private struct CompactScopeBarTitleLabel: View {
+    @Environment(\.hcPalette) private var palette
+    @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
+
+    let title: String
+    let hasAttention: Bool
+    let listWidth: CGFloat
+    let hasInlineInboxButton: Bool
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(title)
+                .hcFont(.title, weight: .semibold)
+                .foregroundStyle(palette.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .truncationMode(.middle)
+            if hasAttention {
+                Circle().fill(palette.accent).frame(width: 6, height: 6).fixedSize()
+            }
+            Image(systemName: "chevron.down")
+                .hcFont(.micro, weight: .semibold)
+                .foregroundStyle(palette.textSecondary)
+        }
+        // The bar drops a principal item that does not fit; cap it so a long workspace
+        // name never pushes the menu (the only way back to 全部) out of the bar, while
+        // reclaiming horizontal width when iOS 27 relocates trailing buttons into a vertical bar.
+        .frame(
+            maxWidth: HCDuoOuterLayoutPolicy.compactScopeTitleMaxWidth(
+                listWidth: listWidth,
+                baseMinWidth: HCShellChromePolicy.compactScopeTitleMaxWidth,
+                hasVerticalToolbar: toolbarVerticalEdge != nil,
+                hasInlineInboxButton: hasInlineInboxButton
+            ),
+            minHeight: 44
+        )
+        .contentShape(Rectangle())
     }
 }
