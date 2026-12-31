@@ -2,6 +2,8 @@ import Foundation
 import HappyClawChatUI
 import HappyClawCore
 import HappyClawKit
+import Observation
+import os
 import Testing
 @testable import HappyClawFeatures
 
@@ -79,6 +81,73 @@ struct CompactChromeAndComposerIsolationTests {
         #expect(!controller.state.manuallyExpanded)
         #expect(!controller.hasDraft)
         #expect(!controller.hasBlockingFooter)
+
+        // Switching between two sessions that BOTH have drafts / blocking approvals must keep
+        // incoming blockers active instead of leaving them cleared.
+        let sessionB = HCCompactFloatingController.BlockerSnapshot(
+            sessionKey: "ws:b",
+            hasDraft: true,
+            hasAttachments: false,
+            hasQueuedItems: true,
+            hasReplyQuote: false,
+            hasBlockingFooter: true
+        )
+        controller.resetForConversationSwitch(incoming: sessionB)
+        #expect(controller.hasDraft)
+        #expect(controller.hasQueuedItems)
+        #expect(controller.hasBlockingFooter)
+        let sessionBInputs = controller.inputs(
+            preferenceEnabled: true,
+            isCompactWidth: true,
+            hasActiveSession: true,
+            isSearchBarVisible: false,
+            isFocused: false
+        )
+        #expect(!controller.isCollapsed(for: sessionBInputs))
+
+        // Presenting a composer modal (model picker / photo / file / camera) past the grace window
+        // must prevent focus-dismiss collapse so the modal host stays mounted.
+        controller.resetForConversationSwitch()
+        controller.expandAndFocus(now: t0)
+        controller.isComposerModalPresented = true
+        let modalInputs = controller.inputs(
+            preferenceEnabled: true,
+            isCompactWidth: true,
+            hasActiveSession: true,
+            isSearchBarVisible: false,
+            isFocused: false
+        )
+        let collapsedWhileModalOpen = controller.handleFocusOrDraftSettled(
+            inputs: modalInputs,
+            now: t0.addingTimeInterval(1.0)
+        )
+        #expect(!collapsedWhileModalOpen)
+        #expect(!controller.isCollapsed(for: modalInputs))
+
+        // Sub-threshold interactive scroll deltas must NOT publish `@Observable` invalidations.
+        controller.isComposerModalPresented = false
+        let idleInputs = controller.inputs(
+            preferenceEnabled: true,
+            isCompactWidth: true,
+            hasActiveSession: true,
+            isSearchBarVisible: false,
+            isFocused: false
+        )
+        let didInvalidate = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking {
+            _ = controller.isCollapsed(for: idleInputs)
+        } onChange: {
+            didInvalidate.withLock { $0 = true }
+        }
+        controller.beginDrag()
+        let collapsedUnderThreshold = controller.recordDrag(
+            delta: 12,
+            userDragging: true,
+            inputs: idleInputs,
+            now: t0.addingTimeInterval(1.0)
+        )
+        #expect(!collapsedUnderThreshold)
+        #expect(!didInvalidate.withLock { $0 })
     }
 
     @Test func chatMessageRowStateContextComputesMonotonicDayDividers() throws {

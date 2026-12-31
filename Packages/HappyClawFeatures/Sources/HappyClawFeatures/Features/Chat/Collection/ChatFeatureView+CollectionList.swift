@@ -156,7 +156,7 @@ extension ChatFeatureView {
             },
             contentUnderTopBarChanged: { isContentUnderTopBar = $0 },
             loadOlderBecameVisible: { collectionLoadOlderBecameVisible() },
-            isFollowingBottom: { scroll.followLatch.isFollowing && !scroll.isUserScrolling && !rowPin.isSettling && !scroll.preservesStreamingGlanceOffset },
+            isFollowingBottom: { scroll.followLatch.isFollowing && !scroll.isUserScrolling && !rowPin.isSettling && !scroll.isHoldingStreamingGlance },
             resignComposerOnTap: {
                 guard HCComposerFocusPolicy.resignsOnConversationTap(
                     composerFocused: isComposerFocused,

@@ -76,6 +76,11 @@ public final class ChatScrollController {
     /// Bounded automatic older-history paging budget: resets on fresh user drags or when the oldest
     /// row moves off screen, preventing permanent upward pagination stalls.
     @ObservationIgnored public var olderPagingBudget = HCChatOlderPagingBudget()
+    /// Optional host callback invoked when a fresh user drag begins so an already-visible `.loadOlder`
+    /// sentinel can immediately retry paging without waiting for a new `willDisplay` / `onAppear`.
+    @ObservationIgnored public var onOlderPagingDragRetry: (() -> Void)?
+    /// Captured pre-rebuild restoration plan carried across a remounting surface rebuild.
+    @ObservationIgnored public var pendingRebuildRestorePlan: HCChatScrollRecoveryPolicy.RebuildRestorePlan?
     /// Tracks whether the user intentionally positioned the viewport slightly above the newest edge
     /// during streaming (`< 100pt` glance) so offset-adjustment protection stays active.
     @ObservationIgnored public var isUserPositionedGlance = false
@@ -263,15 +268,18 @@ public final class ChatScrollController {
     public func mount(sessionKey: String?) {
         if let pending = pendingRecoveryRemount {
             pendingRecoveryRemount = nil
+            let plan = pendingRebuildRestorePlan
+            pendingRebuildRestorePlan = nil
             if sessionKey == mountedSessionKey {
                 // The surface a recovery rebuild remounted: same session, so the rebuild budget,
                 // the recovery window and any foreground verification carry over.
                 selectionGate.reset()
                 adapter?.resetMeasurements()
-                landAfterRebuild(reanchor: pending == .anchor)
+                landAfterRebuild(reanchor: pending == .anchor, plan: plan)
                 return
             }
         }
+        pendingRebuildRestorePlan = nil
         if let previousKey = mountedSessionKey, previousKey != sessionKey {
             rememberAnchor(sessionKey: previousKey, messages: environment.messagesForSession(previousKey))
         }
@@ -331,6 +339,7 @@ public final class ChatScrollController {
         case .began:
             olderPagingBudget.userDragged()
             perform(.reading)
+            onOlderPagingDragRetry?()
         case .ended:
             let isStranded = adapter?.viewportOverlapsContent == false
             let distance = adapter?.distanceFromBottom
@@ -363,6 +372,21 @@ public final class ChatScrollController {
     public var preservesStreamingGlanceOffset: Bool {
         let distance = adapter?.distanceFromBottom ?? 0
         return HCChatScrollRecoveryPolicy.preservesOffsetDuringStreamingGlance(
+            isFollowing: followLatch.isFollowing,
+            distanceFromBottom: distance,
+            isUserPositioned: isUserPositionedGlance,
+            isHolding: false,
+            isJumping: isProgrammaticJump
+        )
+    }
+
+    /// True ONLY when the reader intentionally paused slightly above the newest edge
+    /// (`5pt < distance < 100pt`) while streaming — never when flush at the bottom edge — so
+    /// collection layout preserves normal bottom following at the newest edge while keeping a
+    /// short streaming glance steady.
+    public var isHoldingStreamingGlance: Bool {
+        guard environment.isStreaming(), let distance = adapter?.distanceFromBottom else { return false }
+        return HCChatScrollRecoveryPolicy.isHoldingStreamingGlance(
             isFollowing: followLatch.isFollowing,
             distanceFromBottom: distance,
             isUserPositioned: isUserPositionedGlance,
@@ -681,10 +705,18 @@ public final class ChatScrollController {
         followLatch = HCChatScrollPolicy.resolveFollow(current: followLatch, event: .reset)
         isNearBottom = true
         isFarFromBottom = false
+        isUserPositionedGlance = false
         if clearUnseen {
             hasUnseenBottomContent = false
             unseenCount = 0
         }
+    }
+
+    /// Marks the controller as settled off the bottom (e.g. after restoring a saved pre-rebuild gap).
+    func markReadingOffBottom() {
+        hasSettledInitialScroll = true
+        followLatch = HCChatScrollPolicy.resolveFollow(current: followLatch, event: .userScrollBegin)
+        isNearBottom = false
     }
 
     public func setNearBottom(_ near: Bool) {

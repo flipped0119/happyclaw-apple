@@ -101,19 +101,19 @@ struct ChatFeatureView: View {
     }
 
     var isCompactFloatingEligible: Bool { compactFloatingInputs.isEligible }
-    var isCompactFloatingCollapsed: Bool { compactFloating.state.isCollapsed(for: compactFloatingInputs) }
+    var isCompactFloatingCollapsed: Bool { compactFloating.isCollapsed(for: compactFloatingInputs) }
 
     func handleCompactFloatingUserDrag(delta: CGFloat, userDragging: Bool) {
         if userDragging && delta == 0 {
-            compactFloating.state.beginDrag()
+            compactFloating.beginDrag()
             return
         }
         if !userDragging {
-            compactFloating.state.endDrag()
+            compactFloating.endDrag()
             return
         }
         let inputs = compactFloatingInputs
-        if compactFloating.state.recordDrag(delta: delta, userDragging: true, inputs: inputs) {
+        if compactFloating.recordDrag(delta: delta, userDragging: true, inputs: inputs) {
             if isComposerFocused { isComposerFocused = false }
         }
     }

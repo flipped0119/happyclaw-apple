@@ -63,7 +63,8 @@ extension ChatFeatureView {
                         if isCompactFloatingEligible {
                             ChatCompactTopCapsule(
                                 onToggleSearch: { toggleChatSearchBar() },
-                                onOpenInspector: { toggleInspector() }
+                                onToggleInspector: { toggleInspector() },
+                                onOpenInspectorFromMenu: { openInspectorFromMenu() }
                             )
                             .padding(.leading, 12)
                             .padding(.top, 4)
@@ -100,13 +101,13 @@ extension ChatFeatureView {
             #if canImport(UIKit)
             .background {
                 ChatCompactFloatingObservers(controller: compactFloating) {
-                    _ = compactFloating.state.handleFocusOrDraftSettled(inputs: compactFloatingInputs)
+                    _ = compactFloating.handleFocusOrDraftSettled(inputs: compactFloatingInputs)
                 }
             }
             .onChange(of: isKeyboardActive) { wasActive, nowActive in
                 if wasActive && !nowActive {
                     withAnimation(HCMotion.resolve(HCMotion.composerChrome, reduceMotion: reduceMotion)) {
-                        _ = compactFloating.state.handleFocusOrDraftSettled(inputs: compactFloatingInputs)
+                        _ = compactFloating.handleFocusOrDraftSettled(inputs: compactFloatingInputs)
                     }
                 }
             }
@@ -116,7 +117,7 @@ extension ChatFeatureView {
                 // Save the outgoing session's reading row (unless the mount already did), then
                 // clear search/pagination chrome for the new session.
                 scroll.handle(.sessionWillChange(oldKey: oldKey))
-                compactFloating.resetForConversationSwitch()
+                compactFloating.resetForConversationSwitch(incoming: currentCompactFloatingBlockerSnapshot())
                 lastAutoPaginatedOldestId = nil
                 afterWindowChange = nil
                 // Every session opens on the newest page; a window pinned while reading this
@@ -172,7 +173,8 @@ extension ChatFeatureView {
             GlassChatComposer(
                 isComposerFocused: $isComposerFocused,
                 isKeyboardActive: isKeyboardActive,
-                pendingCompactAttachAction: $bindableCompactFloating.pendingAttachAction
+                pendingCompactAttachAction: $bindableCompactFloating.pendingAttachAction,
+                isComposerModalPresented: $bindableCompactFloating.isComposerModalPresented
             )
             .frame(maxWidth: HCReadingColumnPolicy.composerMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
             .padding(.horizontal, composerHorizontalPadding)
@@ -187,6 +189,26 @@ extension ChatFeatureView {
             .animation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion), value: scene.activeFollowUps.count)
         }
         .background { ChatComposerDockBackground() }
+    }
+
+    private func currentCompactFloatingBlockerSnapshot() -> HCCompactFloatingController.BlockerSnapshot {
+        let workItemsStore = scene.accountSession?.workItemsStore
+        let workspaceJid = scene.selectedWorkspaceJid
+        let workspaceItems = workspaceJid.flatMap { workItemsStore?.itemsByWorkspace[$0] } ?? []
+        let hasBlockingApproval = !WorkItemApprovalBannerPolicy.candidates(
+            needsMeItems: workItemsStore?.needsMeItems ?? [],
+            workspaceItems: workspaceItems,
+            activeWorkspaceJid: workspaceJid,
+            activeSessionId: scene.selectedSessionId
+        ).isEmpty
+        return HCCompactFloatingController.BlockerSnapshot(
+            sessionKey: scene.activeSessionKey,
+            hasDraft: !scene.composerDraftBoundaries.isEmpty,
+            hasAttachments: !scene.composerAttachments.isEmpty || !scene.composerPastedBlocks.isEmpty,
+            hasQueuedItems: !scene.activeFollowUps.isEmpty,
+            hasReplyQuote: scene.replyingToMessage != nil,
+            hasBlockingFooter: hasBlockingApproval
+        )
     }
 }
 

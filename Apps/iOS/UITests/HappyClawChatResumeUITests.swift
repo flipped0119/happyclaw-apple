@@ -41,7 +41,7 @@ final class HappyClawChatResumeUITests: XCTestCase {
         app.launchArguments = ["--demo", "--demo-long-history=400"]
         app.launch()
         XCTAssertTrue(
-            app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 30),
+            app.chatChromeAnchor.waitForExistence(timeout: 30),
             "Demo chat must render before the background trip"
         )
         return app
@@ -61,8 +61,8 @@ final class HappyClawChatResumeUITests: XCTestCase {
     @MainActor
     private func assertChatHasVisibleMessage(_ app: XCUIApplication, _ context: String) {
         XCTAssertTrue(
-            app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 20),
-            "\(context): chat toolbar must be rendered"
+            app.chatChromeAnchor.waitForExistence(timeout: 20),
+            "\(context): chat chrome must be rendered"
         )
         let scroll = app.chatMessageList
         XCTAssertTrue(scroll.waitForExistence(timeout: 20), "\(context): message list must exist")

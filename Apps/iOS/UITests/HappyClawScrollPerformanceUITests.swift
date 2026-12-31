@@ -66,8 +66,8 @@ final class HappyClawScrollPerformanceUITests: XCTestCase {
     func testConversationFeedScrollPerformance() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "Feed list measurement uses the compact iPhone shell")
         let app = launchStressApp()
-        let back = app.navigationBars.buttons.element(boundBy: 0)
-        XCTAssertTrue(back.waitForExistence(timeout: 15), "Chat detail must render before returning to the feed")
+        let back = app.waitForChatBackButton(timeout: 15)
+        XCTAssertTrue(back.exists, "Chat detail must render before returning to the feed")
         back.tap()
         let feed = app.collectionViews["sidebar-list"]
         XCTAssertTrue(feed.waitForExistence(timeout: 8), "Conversation feed list must render")
@@ -93,8 +93,8 @@ final class HappyClawScrollPerformanceUITests: XCTestCase {
     func testOpenLongSessionFromFeed() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "Uses the compact iPhone push navigation")
         let app = launchStressApp()
-        let back = app.navigationBars.buttons.element(boundBy: 0)
-        XCTAssertTrue(back.waitForExistence(timeout: 15), "Chat detail must render before returning to the feed")
+        let back = app.waitForChatBackButton(timeout: 15)
+        XCTAssertTrue(back.exists, "Chat detail must render before returning to the feed")
         let newest = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "第 358 条")).firstMatch
         XCTAssertTrue(newest.waitForExistence(timeout: 15), "Newest stress message must render")
         back.tap()
@@ -110,7 +110,7 @@ final class HappyClawScrollPerformanceUITests: XCTestCase {
             row.tap()
             XCTAssertTrue(newest.waitForExistence(timeout: 10), "Newest message must be visible after opening")
             stopMeasuring()
-            app.navigationBars.buttons.element(boundBy: 0).tap()
+            app.waitForChatBackButton(timeout: 5).tap()
             XCTAssertTrue(row.waitForExistence(timeout: 8), "Feed must come back")
         }
     }
@@ -143,8 +143,8 @@ final class HappyClawScrollPerformanceUITests: XCTestCase {
         XCTAssertTrue(scroll.waitForExistence(timeout: 10), "Chat must come back from the background")
         for _ in 0..<4 { scroll.swipeUp(velocity: .fast) }
 
-        let back = app.navigationBars.buttons.element(boundBy: 0)
-        XCTAssertTrue(back.waitForExistence(timeout: 10))
+        let back = app.waitForChatBackButton(timeout: 10)
+        XCTAssertTrue(back.exists)
         back.tap()
         let feed = app.collectionViews["sidebar-list"]
         XCTAssertTrue(feed.waitForExistence(timeout: 10), "Conversation feed must render")

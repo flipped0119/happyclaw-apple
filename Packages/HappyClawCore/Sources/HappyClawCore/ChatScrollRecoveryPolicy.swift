@@ -33,6 +33,21 @@ public enum HCChatScrollRecoveryPolicy {
         return atNewestEdge || (withinGlance && isUserPositioned)
     }
 
+    /// True ONLY when the reader intentionally paused slightly above the newest edge
+    /// (`rebuildSnapTolerance < distanceFromBottom < streamingGlanceThreshold`), NOT when resting
+    /// flush at the newest edge. Used to suppress same-frame bottom pinning during an intentional
+    /// streaming glance while preserving normal bottom following at the bottom edge.
+    public static func isHoldingStreamingGlance(
+        isFollowing: Bool,
+        distanceFromBottom: CGFloat,
+        isUserPositioned: Bool,
+        isHolding: Bool = false,
+        isJumping: Bool = false
+    ) -> Bool {
+        guard isFollowing, isUserPositioned, !isHolding, !isJumping else { return false }
+        return distanceFromBottom > rebuildSnapTolerance && distanceFromBottom < streamingGlanceThreshold
+    }
+
     public enum RebuildRestorePlan: Equatable, Sendable {
         case snapToNewest
         case directOffset(gap: CGFloat, fallbackAnchorID: String?)

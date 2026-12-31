@@ -30,9 +30,41 @@ extension ChatFeatureView {
             reduceMotion, viewport: viewport, scroll: scroll,
             tableViewport: tableViewport, collectionViewport: collectionViewport
         )
+        scroll.onOlderPagingDragRetry = {
+            retryOlderPagingOnDragStart()
+        }
         #if os(macOS)
         scroll.environment.allowsIdleDeceleration = true
         #endif
+    }
+
+    /// Retries older-history pagination on a fresh user drag when the oldest rendered rows are
+    /// already visible on screen (so UIKit `willDisplay` / SwiftUI `onAppear` would not re-fire).
+    func retryOlderPagingOnDragStart() {
+        let key = scene.activeSessionKey
+        let messages = scene.activeMessages
+        let rendered = renderWindow.visible(messages, sessionKey: key, including: renderTargetId)
+        guard !rendered.isEmpty else { return }
+        let hasMore = renderWindow.hiddenCount(messages, sessionKey: key, including: renderTargetId) > 0
+            || scene.activeHasMoreMessages
+        let oldestIds = Array(rendered.prefix(2).map(\.id))
+        let visibleIds = Set(oldestIds.filter { scroll.adapter?.isOnScreen($0) == true })
+        guard scroll.olderPagingBudget.shouldPrefetchOnDrag(
+            hasMore: hasMore,
+            isLoading: scene.isLoadingOlderMessages,
+            oldestIds: oldestIds,
+            visibleIds: visibleIds
+        ), scroll.olderPagingBudget.begin(hasMore: hasMore, isLoading: scene.isLoadingOlderMessages) else {
+            return
+        }
+        lastAutoPaginatedOldestId = oldestIds.first
+        #if canImport(UIKit)
+        if surfaceEngine == .collectionView {
+            loadOlderInCollection(usingClaimedBudget: true)
+            return
+        }
+        #endif
+        loadOlderMessagesKeepingPosition(usingClaimedBudget: true)
     }
 
     func rememberedAnchorId() -> String? {

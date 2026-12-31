@@ -103,6 +103,7 @@ extension GlassChatComposer {
             }
 
             Button {
+                isComposerModalPresented.wrappedValue = true
                 showFileImporter = true
             } label: {
                 Label("上传文件", systemImage: "doc.badge.plus")
@@ -111,6 +112,7 @@ extension GlassChatComposer {
             Divider()
 
             Button {
+                isComposerModalPresented.wrappedValue = true
                 showPhotoPicker = true
             } label: {
                 Label("从相册选择", systemImage: "photo.on.rectangle.angled")
@@ -120,6 +122,7 @@ extension GlassChatComposer {
             #if os(iOS)
             if CameraImagePickerSheet.isCameraAvailable {
                 Button {
+                    isComposerModalPresented.wrappedValue = true
                     showCameraPicker = true
                 } label: {
                     Label("拍照添加图片", systemImage: "camera")

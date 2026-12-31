@@ -31,6 +31,7 @@ struct GlassChatComposer: View {
     var isComposerFocused: Binding<Bool>
     var isKeyboardActive: Bool
     var pendingCompactAttachAction: Binding<CompactAttachAction?> = .constant(nil)
+    var isComposerModalPresented: Binding<Bool> = .constant(false)
 
     @State var autocompleteSelection = 0
     @State var dismissedAutocompleteKey: String?
@@ -221,6 +222,14 @@ struct GlassChatComposer: View {
             return match.displayName
         }
         return raw.components(separatedBy: "/").last ?? raw
+    }
+
+    private var hasPresentedModal: Bool {
+        #if os(iOS)
+        showModelPicker || showPhotoPicker || showFileImporter || showCameraPicker || showPageEditor
+        #else
+        showModelPicker || showPhotoPicker || showFileImporter || showPageEditor
+        #endif
     }
 
     private var remainingImageSlots: Int {
@@ -454,6 +463,7 @@ struct GlassChatComposer: View {
         .task { await trackPasteboardImages() }
         .onChange(of: pendingCompactAttachAction.wrappedValue, initial: true) { _, action in
             guard let action else { return }
+            isComposerModalPresented.wrappedValue = true
             pendingCompactAttachAction.wrappedValue = nil
             switch action {
             case .uploadFile:
@@ -464,6 +474,11 @@ struct GlassChatComposer: View {
                 #if canImport(UIKit)
                 showCameraPicker = true
                 #endif
+            }
+        }
+        .onChange(of: hasPresentedModal) { _, presented in
+            if isComposerModalPresented.wrappedValue != presented {
+                isComposerModalPresented.wrappedValue = presented
             }
         }
         .sheet(isPresented: $showPageEditor, onDismiss: { isComposerFocused.wrappedValue = true }) {
@@ -504,6 +519,9 @@ struct GlassChatComposer: View {
         .onDisappear {
             releasePostSendCardHold()
             voiceDictation.cancel()
+            if isComposerModalPresented.wrappedValue {
+                isComposerModalPresented.wrappedValue = false
+            }
         }
         .onChange(of: selectedPhotoItems) { _, items in
             guard !items.isEmpty else { return }

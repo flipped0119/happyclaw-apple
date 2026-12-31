@@ -19,8 +19,11 @@ extension GlassChatComposer {
         // screens via single-pass `HCFirstFittingLabel` while VoiceOver always announces the full name.
         Button {
             HCHaptics.light()
-            isComposerFocused.wrappedValue = false
+            // Mark modal presented synchronously BEFORE resigning focus so keyboard hide
+            // cannot collapse the compact composer and unmount its sheet host.
+            isComposerModalPresented.wrappedValue = true
             showModelPicker = true
+            isComposerFocused.wrappedValue = false
         } label: {
             HStack(spacing: isCompactModel ? 3 : 4) {
                 HCFirstFittingLabel(

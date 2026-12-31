@@ -32,11 +32,14 @@ struct ComposerSingleLineAndRebuildRestoreTests {
     }
 
     @MainActor
-    @Test func collectionViewportWaitsForRebuiltHeightBeforeRestoringSavedGap() {
+    @Test func controllerDrivenRebuildUsesHeightAwareSavedGapRestoration() {
         final class FakeSurface: ChatCollectionSurface {
             var geometry: ChatCollectionGeometry
-            var visibleMessageFrames: [(id: String, frame: CGRect)] = []
+            var visibleMessageFrames: [(id: String, frame: CGRect)] = [
+                ("m1", CGRect(x: 0, y: 100, width: 390, height: 80)),
+            ]
             var appliedOffsets: [CGFloat] = []
+            var reloadCount = 0
             var suppressesLayoutCorrections = false
 
             init(geometry: ChatCollectionGeometry) {
@@ -49,30 +52,115 @@ struct ComposerSingleLineAndRebuildRestoreTests {
                 geometry.contentOffsetY = offsetY
             }
             func layoutNow() {}
-            func reloadAll() {}
+            func reloadAll() {
+                reloadCount += 1
+                // Simulate rebuilt surface resetting to unmeasured single-screen height before full layout.
+                geometry.contentHeight = geometry.boundsHeight
+                geometry.contentOffsetY = 0
+            }
         }
 
-        // Before rebuild lays out full history, contentHeight == boundsHeight (reachable == 0 < savedGap 260).
+        // Pre-rebuild: contentHeight = 1600, boundsHeight = 700 -> maxOffsetY = 900.
+        // Reader is positioned at offset 640 (savedGap = 260pt above bottom).
         let surface = FakeSurface(geometry: ChatCollectionGeometry(
-            contentOffsetY: 0,
-            contentHeight: 700,
+            contentOffsetY: 640,
+            contentHeight: 1_600,
             boundsHeight: 700,
             insetTop: 0,
             insetBottom: 0
         ))
         let adapter = CollectionChatViewportAdapter()
         adapter.surface = surface
+        let controller = ChatScrollController(clock: ManualTestClock())
+        controller.attach(adapter)
+        controller.environment = ChatScrollEnvironment(
+            messages: {
+                [ChatMessage(id: "m1", chatJid: "ws:1", sender: "u", senderName: "U", content: "hi", timestamp: "2026-12-31T00:00:00Z", isFromMe: false)]
+            },
+            activeSessionKey: { "ws:1" },
+            hasTrailingNonMessageContent: { false },
+            isStreaming: { false },
+            initialPlacement: { _ in .bottom },
+            rememberAnchor: { _, _ in },
+            messagesForSession: { _ in [] },
+            reduceMotion: { true }
+        )
 
-        adapter.restoreSavedGap(260, fallbackAnchorID: nil)
-        // Must NOT clamp to bottom (0) while height is not ready!
+        controller.rebuild(reanchor: true)
+        #expect(surface.reloadCount == 1)
+        // Must NOT clamp to bottom (0) while rebuilt height is not yet ready!
         #expect(surface.appliedOffsets.isEmpty)
         #expect(adapter.pendingCommand != nil)
+        #expect(!controller.followLatch.isFollowing)
 
-        // Once rebuilt Lazy/Collection layout measures full height (1600pt -> maxOffsetY = 900),
+        // Once rebuilt layout measures full height (1600pt -> maxOffsetY = 900),
         // surfaceDidLayout restores exact offset 900 - 260 = 640.
         surface.geometry.contentHeight = 1_600
         adapter.surfaceDidLayout()
         #expect(surface.appliedOffsets == [640])
         #expect(adapter.pendingCommand == nil)
+    }
+
+    @MainActor
+    @Test func bottomFollowingPreservedAtNewestEdgeAndGlanceHeldOnlyWhenOffsetDuringStreaming() {
+        final class FakeSurface: ChatCollectionSurface {
+            var geometry: ChatCollectionGeometry
+            var visibleMessageFrames: [(id: String, frame: CGRect)] = []
+            var suppressesLayoutCorrections = false
+
+            init(geometry: ChatCollectionGeometry) { self.geometry = geometry }
+            func frame(ofMessage id: String) -> CGRect? { nil }
+            func setContentOffsetY(_ offsetY: CGFloat, animated: Bool) { geometry.contentOffsetY = offsetY }
+            func layoutNow() {}
+            func reloadAll() {}
+        }
+
+        var streaming = true
+        let surface = FakeSurface(geometry: ChatCollectionGeometry(
+            contentOffsetY: 900,
+            contentHeight: 1_600,
+            boundsHeight: 700,
+            insetTop: 0,
+            insetBottom: 0
+        ))
+        let adapter = CollectionChatViewportAdapter()
+        adapter.surface = surface
+        let controller = ChatScrollController(clock: ManualTestClock())
+        controller.attach(adapter)
+        controller.environment = ChatScrollEnvironment(
+            messages: { [] },
+            activeSessionKey: { "ws:1" },
+            hasTrailingNonMessageContent: { false },
+            isStreaming: { streaming },
+            initialPlacement: { _ in .bottom },
+            rememberAnchor: { _, _ in },
+            messagesForSession: { _ in [] },
+            reduceMotion: { true }
+        )
+
+        // At newest edge (distance == 0): must NOT hold glance, so bottom following stays true!
+        #expect(controller.followLatch.isFollowing)
+        #expect(!controller.isHoldingStreamingGlance)
+
+        // User glances up 45pt during streaming -> holds glance.
+        surface.geometry.contentOffsetY = 855
+        controller.isUserPositionedGlance = true
+        #expect(controller.isHoldingStreamingGlance)
+
+        // Once streaming stops, glance hold drops.
+        streaming = false
+        #expect(!controller.isHoldingStreamingGlance)
+
+        // Tapping follow-bottom clears user glance state.
+        streaming = true
+        controller.markFollowingBottom()
+        #expect(!controller.isUserPositionedGlance)
+        #expect(!controller.isHoldingStreamingGlance)
+
+        // Fresh user drag notifies drag-retry hook for visible older-paging sentinel.
+        var dragRetryCount = 0
+        controller.onOlderPagingDragRetry = { dragRetryCount += 1 }
+        controller.scrollPhaseChanged(from: .idle, to: .interacting)
+        #expect(dragRetryCount == 1)
     }
 }

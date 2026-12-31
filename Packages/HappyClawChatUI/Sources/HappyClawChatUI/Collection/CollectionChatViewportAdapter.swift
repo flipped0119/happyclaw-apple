@@ -88,13 +88,15 @@ public final class CollectionChatViewportAdapter: ChatListViewportAdapter {
     }
 
     /// Restores a pre-rebuild distance-from-bottom gap once layout height is ready.
-    public func restoreSavedGap(_ savedGap: CGFloat, fallbackAnchorID: String?) {
+    @discardableResult
+    public func restoreSavedGap(_ savedGap: CGFloat, fallbackAnchorID: String?) -> Bool {
         focusedPart = nil
         run(.directGap(
             savedGap: savedGap,
             fallbackAnchorID: fallbackAnchorID,
             remainingLayoutRetries: Self.maxDirectRestoreRetries
         ))
+        return true
     }
 
     /// Reloads in place after clearing stale pending commands so old layout positions never leak
@@ -117,6 +119,7 @@ public final class CollectionChatViewportAdapter: ChatListViewportAdapter {
     // MARK: Measurements
 
     public var distanceFromBottom: CGFloat? { measuredGeometry?.distanceFromBottom }
+    public var viewportHeight: CGFloat? { measuredGeometry?.boundsHeight }
     public var measuredContentHeight: Int? { measuredGeometry.map { Int($0.contentHeight.rounded()) } }
     public var viewportOverlapsContent: Bool? { rowTracker()?.viewportOverlapsContent }
     public var hasVisibleRows: Bool { rowTracker()?.hasVisibleRows ?? false }

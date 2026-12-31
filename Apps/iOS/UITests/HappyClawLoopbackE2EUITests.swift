@@ -108,8 +108,7 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
         XCTAssertTrue(waitUntil(timeout: 5) { submitButton.isEnabled && submitButton.isHittable }, "Login submit button must be enabled")
         submitButton.tap()
 
-        let filesToolbarButton = app.buttons["chat-files-button"]
-        XCTAssertTrue(filesToolbarButton.waitForExistence(timeout: 20), "Real login must bootstrap into ChatFeatureView")
+        XCTAssertTrue(app.chatChromeAnchor.waitForExistence(timeout: 20), "Real login must bootstrap into ChatFeatureView")
         XCTAssertGreaterThanOrEqual(server.loginRequestCount, 1, "Loopback server must receive real /api/auth/login request")
         XCTAssertTrue(
             waitUntil(timeout: 10) { server.wsConnectionCount >= 1 },
@@ -334,8 +333,8 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
         let row = app.buttons[rowId].firstMatch
         for _ in 0..<3 where !(row.exists && row.isHittable) {
             dismissSystemSavePasswordPromptIfPresent(in: app)
-            let navLeading = app.navigationBars.buttons.element(boundBy: 0)
-            if navLeading.waitForExistence(timeout: 5) {
+            let navLeading = app.waitForChatBackButton(timeout: 5)
+            if navLeading.exists {
                 navLeading.tap()
             }
             _ = waitUntil(timeout: 3) { row.exists && row.isHittable }
@@ -390,6 +389,7 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
 
     @MainActor
     private func findComposerInput(in app: XCUIApplication) -> XCUIElement {
+        app.expandCompactComposerIfNeeded(timeout: 5)
         let textField = app.textFields["chat-composer-input"].firstMatch
         if textField.exists {
             return textField

@@ -17,9 +17,9 @@ public struct HCFirstFittingLayout: Layout {
     }
 
     public func updateCache(_ cache: inout Cache, subviews: Subviews) {
-        if cache.idealSizes.count != subviews.count {
-            cache.idealSizes = subviews.map { $0.sizeThatFits(.unspecified) }
-        }
+        // SwiftUI invokes `updateCache` when subview content or environment (e.g. model name or
+        // Dynamic Type) changes, even when the candidate count stays 2; always refresh ideal sizes.
+        cache.idealSizes = subviews.map { $0.sizeThatFits(.unspecified) }
     }
 
     public func sizeThatFits(

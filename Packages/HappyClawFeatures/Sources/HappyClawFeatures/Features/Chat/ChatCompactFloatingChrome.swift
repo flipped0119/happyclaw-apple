@@ -18,20 +18,49 @@ enum CompactAttachAction: Equatable, Sendable {
 
 /// Per-chat coordinator for compact floating corner chrome (strictly gated to compact iPhone width).
 /// Side-effect-free `init()` so it can live inside `ChatFeatureView`'s `Coordinators` box.
+///
+/// Drag accumulation lives in `@ObservationIgnored` storage so per-frame scroll deltas never
+/// trigger `@Observable` invalidations; only real `manuallyExpanded` transitions publish.
 @MainActor
 @Observable
 final class HCCompactFloatingController {
-    var state: CompactFloatingChromeState = .initial
+    struct BlockerSnapshot: Equatable {
+        var sessionKey: String?
+        var hasDraft: Bool
+        var hasAttachments: Bool
+        var hasQueuedItems: Bool
+        var hasReplyQuote: Bool
+        var hasBlockingFooter: Bool
+    }
+
+    @ObservationIgnored private var dragState: CompactFloatingChromeState = .initial
+    private(set) var manuallyExpanded = false
+
     var hasDraft = false
     var hasAttachments = false
     var hasBlockingFooter = false
     var hasQueuedItems = false
     var hasReplyQuote = false
     var isAttachMenuPresented = false
+    var isComposerModalPresented = false
     var pendingFocusRequest: UUID?
     var pendingAttachAction: CompactAttachAction?
 
     init() {}
+
+    /// Published snapshot of chrome mode; reads subscribe only to `manuallyExpanded` (never per-frame drag deltas).
+    var state: CompactFloatingChromeState {
+        CompactFloatingChromeState(
+            manuallyExpanded: manuallyExpanded,
+            dragAccumulated: dragState.dragAccumulated,
+            lastExpandedAt: dragState.lastExpandedAt
+        )
+    }
+
+    func isCollapsed(for inputs: CompactFloatingChromeInputs) -> Bool {
+        guard inputs.isEligible else { return false }
+        return !(inputs.mustStayExpanded || manuallyExpanded)
+    }
 
     func inputs(
         preferenceEnabled: Bool,
@@ -53,18 +82,62 @@ final class HCCompactFloatingController {
             hasBlockingFooterContent: hasBlockingFooter,
             hasQueuedItems: hasQueuedItems,
             hasReplyQuote: hasReplyQuote,
-            isAttachMenuPresented: isAttachMenuPresented
+            isAttachMenuPresented: isAttachMenuPresented || pendingAttachAction != nil,
+            isModalPresented: isComposerModalPresented
         )
     }
 
+    private func syncManuallyExpanded() {
+        if manuallyExpanded != dragState.manuallyExpanded {
+            manuallyExpanded = dragState.manuallyExpanded
+        }
+    }
+
     func expandAndFocus(now: Date = .now) {
-        state.expandManually(now: now)
+        dragState.expandManually(now: now)
+        syncManuallyExpanded()
         pendingFocusRequest = UUID()
     }
 
     func expandAndAttach(_ action: CompactAttachAction, now: Date = .now) {
-        state.expandManually(now: now)
+        dragState.expandManually(now: now)
+        syncManuallyExpanded()
         pendingAttachAction = action
+    }
+
+    func beginDrag() {
+        dragState.beginDrag()
+    }
+
+    func endDrag() {
+        dragState.endDrag()
+    }
+
+    @discardableResult
+    func recordDrag(
+        delta: CGFloat,
+        userDragging: Bool,
+        inputs: CompactFloatingChromeInputs,
+        now: Date = .now
+    ) -> Bool {
+        let collapsed = dragState.recordDrag(
+            delta: delta,
+            userDragging: userDragging,
+            inputs: inputs,
+            now: now
+        )
+        syncManuallyExpanded()
+        return collapsed
+    }
+
+    @discardableResult
+    func handleFocusOrDraftSettled(
+        inputs: CompactFloatingChromeInputs,
+        now: Date = .now
+    ) -> Bool {
+        let collapsed = dragState.handleFocusOrDraftSettled(inputs: inputs, now: now)
+        syncManuallyExpanded()
+        return collapsed
     }
 
     func takeFocus(_ id: UUID) -> Bool {
@@ -78,14 +151,39 @@ final class HCCompactFloatingController {
         return pendingAttachAction
     }
 
-    func resetForConversationSwitch() {
-        state.collapseImmediately()
-        hasDraft = false
-        hasAttachments = false
-        hasBlockingFooter = false
-        hasQueuedItems = false
-        hasReplyQuote = false
+    /// Synchronizes all incoming composer blockers atomically.
+    /// Returns `true` when any blocker cleared from `true` → `false` within the same session.
+    @discardableResult
+    func syncBlockers(_ snapshot: BlockerSnapshot, isSessionSwitch: Bool) -> Bool {
+        let clearedWithinSession = !isSessionSwitch && (
+            (hasDraft && !snapshot.hasDraft)
+                || (hasAttachments && !snapshot.hasAttachments)
+                || (hasQueuedItems && !snapshot.hasQueuedItems)
+                || (hasReplyQuote && !snapshot.hasReplyQuote)
+                || (hasBlockingFooter && !snapshot.hasBlockingFooter)
+        )
+        if hasDraft != snapshot.hasDraft { hasDraft = snapshot.hasDraft }
+        if hasAttachments != snapshot.hasAttachments { hasAttachments = snapshot.hasAttachments }
+        if hasQueuedItems != snapshot.hasQueuedItems { hasQueuedItems = snapshot.hasQueuedItems }
+        if hasReplyQuote != snapshot.hasReplyQuote { hasReplyQuote = snapshot.hasReplyQuote }
+        if hasBlockingFooter != snapshot.hasBlockingFooter { hasBlockingFooter = snapshot.hasBlockingFooter }
+        return clearedWithinSession
+    }
+
+    func resetForConversationSwitch(incoming: BlockerSnapshot? = nil) {
+        dragState.collapseImmediately()
+        syncManuallyExpanded()
+        if let incoming {
+            _ = syncBlockers(incoming, isSessionSwitch: true)
+        } else {
+            hasDraft = false
+            hasAttachments = false
+            hasBlockingFooter = false
+            hasQueuedItems = false
+            hasReplyQuote = false
+        }
         isAttachMenuPresented = false
+        isComposerModalPresented = false
         pendingFocusRequest = nil
         pendingAttachAction = nil
     }
@@ -100,7 +198,8 @@ struct ChatCompactTopCapsule: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.hcPalette) private var palette
     let onToggleSearch: () -> Void
-    let onOpenInspector: () -> Void
+    let onToggleInspector: () -> Void
+    let onOpenInspectorFromMenu: () -> Void
 
     private var strokeColor: Color {
         palette.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08)
@@ -122,11 +221,11 @@ struct ChatCompactTopCapsule: View {
             .accessibilityLabel("返回会话列表")
             .accessibilityIdentifier("compact-floating-back")
 
-            ChatCompactContextRingButton(onOpenInspector: onOpenInspector)
+            ChatCompactContextRingButton(onOpenInspector: onToggleInspector)
 
             ChatMoreActionsMenu(
                 onToggleSearch: onToggleSearch,
-                onOpenInspector: onOpenInspector,
+                onOpenInspector: onOpenInspectorFromMenu,
                 compactStyle: true
             )
             .accessibilityIdentifier("compact-floating-more")
@@ -441,38 +540,23 @@ struct ChatCompactFloatingObservers: View {
             activeSessionId: scene.selectedSessionId
         ).isEmpty
 
+        let snapshot = HCCompactFloatingController.BlockerSnapshot(
+            sessionKey: scene.activeSessionKey,
+            hasDraft: hasDraft,
+            hasAttachments: hasAttachments,
+            hasQueuedItems: hasQueued,
+            hasReplyQuote: hasReplyQuote,
+            hasBlockingFooter: hasBlockingApproval
+        )
+
         Color.clear
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-            .onChange(of: hasDraft, initial: true) { _, next in
-                if controller.hasDraft != next {
-                    controller.hasDraft = next
-                    if !next { onSettled() }
-                }
-            }
-            .onChange(of: hasAttachments, initial: true) { _, next in
-                if controller.hasAttachments != next {
-                    controller.hasAttachments = next
-                    if !next { onSettled() }
-                }
-            }
-            .onChange(of: hasQueued, initial: true) { _, next in
-                if controller.hasQueuedItems != next {
-                    controller.hasQueuedItems = next
-                    if !next { onSettled() }
-                }
-            }
-            .onChange(of: hasReplyQuote, initial: true) { _, next in
-                if controller.hasReplyQuote != next {
-                    controller.hasReplyQuote = next
-                    if !next { onSettled() }
-                }
-            }
-            .onChange(of: hasBlockingApproval, initial: true) { _, next in
-                if controller.hasBlockingFooter != next {
-                    controller.hasBlockingFooter = next
-                    if !next { onSettled() }
+            .onChange(of: snapshot, initial: true) { old, next in
+                let isSessionSwitch = old.sessionKey != next.sessionKey
+                if controller.syncBlockers(next, isSessionSwitch: isSessionSwitch) {
+                    onSettled()
                 }
             }
     }

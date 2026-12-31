@@ -45,6 +45,7 @@ public struct CompactFloatingChromeInputs: Equatable, Sendable {
     public var hasQueuedItems: Bool
     public var hasReplyQuote: Bool
     public var isAttachMenuPresented: Bool
+    public var isModalPresented: Bool
 
     public init(
         preferenceEnabled: Bool,
@@ -59,7 +60,8 @@ public struct CompactFloatingChromeInputs: Equatable, Sendable {
         hasBlockingFooterContent: Bool = false,
         hasQueuedItems: Bool = false,
         hasReplyQuote: Bool = false,
-        isAttachMenuPresented: Bool = false
+        isAttachMenuPresented: Bool = false,
+        isModalPresented: Bool = false
     ) {
         self.preferenceEnabled = preferenceEnabled
         self.isCompactWidth = isCompactWidth
@@ -74,6 +76,7 @@ public struct CompactFloatingChromeInputs: Equatable, Sendable {
         self.hasQueuedItems = hasQueuedItems
         self.hasReplyQuote = hasReplyQuote
         self.isAttachMenuPresented = isAttachMenuPresented
+        self.isModalPresented = isModalPresented
     }
 
     /// Compact floating chrome is strictly limited to compact single-screen chat sessions.
@@ -86,7 +89,8 @@ public struct CompactFloatingChromeInputs: Equatable, Sendable {
     }
 
     /// Any active composition, draft, attachment, reply quote, autocomplete menu, attach sheet,
-    /// queued follow-up, or blocking approval banner keeps the full composer expanded.
+    /// presented composer modal (model/file/photo/camera/page editor), queued follow-up, or blocking
+    /// approval banner keeps the full composer expanded.
     public var mustStayExpanded: Bool {
         isFocused
             || hasDraft
@@ -96,6 +100,7 @@ public struct CompactFloatingChromeInputs: Equatable, Sendable {
             || hasQueuedItems
             || hasReplyQuote
             || isAttachMenuPresented
+            || isModalPresented
     }
 }
 
@@ -174,7 +179,8 @@ public struct CompactFloatingChromeState: Equatable, Sendable {
               !inputs.hasBlockingFooterContent,
               !inputs.hasQueuedItems,
               !inputs.hasReplyQuote,
-              !inputs.isAttachMenuPresented else {
+              !inputs.isAttachMenuPresented,
+              !inputs.isModalPresented else {
             return false
         }
         guard now.timeIntervalSince(lastExpandedAt) >= Self.expandGraceInterval else { return false }

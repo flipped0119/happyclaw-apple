@@ -52,17 +52,19 @@ final class HappyClawNavigationUITests: XCTestCase {
         let more = app.buttons["更多会话操作"]
         XCTAssertTrue(more.waitForExistence(timeout: 20))
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
-        // 入口：button（工具栏一键入口，默认）或 menu（「更多会话操作」菜单，修复前唯一的入口）。
+        // 入口：button（工具栏/悬浮胶囊一键入口，默认）或 menu（「更多会话操作」菜单）。
         let viaMenu = ProcessInfo.processInfo.environment["HC_INSPECTOR_ENTRY"] == "menu"
-        let direct = app.buttons["chat-inspector-button"]
+        let direct = app.chatDirectInspectorButton
         func toggleInspector() {
             if viaMenu {
                 more.tap()
-                let item = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '会话详情' AND NOT (identifier == 'chat-inspector-button')")).firstMatch
+                let item = app.buttons.matching(
+                    NSPredicate(format: "label BEGINSWITH '会话详情' AND NOT (identifier IN %@)", ["chat-inspector-button", "compact-floating-context"])
+                ).firstMatch
                 XCTAssertTrue(item.waitForExistence(timeout: 5))
                 item.tap()
             } else {
-                XCTAssertTrue(direct.waitForExistence(timeout: 5), "工具栏应有会话详情按钮")
+                XCTAssertTrue(direct.waitForExistence(timeout: 5), "工具栏或悬浮胶囊应有会话详情按钮")
                 direct.tap()
             }
         }

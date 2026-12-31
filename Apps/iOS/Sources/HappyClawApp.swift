@@ -110,6 +110,9 @@ struct HappyClawApp: App {
         if ProcessInfo.processInfo.arguments.contains("--ui-appearance-dark") {
             appEnv.preferences.appearance.appearanceMode = .dark
         }
+        if ProcessInfo.processInfo.arguments.contains("--ui-classic-chat-chrome") {
+            appEnv.preferences.appearance.compactFloatingChrome = false
+        }
         #endif
         _environment = State(initialValue: appEnv)
         HappyClawShortcuts.updateAppShortcutParameters()

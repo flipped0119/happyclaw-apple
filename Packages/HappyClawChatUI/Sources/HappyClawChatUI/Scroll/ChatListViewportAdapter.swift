@@ -27,6 +27,8 @@ public protocol ChatListViewportAdapter: AnyObject {
     /// Distance between the bottom of the viewport and the bottom of the content; `nil` before
     /// the first layout.
     var distanceFromBottom: CGFloat? { get }
+    /// Measured viewport height in points; `nil` before the first layout or on engines without it.
+    var viewportHeight: CGFloat? { get }
     var measuredContentHeight: Int? { get }
     /// `false` when the viewport shows none of the content; `nil` before measurement.
     var viewportOverlapsContent: Bool? { get }
@@ -34,6 +36,17 @@ public protocol ChatListViewportAdapter: AnyObject {
     func isOnScreen(_ messageId: String) -> Bool
     func isAnchorAligned(_ messageId: String) -> Bool
     func topVisibleId(in messages: [ChatMessage]) -> String?
+    /// Restores a pre-rebuild distance-from-bottom gap once rebuilt layout height can reach it.
+    /// Returns `true` if the adapter natively schedules/handles the direct-gap restoration.
+    @discardableResult
+    func restoreSavedGap(_ savedGap: CGFloat, fallbackAnchorID: String?) -> Bool
     /// Forget all row and viewport measurements (new session surface).
     func resetMeasurements()
+}
+
+public extension ChatListViewportAdapter {
+    var viewportHeight: CGFloat? { nil }
+
+    @discardableResult
+    func restoreSavedGap(_ savedGap: CGFloat, fallbackAnchorID: String?) -> Bool { false }
 }

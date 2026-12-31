@@ -244,12 +244,53 @@ fi
 # 16. Known system non-Sendable background callback closure guard (FLP-463):
 #     Under Swift 6 MainActor default isolation, unannotated closures passed to system background
 #     callbacks trap with `_dispatch_assert_queue_fail` at runtime. Require explicit `@Sendable`.
+#     Uses a multiline-aware Python scanner so identifiers containing `n` or multiline calls cannot evade it.
 SENDABLE_CALLBACK_VIOLATIONS="$(
-  grep -rnE --include='*.swift' \
-    '(PHPhotoLibrary\.shared\(\)\.performChanges|SFSpeechRecognizer\.requestAuthorization|loadFileRepresentation\([[:space:]]*forTypeIdentifier:|loadDataRepresentation\([[:space:]]*forTypeIdentifier:)[^\n]*\{' \
-    "${PROD_SWIFT_DIRS[@]}" 2>/dev/null \
-    | grep -v '@Sendable' \
-    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
+  python3 - "${PROD_SWIFT_DIRS[@]}" <<'PY'
+import os, re, sys
+
+CALL_RE = re.compile(
+    r'(?:PHPhotoLibrary\.shared\(\)\.performChanges'
+    r'|SFSpeechRecognizer\.requestAuthorization'
+    r'|loadFileRepresentation\s*\(\s*forTypeIdentifier:'
+    r'|loadDataRepresentation\s*\(\s*forTypeIdentifier:)'
+)
+LINE_COMMENT_RE = re.compile(r'//[^\n]*')
+BLOCK_COMMENT_RE = re.compile(r'/\*.*?\*/', re.S)
+
+def strip_comments_preserving_lines(src: str) -> str:
+    src = BLOCK_COMMENT_RE.sub(lambda m: '\n' * m.group(0).count('\n'), src)
+    return LINE_COMMENT_RE.sub('', src)
+
+violations = []
+for root in sys.argv[1:]:
+    if not os.path.isdir(root):
+        continue
+    for dirpath, _, filenames in os.walk(root):
+        for fname in sorted(filenames):
+            if not fname.endswith('.swift'):
+                continue
+            path = os.path.join(dirpath, fname)
+            with open(path, 'r', encoding='utf-8', errors='replace') as fh:
+                raw = fh.read()
+            cleaned = strip_comments_preserving_lines(raw)
+            for match in CALL_RE.finditer(cleaned):
+                # Find the opening `{` of the callback closure following the call (within 240 chars).
+                tail = cleaned[match.end():match.end() + 240]
+                brace = tail.find('{')
+                if brace == -1:
+                    continue
+                # Inspect closure header after `{` (up to `in` or closing `}` / 120 chars).
+                header_window = tail[brace + 1:brace + 121]
+                header = header_window.split('\n', 2)[0]
+                if '@Sendable' not in header and '@Sendable' not in header_window[:80]:
+                    line_no = cleaned.count('\n', 0, match.start()) + 1
+                    snippet = raw.splitlines()[line_no - 1].strip()
+                    violations.append(f"{path}:{line_no}: {snippet}")
+
+if violations:
+    print('\n'.join(violations))
+PY
 )"
 if [[ -n "$SENDABLE_CALLBACK_VIOLATIONS" ]]; then
   echo "ERROR: System background callback closure must be explicitly annotated @Sendable (FLP-463):" >&2
