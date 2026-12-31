@@ -26,6 +26,15 @@ struct CompactChromeScrollAndModelNameTests {
         let hostedSheet = CompactFloatingChromeInputs(preferenceEnabled: true, isCompactWidth: true, isHostedSheet: true)
         #expect(!hostedSheet.isEligible)
 
+        // Folded iPhone Duo outer display carries a vertical system toolbar; floating corner capsules must disable.
+        let verticalSystemToolbar = CompactFloatingChromeInputs(
+            preferenceEnabled: true,
+            isCompactWidth: true,
+            hasVerticalSystemToolbar: true
+        )
+        #expect(!verticalSystemToolbar.isEligible)
+        #expect(CompactFloatingChromeState.initial.mode(for: verticalSystemToolbar) == .expanded)
+
         // Launch-scoped classic chrome override disables compact chrome only in DEBUG builds
         // without touching stored preference; release builds always honor storedPreference.
         #expect(HCCompactFloatingChromeLaunchOverride.isPreferenceEnabled(storedPreference: true, arguments: ["--demo"]))

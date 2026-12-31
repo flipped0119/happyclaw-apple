@@ -98,6 +98,7 @@ struct ChatFeatureView: View {
             isCompactWidth: isCompact,
             hasActiveSession: scene.activeSessionKey != nil,
             isSearchBarVisible: isSearchBarVisible,
+            hasVerticalSystemToolbar: toolbarVerticalEdge != nil,
             isFocused: isKeyboardActive
         )
     }

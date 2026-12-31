@@ -61,6 +61,7 @@ public struct CompactFloatingChromeInputs: Equatable, Sendable {
     public var hasActiveSession: Bool
     public var isHostedSheet: Bool
     public var isSearchBarVisible: Bool
+    public var hasVerticalSystemToolbar: Bool
 
     public var isFocused: Bool
     public var hasDraft: Bool
@@ -79,6 +80,7 @@ public struct CompactFloatingChromeInputs: Equatable, Sendable {
         hasActiveSession: Bool = true,
         isHostedSheet: Bool = false,
         isSearchBarVisible: Bool = false,
+        hasVerticalSystemToolbar: Bool = false,
         isFocused: Bool = false,
         hasDraft: Bool = false,
         hasAttachments: Bool = false,
@@ -95,6 +97,7 @@ public struct CompactFloatingChromeInputs: Equatable, Sendable {
         self.hasActiveSession = hasActiveSession
         self.isHostedSheet = isHostedSheet
         self.isSearchBarVisible = isSearchBarVisible
+        self.hasVerticalSystemToolbar = hasVerticalSystemToolbar
         self.isFocused = isFocused
         self.hasDraft = hasDraft
         self.hasAttachments = hasAttachments
@@ -107,13 +110,15 @@ public struct CompactFloatingChromeInputs: Equatable, Sendable {
         self.isVoiceDictationActive = isVoiceDictationActive
     }
 
-    /// Compact floating chrome is strictly limited to compact single-screen chat sessions.
+    /// Compact floating chrome is strictly limited to compact single-screen chat sessions
+    /// without a trailing/leading vertical system toolbar (e.g. folded iPhone Duo outer display).
     public var isEligible: Bool {
         preferenceEnabled
             && isCompactWidth
             && hasActiveSession
             && !isHostedSheet
             && !isSearchBarVisible
+            && !hasVerticalSystemToolbar
     }
 
     /// Any active composition, draft, attachment, reply quote, autocomplete menu, attach sheet,
