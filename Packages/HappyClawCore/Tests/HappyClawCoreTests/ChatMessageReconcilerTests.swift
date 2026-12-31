@@ -339,4 +339,88 @@ extension ChatMessageReconcilerTests {
         #expect(result.outcome == .mergedIntoUnmatched(existingId: row.id))
         #expect(result.messages.map(\.id) == [row.id])
     }
+
+    @Test func partialStreamMatchHandlesLostPrefixAndMiddleHoleWithoutMatchingShortClosers() {
+        let full = """
+        | **#374** | `perf-screenshot-deprio-ocr` | 实拍优先 + OCR 80 图对抗集零回退提速 A/B |
+
+        *(叠加正在跑的 `#370`、`#371`、`#372`，目前共 5 路后台并行推进，各路回流后统一做验证与 `codex_review`。)*
+        """
+        #expect(R.isPartialStreamMatch("推进，各路回流后统一做验证与 `codex_review`。)*", of: full))
+        let withMiddleHole = """
+        -deprio-ocr` | 实拍优先 + OCR 80 图对抗集零回退提速 A/B |
+
+        *(叠加正在推进，各路回流后统一做验证与 `codex_review`。)*
+        """
+        #expect(R.isPartialStreamMatch(withMiddleHole, of: full))
+        // Short generic closers (< 16 chars) must NOT match as suffixes of unrelated long replies.
+        #expect(!R.isPartialStreamMatch("Done.", of: "Finished deploying the build. Done."))
+        #expect(!R.isPartialStreamMatch("codex_review。", of: "前缀不同但结尾恰好是 codex_review。"))
+        #expect(R.isPartialStreamMatch("Done.", of: "Done."))
+
+        // Multi-line replies with matching header and footer but different middle conclusions must NOT match.
+        let fullThreeLine = """
+        ## 验收总结报告（第一批次）
+        全部 12 项核心用例已在真实设备上回归通过，未发现内存泄漏或崩溃。
+        各路回流后统一做模拟器截图验收及 `codex_review`。
+        """
+        let differentMiddle = """
+        ## 验收总结报告（第一批次）
+        发现 3 个严重阻断缺陷需要立即回滚并重新排查构建产物。
+        各路回流后统一做模拟器截图验收及 `codex_review`。
+        """
+        #expect(!R.isPartialStreamMatch(differentMiddle, of: fullThreeLine))
+
+        // Short conflicting middle lines (< 16 chars) must also prevent false multi-line matches.
+        let shortPass = """
+        ## 验收总结报告（第一批次）
+        全部通过
+        各路回流后统一做模拟器截图验收及 `codex_review`。
+        """
+        let shortFail = """
+        ## 验收总结报告（第一批次）
+        测试全部失败
+        各路回流后统一做模拟器截图验收及 `codex_review`。
+        """
+        #expect(!R.isPartialStreamMatch(shortPass, of: shortFail))
+
+        // Conflicting prefixes before a matching 16+ char tail on the last line must NOT match.
+        let failReport = """
+        Deployment status report
+        FAIL: please review the attached logs
+        """
+        let passReport = """
+        Deployment status report
+        PASS: please review the attached logs
+        """
+        #expect(!R.isPartialStreamMatch(failReport, of: passReport))
+    }
+
+    @Test func matchingSyntheticReplyIndexMatchesLostPrefixSuffixUniquely() {
+        let full = "已把剩余无人跟进的高价值独立工单全部分派出去，各路回流后统一做模拟器截图验收及 `codex_review`。"
+        let tailSynthetic = row("reply-run-1", "模拟器截图验收及 `codex_review`。", run: "run-1")
+        let persisted = row("msg-1", full)
+        #expect(R.matchingSyntheticReplyIndex(for: persisted, in: [tailSynthetic], allowSingletonFallback: false) == 0)
+
+        // One-way coverage in reconcileAgentReply: a shorter unmatched message ("OK") must NOT
+        // swallow a longer new agent_reply ("OK, here is the complete implementation plan.").
+        let shortPersisted = row("msg-ok", "OK")
+        let longerReply = R.reconcileAgentReply(
+            chatJid: key,
+            text: "OK, here is the complete implementation plan.",
+            runId: "run-long",
+            steps: nil,
+            into: [shortPersisted],
+            unmatchedAssistantMessageId: shortPersisted.id
+        )
+        #expect(longerReply.messages.map(\.id) == ["msg-ok", "reply-run-long"])
+        #expect(longerReply.messages.last?.content == "OK, here is the complete implementation plan.")
+
+        // Strict non-prefix tail matcher rejects prefixes, exact copies, and short closers.
+        let prefix = "已把剩余无人跟进的高价值独立工单全部分派出去"
+        #expect(!R.isStrictTailPartialStreamMatch(prefix, of: full))
+        #expect(!R.isStrictTailPartialStreamMatch(full, of: full))
+        #expect(!R.isStrictTailPartialStreamMatch("codex_review。", of: full))
+        #expect(R.isStrictTailPartialStreamMatch("模拟器截图验收及 `codex_review`。", of: full))
+    }
 }

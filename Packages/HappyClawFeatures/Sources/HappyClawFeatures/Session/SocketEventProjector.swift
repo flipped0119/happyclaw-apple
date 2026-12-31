@@ -38,8 +38,8 @@ struct SocketEventProjector {
             }
         case let .automationRunUpdated(id, run):
             store.sharedData.automationsStore.recordRun(id: id, run: run)
-        case .channelAccountStatus, .backgroundTasksUpdated:
-            // 渠道状态只在 Web 查看；保持兼容解码，但不触发原生管理页请求。
+        case .channelAccountStatus, .backgroundTasksUpdated, .ignoredSequencedFrame:
+            // 渠道状态只在 Web 查看；未识别带序号帧仅用于 EventRouter 推进游标。
             break
         case let .fleetSnapshot(frame): store.sharedData.pushController?.receive(frame)
 
@@ -123,6 +123,10 @@ struct SocketEventProjector {
                     guard activeReducerSnapshot?.isStreaming == true || (activeRunId?.isEmpty == false) else {
                         return true
                     }
+                    if let baseline = store.sharedData.threadLedger.preRunPersistedBaselineBySessionKey[chatJid],
+                       baseline.persistedIds.contains(existing.id) {
+                        return true
+                    }
                     if let runStart = activeReducerSnapshot?.runStartedAt,
                        let existingDate = HCISO8601.date(from: existing.displayTimestamp),
                        existingDate.timeIntervalSince1970 < runStart.timeIntervalSince1970 - 1.0 {
@@ -132,7 +136,7 @@ struct SocketEventProjector {
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     let existingText = existing.content.trimmingCharacters(in: .whitespacesAndNewlines)
                     if activeText.isEmpty || existingText.isEmpty { return true }
-                    return !existingText.hasPrefix(activeText) && !activeText.hasPrefix(existingText)
+                    return !ChatMessageReconciler.isPartialStreamMatch(activeText, of: existingText)
                 }()
                 let hasPendingForeignSynthetic = Self.hasPendingForeignSynthetic(
                     in: existingList,
@@ -273,6 +277,7 @@ struct SocketEventProjector {
                         HCHaptics.success()
                     }
                     reducer.reset()
+                    clearPreRunPersistedBaseline(for: chatJid)
                     store.reducerBySessionKey[chatJid] = reducer
                     store.activeRunIdBySessionKey[chatJid] = nil
                     store.sharedData.reducerOwnerRunIdBySessionKey.removeValue(forKey: chatJid)
@@ -325,6 +330,13 @@ struct SocketEventProjector {
             if let runId,
                effectiveActiveRun != runId,
                hasStarted(runId, in: chatJid) {
+                return
+            }
+            // Isolate nested subagent events BEFORE main-turn interruption or run-ownership
+            // changes so a child subagent's `status:interrupted` or runId never freezes or
+            // hijacks the main session turn.
+            let isNestedEvent = (payload.isNested == true) || !(payload.parentToolUseId?.isEmpty ?? true)
+            if isNestedEvent {
                 return
             }
             if payload.eventType == "status", payload.statusText == "interrupted" {
@@ -386,6 +398,9 @@ struct SocketEventProjector {
             }
             store.flushPendingStreamDeltas(for: chatJid)
             var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+            if !reducer.isStreaming, store.sharedData.threadLedger.preRunPersistedBaselineBySessionKey[chatJid] == nil {
+                capturePreRunPersistedBaseline(for: chatJid, startedExplicitly: false)
+            }
             reducer.apply(payload, nowMs: store.now().timeIntervalSince1970 * 1000)
             store.reducerBySessionKey[chatJid] = reducer
         case let .activeRunSnapshot(rawRuns, queuedChatJids, waits):
@@ -441,17 +456,26 @@ struct SocketEventProjector {
                         reducer.finish(at: store.now().timeIntervalSince1970 * 1000)
                         let pendingText = reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !pendingText.isEmpty || !reducer.workflowRuns.isEmpty {
-                            let replyId = reconcileAgentReply(
-                                chatJid: key,
-                                text: reducer.partialText,
-                                runId: ownerRunId,
-                                steps: reducer.steps.isEmpty ? nil : reducer.steps,
-                                workflowRuns: reducer.workflowRuns.isEmpty ? nil : reducer.workflowRuns
-                            )
-                            mergedIntoPersisted = !replyId.hasPrefix("reply-")
-                            reducer.reset()
-                            store.sharedData.reducerOwnerRunIdBySessionKey.removeValue(forKey: key)
+                            if reducer.workflowRuns.isEmpty,
+                               mergePartialStreamIfAlreadyPersisted(
+                                   reducer.partialText, steps: reducer.steps, runId: ownerRunId,
+                                   runStartedAt: reducer.runStartedAt, in: key
+                               ) {
+                                mergedIntoPersisted = true
+                            } else {
+                                let replyId = reconcileAgentReply(
+                                    chatJid: key,
+                                    text: reducer.partialText,
+                                    runId: ownerRunId,
+                                    steps: reducer.steps.isEmpty ? nil : reducer.steps,
+                                    workflowRuns: reducer.workflowRuns.isEmpty ? nil : reducer.workflowRuns
+                                )
+                                mergedIntoPersisted = !replyId.hasPrefix("reply-")
+                            }
                         }
+                        reducer.reset()
+                        clearPreRunPersistedBaseline(for: key)
+                        store.sharedData.reducerOwnerRunIdBySessionKey.removeValue(forKey: key)
                         store.reducerBySessionKey[key] = reducer
                     }
                     if !mergedIntoPersisted {
@@ -527,7 +551,7 @@ struct SocketEventProjector {
         case let .runStarted(chatJid, runId):
             store.usageLimitWaits[chatJid] = nil
             if store.runnerStates[chatJid] != "running" { store.runnerStates[chatJid] = "running" }
-            startRun(chatJid: chatJid, runId: runId)
+            startRun(chatJid: chatJid, runId: runId, fromExplicitRunStarted: true)
         case let .agentReply(chatJid, text, rawRunId):
             let runId = Self.normalizedRunId(rawRunId)
             let activeOwner = effectiveActiveRunId(for: chatJid)
@@ -539,7 +563,8 @@ struct SocketEventProjector {
                         text: text,
                         runId: runId,
                         steps: nil,
-                        allowFrozenFallback: false
+                        allowFrozenFallback: false,
+                        inheritCurrentRunBaseline: false
                     )
                 }
                 return
@@ -550,15 +575,24 @@ struct SocketEventProjector {
             reducer.finish(at: store.now().timeIntervalSince1970 * 1000)
             let finalText = text.isEmpty ? reducer.partialText : text
             if !finalText.isEmpty || !reducer.steps.isEmpty || !reducer.workflowRuns.isEmpty {
-                reconcileAgentReply(
-                    chatJid: chatJid,
-                    text: finalText,
-                    runId: effectiveRunId,
-                    steps: reducer.steps.isEmpty ? nil : reducer.steps,
-                    workflowRuns: reducer.workflowRuns.isEmpty ? nil : reducer.workflowRuns
-                )
+                if reducer.workflowRuns.isEmpty,
+                   mergePartialStreamIfAlreadyPersisted(
+                       finalText, steps: reducer.steps, runId: effectiveRunId,
+                       runStartedAt: reducer.runStartedAt, in: chatJid
+                   ) {
+                    // Already persisted in live memory (with missing steps merged); skip minting an orphan `reply-*`.
+                } else {
+                    reconcileAgentReply(
+                        chatJid: chatJid,
+                        text: finalText,
+                        runId: effectiveRunId,
+                        steps: reducer.steps.isEmpty ? nil : reducer.steps,
+                        workflowRuns: reducer.workflowRuns.isEmpty ? nil : reducer.workflowRuns
+                    )
+                }
             }
             reducer.reset()
+            clearPreRunPersistedBaseline(for: chatJid)
             store.sharedData.reducerOwnerRunIdBySessionKey.removeValue(forKey: chatJid)
             store.reducerBySessionKey[chatJid] = reducer
         case let .runFinished(chatJid, runId):
@@ -588,23 +622,30 @@ struct SocketEventProjector {
             // of blanking the screen, then reconcile with the persisted DB record on fetch.
             var mergedIntoPersisted = false
             if var reducer = store.reducerBySessionKey[chatJid] {
-                let wasInterrupted = reducer.isInterrupted
                 reducer.finish(at: store.now().timeIntervalSince1970 * 1000)
                 let resolvedRuns = !reducer.workflowRuns.isEmpty ? reducer.workflowRuns : (savedFrozen?.runs ?? [])
                 let pendingText = reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !pendingText.isEmpty || !resolvedRuns.isEmpty {
-                    let replyId = reconcileAgentReply(
-                        chatJid: chatJid,
-                        text: reducer.partialText,
-                        runId: effectiveRunId ?? savedFrozen?.runId,
-                        steps: reducer.steps.isEmpty ? nil : reducer.steps,
-                        workflowRuns: resolvedRuns.isEmpty ? nil : resolvedRuns
-                    )
-                    mergedIntoPersisted = !replyId.hasPrefix("reply-")
-                    reducer.reset()
-                } else if wasInterrupted {
-                    reducer.reset()
+                    if resolvedRuns.isEmpty,
+                       mergePartialStreamIfAlreadyPersisted(
+                           reducer.partialText, steps: reducer.steps,
+                           runId: effectiveRunId ?? savedFrozen?.runId,
+                           runStartedAt: reducer.runStartedAt, in: chatJid
+                       ) {
+                        mergedIntoPersisted = true
+                    } else {
+                        let replyId = reconcileAgentReply(
+                            chatJid: chatJid,
+                            text: reducer.partialText,
+                            runId: effectiveRunId ?? savedFrozen?.runId,
+                            steps: reducer.steps.isEmpty ? nil : reducer.steps,
+                            workflowRuns: resolvedRuns.isEmpty ? nil : resolvedRuns
+                        )
+                        mergedIntoPersisted = !replyId.hasPrefix("reply-")
+                    }
                 }
+                reducer.reset()
+                clearPreRunPersistedBaseline(for: chatJid)
                 store.reducerBySessionKey[chatJid] = reducer
             } else if let savedFrozen, !savedFrozen.runs.isEmpty {
                 let replyId = reconcileAgentReply(
@@ -658,8 +699,13 @@ struct SocketEventProjector {
                 isFromMe: true, deliveryRunId: runId, steps: reducer.steps,
                 workflowRuns: errorWorkflowRuns)
             appendMessageIfNeeded(failed, to: chatJid)
+            if let preRunIds = store.sharedData.threadLedger.preRunPersistedBaselineBySessionKey[chatJid]?.persistedIds,
+               !preRunIds.isEmpty {
+                store.sharedData.threadLedger.recordSyntheticPreRunPersistedIds(preRunIds, for: failed.id, in: chatJid)
+            }
             store.interruptedReplyErrors[id] = message
             reducer.reset()
+            clearPreRunPersistedBaseline(for: chatJid)
             store.reducerBySessionKey[chatJid] = reducer
             if chatJid == store.activeSessionKey {
                 store.chatError = message

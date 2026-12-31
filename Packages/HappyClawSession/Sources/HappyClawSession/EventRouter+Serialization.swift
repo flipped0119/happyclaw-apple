@@ -29,6 +29,7 @@ extension EventRouter {
     /// sequenced frame becomes the baseline instead of being compared with the persisted cursor.
     /// The full domain resync triggered by `.socketConnected` covers anything missed meanwhile.
     public func beginFreshConnection() {
+        flushAllStreamDeltas()
         abortResyncBuffering()
         adoptNextSequenceAsBaseline = true
     }
