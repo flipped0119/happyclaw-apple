@@ -289,9 +289,9 @@ public final class HCSlowOperationRecorder: @unchecked Sendable {
             return redacted.isEmpty ? nil : String(redacted.prefix(160))
         }
         let key = safeDetail.map { "\(safeOp)|\($0)" } ?? safeOp
-        let timestamp = now()
 
         return lock.withLock {
+            let timestamp = now()
             if let existing = activeWindows[key] {
                 let elapsed = timestamp.timeIntervalSince(existing.sample.windowStartedAt)
                 if elapsed >= 0, elapsed < windowSeconds {

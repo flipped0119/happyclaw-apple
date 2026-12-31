@@ -227,18 +227,20 @@ struct SettingsAndMemoryStaleCancellationTests {
         model.cancelPending()
         initialTask.cancel()
 
-        // Re-enter with default `reload(for: account)` (force: false) BEFORE GET #1 finishes:
-        // must NOT coalesce onto stale GET #1, must issue a fresh request #2.
-        await model.reload(for: account)
-        #expect(model.item.title == "Fresh After Reenter")
-        #expect(model.item.revision == 5)
+        // Simulate NavigationLink pop (old view cancelled) followed immediately by push creating a BRAND NEW
+        // `@State` model instance while GET #1 is still in flight: new model must still bypass stale GET #1.
+        let recreatedModel = WorkspaceMemoryDetailScreenModel(item: initial, workspaceJid: "web:alpha", accountID: account.id)
+        await recreatedModel.reload(for: account)
+        #expect(recreatedModel.item.title == "Fresh After Reenter")
+        #expect(recreatedModel.item.revision == 5)
         #expect(callCount.withLock { $0 } == 2)
 
-        // Release stale GET #1 and ensure it does not clobber the fresh item
+        // Release stale GET #1 and ensure neither the old nor the recreated model gets clobbered
         releaseFirst.continuation.finish()
         await initialTask.value
-        #expect(model.item.title == "Fresh After Reenter")
-        #expect(model.item.revision == 5)
+        #expect(model.item.revision == 0)
+        #expect(recreatedModel.item.title == "Fresh After Reenter")
+        #expect(recreatedModel.item.revision == 5)
     }
 
     @Test("UsageSummaryScreenModel, MonitorStatusScreenModel, and WorkspaceMemoryScreenModel stay silent on URLError(.cancelled)")

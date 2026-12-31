@@ -24,8 +24,6 @@ final class WorkspaceMemoryDetailScreenModel {
     @ObservationIgnored private var reloadTaskToken: UInt64 = 0
     @ObservationIgnored private var versionsTask: Task<Void, Never>?
     @ObservationIgnored private var versionsTaskToken: UInt64 = 0
-    @ObservationIgnored private var needsFreshItemFetch = false
-    @ObservationIgnored private var needsFreshVersionsFetch = false
 
     init(item: WorkspaceMemoryItem, workspaceJid: String, accountID: AccountSessionID) {
         self.item = item
@@ -35,14 +33,7 @@ final class WorkspaceMemoryDetailScreenModel {
     }
 
     /// 离页或放弃当前加载时取消受管任务并推进代际号，使所有在途响应失效。
-    /// 若离页时仍有在途请求，下次重新进入自动绕过旧在途 GET 合并，避免复用已取消代际的旧数据。
     func cancelPending() {
-        if isLoadingItem || reloadTask != nil {
-            needsFreshItemFetch = true
-        }
-        if isLoadingVersions || versionsTask != nil {
-            needsFreshVersionsFetch = true
-        }
         reloadTaskToken &+= 1
         reloadTask?.cancel()
         reloadTask = nil
@@ -85,10 +76,9 @@ final class WorkspaceMemoryDetailScreenModel {
         }
     }
 
+    /// 每次打开或刷新详情均绕过客户端的在途 GET 合并，防止 pop/push 重建页面模型后误复用上一次已取消页面的旧在途请求。
     func reload(for account: AccountSession, force: Bool = false) async {
         guard !Task.isCancelled, canUse(account), (force || !isLoadingItem) else { return }
-        let forceFresh = force || needsFreshItemFetch
-        needsFreshItemFetch = false
         itemGeneration &+= 1
         let generation = itemGeneration
         isLoadingItem = true
@@ -99,17 +89,13 @@ final class WorkspaceMemoryDetailScreenModel {
             }
         }
         do {
-            let current = try await account.readMemoryDetail(workspaceJid: workspaceJid, itemId: itemId, forceFresh: forceFresh)
+            let current = try await account.readMemoryDetail(workspaceJid: workspaceJid, itemId: itemId, forceFresh: true)
             guard !Task.isCancelled, itemGeneration == generation, canUse(account) else { return }
             item = current
         } catch is CancellationError {
-            needsFreshItemFetch = true
             return
         } catch {
-            if Task.isCancelled || Self.isCancellationError(error) {
-                needsFreshItemFetch = true
-                return
-            }
+            if Task.isCancelled || Self.isCancellationError(error) { return }
             guard itemGeneration == generation, canUse(account) else { return }
             itemError = "加载记忆详情失败：\(error.localizedDescription)"
         }
@@ -117,8 +103,6 @@ final class WorkspaceMemoryDetailScreenModel {
 
     func loadVersions(for account: AccountSession, cursor: String? = nil, force: Bool = false) async {
         guard !Task.isCancelled, canUse(account), (force || !isLoadingVersions) else { return }
-        let forceFresh = force || needsFreshVersionsFetch
-        needsFreshVersionsFetch = false
         versionsGeneration &+= 1
         let generation = versionsGeneration
         isLoadingVersions = true
@@ -129,20 +113,16 @@ final class WorkspaceMemoryDetailScreenModel {
             }
         }
         do {
-            let page = try await account.readMemoryVersions(workspaceJid: workspaceJid, itemId: itemId, cursor: cursor, forceFresh: forceFresh)
+            let page = try await account.readMemoryVersions(workspaceJid: workspaceJid, itemId: itemId, cursor: cursor, forceFresh: true)
             guard !Task.isCancelled, versionsGeneration == generation, canUse(account) else { return }
             let combined = (cursor == nil ? [] : versions) + page.versions
             var seen = Set<Int>()
             versions = combined.filter { seen.insert($0.revision).inserted }
             nextCursor = page.nextCursor == cursor ? nil : page.nextCursor
         } catch is CancellationError {
-            needsFreshVersionsFetch = true
             return
         } catch {
-            if Task.isCancelled || Self.isCancellationError(error) {
-                needsFreshVersionsFetch = true
-                return
-            }
+            if Task.isCancelled || Self.isCancellationError(error) { return }
             guard versionsGeneration == generation, canUse(account) else { return }
             versionsError = "加载记忆历史失败：\(error.localizedDescription)"
         }

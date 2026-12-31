@@ -170,26 +170,41 @@ public enum HCNativeProseText {
     ) -> NSAttributedString {
         if let initialMasked = HCFormulaMetrics.maskInlineMath(raw) {
             var masked = initialMasked
-            var out = NSMutableAttributedString(
-                attributedString: inlinePlain(masked.maskedMarkdown, font: font, color: color, paragraph: paragraph, style: style, tracking: tracking)
+            var parsed = inlinePlain(masked.maskedMarkdown, font: font, color: color, paragraph: paragraph, style: style, tracking: tracking)
+            var located = HCFormulaMetrics.locateUniquePlaceholderNSRanges(
+                in: parsed.string,
+                prefix: masked.prefix,
+                expectedCount: masked.replacements.count
             )
-            if !HCFormulaMetrics.placeholdersAreUnique(in: out.string, replacements: masked.replacements) {
-                if let retried = HCFormulaMetrics.maskInlineMath(raw, avoiding: out.string) {
+            if located == nil {
+                if let retried = HCFormulaMetrics.maskInlineMath(raw, avoiding: parsed.string) {
                     masked = retried
-                    out = NSMutableAttributedString(
-                        attributedString: inlinePlain(masked.maskedMarkdown, font: font, color: color, paragraph: paragraph, style: style, tracking: tracking)
+                    parsed = inlinePlain(masked.maskedMarkdown, font: font, color: color, paragraph: paragraph, style: style, tracking: tracking)
+                    located = HCFormulaMetrics.locateUniquePlaceholderNSRanges(
+                        in: parsed.string,
+                        prefix: masked.prefix,
+                        expectedCount: masked.replacements.count
                     )
                 }
-                guard HCFormulaMetrics.placeholdersAreUnique(in: out.string, replacements: masked.replacements) else {
+                guard located != nil else {
                     return inlinePlain(raw, font: font, color: color, paragraph: paragraph, style: style, tracking: tracking)
                 }
             }
+            guard let matches = located, !matches.isEmpty else { return parsed }
             let baseMathFont = HCFormulaMetrics.inlineFormulaUIFont(matching: font)
             let baseline = HCFormulaMetrics.inlineFormulaBaselineOffset(for: font)
-            for (placeholder, formatted) in masked.replacements {
-                let nsRange = (out.string as NSString).range(of: placeholder)
-                guard nsRange.location != NSNotFound else { continue }
-                var attrs = out.attributes(at: nsRange.location, effectiveRange: nil)
+            let rebuilt = NSMutableAttributedString()
+            let totalLength = parsed.length
+            var cursor = 0
+            for match in matches {
+                let nsRange = match.range
+                guard nsRange.location >= cursor, nsRange.location + nsRange.length <= totalLength else {
+                    return inlinePlain(raw, font: font, color: color, paragraph: paragraph, style: style, tracking: tracking)
+                }
+                if nsRange.location > cursor {
+                    rebuilt.append(parsed.attributedSubstring(from: NSRange(location: cursor, length: nsRange.location - cursor)))
+                }
+                var attrs = parsed.attributes(at: nsRange.location, effectiveRange: nil)
                 var mathFont = baseMathFont
                 if let existingFont = attrs[.font] as? UIFont {
                     let traits = existingFont.fontDescriptor.symbolicTraits.intersection([.traitBold, .traitItalic])
@@ -198,9 +213,14 @@ public enum HCNativeProseText {
                 attrs[.font] = mathFont
                 attrs[.baselineOffset] = baseline
                 attrs[.kern] = 0
-                out.replaceCharacters(in: nsRange, with: NSAttributedString(string: lineSeparated(formatted), attributes: attrs))
+                let formatted = masked.replacements[match.replacementIndex].formatted
+                rebuilt.append(NSAttributedString(string: lineSeparated(formatted), attributes: attrs))
+                cursor = nsRange.location + nsRange.length
             }
-            return out
+            if cursor < totalLength {
+                rebuilt.append(parsed.attributedSubstring(from: NSRange(location: cursor, length: totalLength - cursor)))
+            }
+            return rebuilt
         }
         return inlinePlain(raw, font: font, color: color, paragraph: paragraph, style: style, tracking: tracking)
     }

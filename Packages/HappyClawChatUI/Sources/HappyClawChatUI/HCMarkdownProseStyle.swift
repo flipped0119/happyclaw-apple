@@ -281,16 +281,21 @@ public struct HCFormulaMetrics: Sendable, Equatable {
     }
 
     struct MaskedInlineMath {
+        let prefix: String
         let maskedMarkdown: String
         let replacements: [(placeholder: String, formatted: String)]
     }
+
+    private static let placeholderTerminatorUTF8: [UInt8] = Array("\u{E002}".utf8)
 
     /// Replaces inline math segments with collision-free Private Use Area tokens so surrounding
     /// Markdown emphasis (`**... $x$ ...**`) and links (`[... $x$ ...](url)`) parse intact before
     /// restoring styled formula runs. `avoiding` lets callers retry if Markdown entity decoding
     /// (e.g. `&#xE000;`) materialized a token matching the initial prefix.
     static func maskInlineMath(_ raw: String, avoiding decodedText: String? = nil) -> MaskedInlineMath? {
-        guard MarkdownReader.containsInlineMath(raw) else { return nil }
+        guard raw.utf8.count <= HCLaTeXMathFormatter.maximumInlineInputBytes,
+              MarkdownReader.containsInlineMath(raw)
+        else { return nil }
         let segments = HCLaTeXMathFormatter.inlineSegments(in: raw)
         guard segments.contains(where: { if case .math = $0 { return true }; return false }) else {
             return nil
@@ -300,6 +305,7 @@ public struct HCFormulaMetrics: Sendable, Equatable {
             prefix.append("\u{E001}")
         }
         var masked = ""
+        masked.reserveCapacity(raw.utf8.count)
         var replacements: [(placeholder: String, formatted: String)] = []
         for segment in segments {
             switch segment {
@@ -311,21 +317,166 @@ public struct HCFormulaMetrics: Sendable, Equatable {
                 replacements.append((token, formatted))
             }
         }
-        return MaskedInlineMath(maskedMarkdown: masked, replacements: replacements)
+        return MaskedInlineMath(prefix: prefix, maskedMarkdown: masked, replacements: replacements)
     }
 
-    /// Verifies that every placeholder occurs exactly once in the parsed Markdown text so HTML
-    /// character entities (e.g. `&#xE000;`) in user text can never collide with math tokens.
-    static func placeholdersAreUnique(in parsedText: String, replacements: [(placeholder: String, formatted: String)]) -> Bool {
-        for (placeholder, _) in replacements {
-            guard let first = parsedText.range(of: placeholder),
-                  let last = parsedText.range(of: placeholder, options: .backwards),
-                  first == last
-            else {
-                return false
+    /// Single-pass O(n) scan over UTF-8 bytes that locates every placeholder token
+    /// (`<prefix><index>\u{E002}`) and verifies each expected index `0..<expectedCount`
+    /// appears strictly once. Returns matches in document order, or `nil` if any token is
+    /// missing or duplicated (e.g. via HTML entity decoding like `&#xE000;`).
+    static func locateUniquePlaceholders<Bytes: Collection>(
+        in utf8: Bytes,
+        prefix: String,
+        expectedCount: Int
+    ) -> [(range: Range<Bytes.Index>, replacementIndex: Int)]? where Bytes.Element == UInt8 {
+        guard expectedCount > 0 else { return [] }
+        let prefixBytes = Array(prefix.utf8)
+        let terminatorBytes = placeholderTerminatorUTF8
+        guard let firstPrefixByte = prefixBytes.first else { return nil }
+
+        var seen = Array(repeating: false, count: expectedCount)
+        var matches: [(range: Range<Bytes.Index>, replacementIndex: Int)] = []
+        matches.reserveCapacity(expectedCount)
+
+        let end = utf8.endIndex
+        var idx = utf8.startIndex
+
+        while idx < end {
+            guard utf8[idx] == firstPrefixByte else {
+                idx = utf8.index(after: idx)
+                continue
+            }
+            var cursor = idx
+            var matchedPrefix = true
+            for byte in prefixBytes {
+                if cursor == end || utf8[cursor] != byte {
+                    matchedPrefix = false
+                    break
+                }
+                cursor = utf8.index(after: cursor)
+            }
+            guard matchedPrefix else {
+                idx = utf8.index(after: idx)
+                continue
+            }
+
+            let digitStart = cursor
+            var parsedIndex = 0
+            var digitCount = 0
+            var leadingZeroInvalid = false
+            var outOfRange = false
+            while cursor < end {
+                let b = utf8[cursor]
+                guard b >= 0x30, b <= 0x39 else { break }
+                if digitCount == 1, parsedIndex == 0 {
+                    leadingZeroInvalid = true
+                }
+                if !outOfRange {
+                    let digit = Int(b - 0x30)
+                    let (mul, o1) = parsedIndex.multipliedReportingOverflow(by: 10)
+                    let (sum, o2) = mul.addingReportingOverflow(digit)
+                    if o1 || o2 || sum >= expectedCount {
+                        outOfRange = true
+                    } else {
+                        parsedIndex = sum
+                    }
+                }
+                digitCount += 1
+                cursor = utf8.index(after: cursor)
+            }
+
+            var matchedTerminator = false
+            if digitCount > 0, !leadingZeroInvalid, !outOfRange {
+                matchedTerminator = true
+                for byte in terminatorBytes {
+                    if cursor == end || utf8[cursor] != byte {
+                        matchedTerminator = false
+                        break
+                    }
+                    cursor = utf8.index(after: cursor)
+                }
+            }
+
+            if matchedTerminator {
+                if seen[parsedIndex] {
+                    return nil
+                }
+                seen[parsedIndex] = true
+                matches.append((range: idx ..< cursor, replacementIndex: parsedIndex))
+                idx = cursor
+            } else {
+                // `prefix` begins with `\u{E000}` and never repeats `\u{E000}` internally, so
+                // jumping to `digitStart` cannot skip an overlapping occurrence of `prefix`.
+                idx = digitStart
             }
         }
-        return true
+
+        guard matches.count == expectedCount else { return nil }
+        return matches
+    }
+
+    /// Single-pass O(n) UTF-16 `NSRange` locator for `NSAttributedString` callers.
+    static func locateUniquePlaceholderNSRanges(
+        in plain: String,
+        prefix: String,
+        expectedCount: Int
+    ) -> [(range: NSRange, replacementIndex: Int)]? {
+        guard let matches = locateUniquePlaceholders(
+            in: plain.utf8,
+            prefix: prefix,
+            expectedCount: expectedCount
+        ) else {
+            return nil
+        }
+        var result: [(range: NSRange, replacementIndex: Int)] = []
+        result.reserveCapacity(matches.count)
+        var utf16Offset = 0
+        var cursor = plain.startIndex
+        for match in matches {
+            utf16Offset += plain.utf16.distance(from: cursor, to: match.range.lowerBound)
+            let loc = utf16Offset
+            let len = plain.utf16.distance(from: match.range.lowerBound, to: match.range.upperBound)
+            utf16Offset += len
+            cursor = match.range.upperBound
+            result.append((range: NSRange(location: loc, length: len), replacementIndex: match.replacementIndex))
+        }
+        return result
+    }
+
+    /// Rebuilds `combined` in a single left-to-right O(n) pass, replacing located placeholders with
+    /// styled inline math runs while preserving surrounding Markdown attributes.
+    static func replacingPlaceholders(
+        in combined: AttributedString,
+        matches: [(range: Range<AttributedString.Index>, replacementIndex: Int)],
+        replacements: [(placeholder: String, formatted: String)],
+        metrics: HCFormulaMetrics
+    ) -> AttributedString {
+        guard !matches.isEmpty else { return combined }
+        var rebuilt = AttributedString()
+        var cursor = combined.startIndex
+        let regularMathFont = Font.system(size: metrics.pointSize, weight: .regular, design: .serif) // hc-allow-fixed-font: dynamically scaled by DynamicTypeSize and palette.textSize
+        let boldMathFont = Font.system(size: metrics.pointSize, weight: .bold, design: .serif) // hc-allow-fixed-font: dynamically scaled by DynamicTypeSize and palette.textSize
+        for match in matches {
+            if cursor < match.range.lowerBound {
+                rebuilt.append(combined[cursor ..< match.range.lowerBound])
+            }
+            let existing = combined[match.range].runs.first?.attributes ?? AttributeContainer()
+            let intent = existing.inlinePresentationIntent ?? []
+            var mathFont = intent.contains(.stronglyEmphasized) ? boldMathFont : regularMathFont
+            if intent.contains(.emphasized) {
+                mathFont = mathFont.italic()
+            }
+            var run = AttributedString(replacements[match.replacementIndex].formatted, attributes: existing)
+            run.font = mathFont
+            run.baselineOffset = metrics.baselineOffset
+            run.tracking = 0
+            rebuilt.append(run)
+            cursor = match.range.upperBound
+        }
+        if cursor < combined.endIndex {
+            rebuilt.append(combined[cursor ..< combined.endIndex])
+        }
+        return rebuilt
     }
 
     /// Builds inline attributed text with prose runs, neutral-tracking inline code runs, and
@@ -353,36 +504,37 @@ public struct HCFormulaMetrics: Sendable, Equatable {
         var combined = resettingInlineCodeTracking(
             ChatPlainLinkDetector.linkedInlineMarkdown(masked.maskedMarkdown, cacheResult: cacheResult)
         )
-        let firstPlain = String(combined.characters)
-        if !placeholdersAreUnique(in: firstPlain, replacements: masked.replacements) {
+        var located = locateUniquePlaceholders(
+            in: combined.utf8,
+            prefix: masked.prefix,
+            expectedCount: masked.replacements.count
+        )
+        if located == nil {
+            let firstPlain = String(combined.characters)
             if let retried = maskInlineMath(raw, avoiding: firstPlain) {
                 masked = retried
                 combined = resettingInlineCodeTracking(
                     ChatPlainLinkDetector.linkedInlineMarkdown(masked.maskedMarkdown, cacheResult: false)
                 )
+                located = locateUniquePlaceholders(
+                    in: combined.utf8,
+                    prefix: masked.prefix,
+                    expectedCount: masked.replacements.count
+                )
             }
-            guard placeholdersAreUnique(in: String(combined.characters), replacements: masked.replacements) else {
+            guard located != nil else {
                 return resettingInlineCodeTracking(
                     ChatPlainLinkDetector.linkedInlineMarkdown(raw, cacheResult: cacheResult)
                 )
             }
         }
-        for (placeholder, formatted) in masked.replacements {
-            guard let range = combined.range(of: placeholder) else { continue }
-            let existing = combined[range].runs.first?.attributes ?? AttributeContainer()
-            let intent = existing.inlinePresentationIntent ?? []
-            let weight: Font.Weight = intent.contains(.stronglyEmphasized) ? .bold : .regular
-            var mathFont = Font.system(size: metrics.pointSize, weight: weight, design: .serif) // hc-allow-fixed-font: dynamically scaled by DynamicTypeSize and palette.textSize
-            if intent.contains(.emphasized) {
-                mathFont = mathFont.italic()
-            }
-            var run = AttributedString(formatted, attributes: existing)
-            run.font = mathFont
-            run.baselineOffset = metrics.baselineOffset
-            run.tracking = 0
-            combined.replaceSubrange(range, with: run)
-        }
-        return combined
+        guard let matches = located else { return combined }
+        return replacingPlaceholders(
+            in: combined,
+            matches: matches,
+            replacements: masked.replacements,
+            metrics: metrics
+        )
     }
 
     /// Ensures inline code spans never inherit surrounding prose letter-spacing.

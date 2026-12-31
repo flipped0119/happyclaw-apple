@@ -324,14 +324,26 @@ def find_unbounded_caches(src: str) -> list[tuple[str, int]]:
         covered_spans.append((brace_open, brace_close + 1))
         if PERF_OK_RE.search(raw_lines[line - 1]):
             continue
-        # Require the non-zero limit to be set on the actual cache instance constructed/returned in the closure.
-        target_names: list[str] = []
-        for rm in RETURN_IDENT_RE.finditer(body):
-            target_names.append(rm.group(1))
-        for dm in CACHE_DIRECT_DECL_RE.finditer(body):
-            if dm.group(1) not in target_names:
-                target_names.append(dm.group(1))
-        if any(has_positive_cache_limit(body, target) for target in target_names):
+        # Require the non-zero limit to be set on the actual returned cache instance in its lexical scope
+        # (ignoring nested blocks that shadow the same name or unrelated local caches).
+        returned_names = [rm.group(1) for rm in RETURN_IDENT_RE.finditer(body)]
+        if returned_names:
+            target_names = list(dict.fromkeys(returned_names))
+        else:
+            target_names = [dm.group(1) for dm in CACHE_DIRECT_DECL_RE.finditer(body)]
+
+        def _closure_target_bounded(target: str) -> bool:
+            decl_pat = re.compile(rf"\b(?:let|var)\s+{re.escape(target)}\b")
+            top_decl_pos = -1
+            for dm in decl_pat.finditer(body):
+                nested = [b for b in enclosing_brace_positions(body, dm.start()) if b > 0]
+                if not nested:
+                    top_decl_pos = dm.start()
+                    break
+            masked_body = _mask_shadowing_nested_scopes(body, 0, target, top_decl_pos)
+            return has_positive_cache_limit(masked_body, target)
+
+        if target_names and all(_closure_target_bounded(target) for target in target_names):
             continue
         # Fallback: property configured in its enclosing scope (e.g., init of the owning type).
         scope_text, scope_offset = enclosing_scope_text(m.start())
@@ -659,6 +671,31 @@ class PerfGuardTests(unittest.TestCase):
         # Type-inferred `.init()` declaration must be checked
         self.assertEqual(
             find_unbounded_caches("let cache: NSCache<NSString, NSString> = .init()\n"),
+            [("cache", 1)],
+        )
+        # Closure-initialized cache must check the actual returned variable in its lexical scope
+        self.assertEqual(
+            find_unbounded_caches(
+                "private let cache: NSCache<NSString, NSData> = {\n"
+                "    let c = NSCache<NSString, NSData>()\n"
+                "    do {\n"
+                "        let c = NSCache<NSString, NSData>()\n"
+                "        c.countLimit = 20\n"
+                "    }\n"
+                "    return c\n"
+                "}()\n"
+            ),
+            [("cache", 1)],
+        )
+        self.assertEqual(
+            find_unbounded_caches(
+                "private let cache: NSCache<NSString, NSData> = {\n"
+                "    let other = NSCache<NSString, NSData>()\n"
+                "    other.countLimit = 20\n"
+                "    let c = NSCache<NSString, NSData>()\n"
+                "    return c\n"
+                "}()\n"
+            ),
             [("cache", 1)],
         )
 

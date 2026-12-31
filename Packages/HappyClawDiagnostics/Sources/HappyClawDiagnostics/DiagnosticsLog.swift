@@ -163,6 +163,9 @@ public final class HCDiagnosticsLog: @unchecked Sendable {
             pendingDiskLines.removeAll()
             diskFlushScheduled = false
         }
+        if self === Self.shared {
+            HCSlowOperationRecorder.shared.reset()
+        }
         let targetURL = logFileURL
         diskQueue.async {
             if let targetURL {

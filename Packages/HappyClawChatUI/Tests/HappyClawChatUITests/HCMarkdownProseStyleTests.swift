@@ -188,6 +188,18 @@ struct HCMarkdownProseStyleTests {
         let expectedDollarURL = try #require(URL(string: "https://example.com/$foo$/index"))
         #expect(urlAttr.runs.first?.link == expectedDollarURL)
 
+        // Dollars inside bare URLs must preserve the full URL and still render neighboring math
+        let bareURLAttr = HCFormulaMetrics.inlineAttributedText(
+            "见 https://example.com/$foo$/index 和 $x^2$",
+            basePointSize: 17,
+            dynamicTypeSize: .large,
+            palette: palette,
+            cacheResult: false
+        )
+        #expect(String(bareURLAttr.characters) == "见 https://example.com/$foo$/index 和 x²")
+        let bareURLLink = bareURLAttr.runs.compactMap(\.link).first
+        #expect(bareURLLink == expectedDollarURL)
+
         // HTML character entities decoding to the default placeholder token must not collide
         let entityCollision = "&#xE000;HCMATH0&#xE002; 和 $x^2$"
         let entityAttr = HCFormulaMetrics.inlineAttributedText(
@@ -199,6 +211,92 @@ struct HCMarkdownProseStyleTests {
         )
         let entityPlain = String(entityAttr.characters)
         #expect(entityPlain == "\u{E000}HCMATH0\u{E002} 和 x²")
+    }
+
+    @Test("Single-pass placeholder scan and rebuild stay linear, detect duplicates/missing tokens, and honor paragraph budgets")
+    func inlineMathSinglePassPlaceholderLocationAndBudgetStayLinear() throws {
+        let prefix = "\u{E000}HCMATH"
+        let total = 2_000
+        var synthetic = ""
+        synthetic.reserveCapacity(total * 24)
+        var replacements: [(placeholder: String, formatted: String)] = []
+        replacements.reserveCapacity(total)
+        for i in 0 ..< total {
+            let token = "\(prefix)\(i)\u{E002}"
+            synthetic.append("🚀中\(token) ")
+            replacements.append((token, "x\(i)"))
+        }
+
+        // Single-pass UTF-8 & UTF-16 NSString range scanners locate all 2,000 placeholders accurately
+        let utf8Matches = try #require(
+            HCFormulaMetrics.locateUniquePlaceholders(in: synthetic.utf8, prefix: prefix, expectedCount: total)
+        )
+        #expect(utf8Matches.count == total)
+        #expect(utf8Matches.first?.replacementIndex == 0)
+        #expect(utf8Matches.last?.replacementIndex == total - 1)
+        #expect(String(synthetic[utf8Matches[42].range]) == "\(prefix)42\u{E002}")
+
+        let nsMatches = try #require(
+            HCFormulaMetrics.locateUniquePlaceholderNSRanges(in: synthetic, prefix: prefix, expectedCount: total)
+        )
+        #expect(nsMatches.count == total)
+        let nsSynthetic = synthetic as NSString
+        #expect(nsSynthetic.substring(with: nsMatches[0].range) == "\(prefix)0\u{E002}")
+        #expect(nsSynthetic.substring(with: nsMatches[total - 1].range) == "\(prefix)\(total - 1)\u{E002}")
+
+        // Duplicate, missing, leading-zero, and out-of-range tokens are rejected cleanly
+        #expect(HCFormulaMetrics.locateUniquePlaceholders(
+            in: "\(prefix)0\u{E002} \(prefix)0\u{E002}".utf8,
+            prefix: prefix,
+            expectedCount: 1
+        ) == nil)
+        #expect(HCFormulaMetrics.locateUniquePlaceholders(
+            in: "\(prefix)0\u{E002}".utf8,
+            prefix: prefix,
+            expectedCount: 2
+        ) == nil)
+        #expect(HCFormulaMetrics.locateUniquePlaceholders(
+            in: "\(prefix)00\u{E002}".utf8,
+            prefix: prefix,
+            expectedCount: 1
+        ) == nil)
+        #expect(HCFormulaMetrics.locateUniquePlaceholders(
+            in: "\(prefix)99\u{E002}".utf8,
+            prefix: prefix,
+            expectedCount: 1
+        ) == nil)
+
+        // Single-pass AttributedString rebuild replaces 1,000 tokens cleanly
+        let palette = HappyClawPalette(scheme: .orange, isDark: false, useAnthropicSerif: false, textSize: .standard)
+        let metrics = HCFormulaMetrics.resolve(basePointSize: 17, dynamicTypeSize: .large, textSize: .standard)
+        let attrSource = AttributedString(synthetic)
+        let attrMatches = try #require(
+            HCFormulaMetrics.locateUniquePlaceholders(in: attrSource.utf8, prefix: prefix, expectedCount: total)
+        )
+        let rebuilt = HCFormulaMetrics.replacingPlaceholders(
+            in: attrSource,
+            matches: attrMatches,
+            replacements: replacements,
+            metrics: metrics
+        )
+        let rebuiltText = String(rebuilt.characters)
+        #expect(!rebuiltText.contains("\u{E000}"))
+        #expect(rebuiltText.contains("🚀中x0 "))
+        #expect(rebuiltText.contains("🚀中x\(total - 1) "))
+
+        // End-to-end repeated `$x^2$ ` input honors paragraph budget without leaking placeholders
+        let repeated = String(repeating: "$x^2$ ", count: 2_500)
+        let attr = HCFormulaMetrics.inlineAttributedText(
+            repeated,
+            basePointSize: 17,
+            dynamicTypeSize: .large,
+            palette: palette,
+            cacheResult: false
+        )
+        let plain = String(attr.characters)
+        #expect(!plain.contains("\u{E000}"))
+        #expect(plain.contains("x²"))
+        #expect(plain.contains("$x^2$"))
     }
 
     #if canImport(UIKit)
@@ -234,10 +332,35 @@ struct HCMarkdownProseStyleTests {
         let expectedDollarURL = try #require(URL(string: "https://example.com/$foo$/index"))
         #expect(dollarURLText.attribute(.hcLink, at: 0, effectiveRange: nil) as? URL == expectedDollarURL)
 
+        let bareDollarURLText = HCNativeProseText.build([
+            .paragraph(id: 20, text: "见 https://example.com/$foo$/index 和 $x^2$"),
+        ], style: style)
+        #expect(bareDollarURLText.string == "见 https://example.com/$foo$/index 和 x²")
+        let bareURLRange = (bareDollarURLText.string as NSString).range(of: "https://example.com/$foo$/index")
+        #expect(bareURLRange.location != NSNotFound)
+        #expect(bareDollarURLText.attribute(.hcLink, at: bareURLRange.location, effectiveRange: nil) as? URL == expectedDollarURL)
+
         let entityText = HCNativeProseText.build([
             .paragraph(id: 3, text: "&#xE000;HCMATH0&#xE002; 和 $x^2$"),
         ], style: style)
         #expect(entityText.string == "\u{E000}HCMATH0\u{E002} 和 x²")
+
+        // 4-byte emoji before inline math exercises UTF-16 NSRange alignment in the single-pass rebuild
+        let emojiMathText = HCNativeProseText.build([
+            .paragraph(id: 4, text: "🚀 能量 $E = mc^2$ 与 🧮 $x^2$"),
+        ], style: style)
+        #expect(emojiMathText.string == "🚀 能量 E = mc² 与 🧮 x²")
+        let secondMathRange = (emojiMathText.string as NSString).range(of: "x²")
+        #expect(secondMathRange.location != NSNotFound)
+        #expect(emojiMathText.attribute(.baselineOffset, at: secondMathRange.location, effectiveRange: nil) != nil)
+
+        // Repeated formulas respect paragraph budget and never leak placeholders
+        let repeatedText = HCNativeProseText.build([
+            .paragraph(id: 5, text: String(repeating: "$x^2$ ", count: 300)),
+        ], style: style)
+        #expect(!repeatedText.string.contains("\u{E000}"))
+        #expect(repeatedText.string.contains("x²"))
+        #expect(repeatedText.string.contains("$x^2$"))
     }
     #endif
 

@@ -195,6 +195,9 @@ public final class HCCrashDiagnosticsCenter: NSObject, @unchecked Sendable {
             }
             try? fm.removeItem(at: uncaughtExceptionFileURL)
         }
+        if self === Self.shared {
+            HCSlowOperationRecorder.shared.reset()
+        }
     }
 
     /// Builds a complete, redacted plain-text diagnostic bundle containing device/app metadata,

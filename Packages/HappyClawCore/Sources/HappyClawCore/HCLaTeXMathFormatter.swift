@@ -39,6 +39,12 @@ public enum HCLaTeXMathFormatter {
     // 超长公式直接展示源码，不在视图求值时运行正则。
     private static let maximumSourceBytes = 4_096
     private static let costPerSourceByte = 4
+    /// 整段文本超过该 UTF-8 字节预算时跳过行内公式拆分，直接保持原文，避免流式更新阻塞主线程。
+    public static let maximumInlineInputBytes = 32_768
+    /// 单段最多格式化的行内公式数量；超出预算后的公式保留源码文本，避免大量短公式放大解析与占位符开销。
+    public static let maximumInlineFormulaCount = 128
+    /// 单段累计格式化的行内公式源文本 UTF-8 字节预算。
+    public static let maximumInlineFormulaTotalBytes = 16_384
     static let cache = TextMemo<String>(
         capacity: 256,
         maxTotalCost: 2 * 1_024 * 1_024,
@@ -55,9 +61,13 @@ public enum HCLaTeXMathFormatter {
     )
 
     /// Splits inline Markdown text into plain-text and inline-math segments (`$...$` and `\(...\)`),
-    /// ignoring inline backtick code spans (`` `...` ``) and currency amounts (`$100 to $200`).
+    /// ignoring inline backtick code spans (`` `...` ``) and currency amounts (`$100 to $200`),
+    /// while enforcing paragraph-level byte and formula-count budgets.
     public static func inlineSegments(in text: String) -> [InlineSegment] {
-        guard MarkdownReader.containsInlineMath(text), let regex = inlineMathSegmentRegex else {
+        guard text.utf8.count <= maximumInlineInputBytes,
+              MarkdownReader.containsInlineMath(text),
+              let regex = inlineMathSegmentRegex
+        else {
             return [.text(text)]
         }
 
@@ -67,14 +77,23 @@ public enum HCLaTeXMathFormatter {
         let n = chars.count
         var plainBuffer = ""
         var i = 0
+        var remainingFormulaCount = maximumInlineFormulaCount
+        var remainingFormulaBytes = maximumInlineFormulaTotalBytes
 
         func flushPlain() {
             guard !plainBuffer.isEmpty else { return }
-            appendMathParsed(plainBuffer, into: &segments, regex: regex)
+            appendMathParsed(
+                plainBuffer,
+                into: &segments,
+                regex: regex,
+                remainingCount: &remainingFormulaCount,
+                remainingBytes: &remainingFormulaBytes
+            )
             plainBuffer.removeAll(keepingCapacity: true)
         }
 
         func appendLiteralText(_ literal: String) {
+            guard !literal.isEmpty else { return }
             if case let .text(prev) = segments.last {
                 segments[segments.count - 1] = .text(prev + literal)
             } else {
@@ -83,6 +102,11 @@ public enum HCLaTeXMathFormatter {
         }
 
         while i < n {
+            if remainingFormulaCount <= 0 || remainingFormulaBytes <= 0 {
+                flushPlain()
+                appendLiteralText(String(chars[i ..< n]))
+                break
+            }
             if chars[i] == "\\", i + 1 < n {
                 plainBuffer.append(chars[i])
                 plainBuffer.append(chars[i + 1])
@@ -165,6 +189,41 @@ public enum HCLaTeXMathFormatter {
                     }
                 }
             }
+            // Skip bare `http://` / `https://` URLs so `$...$` inside plain URLs is never masked as math.
+            if (chars[i] == "h" || chars[i] == "H"),
+               (i == 0 || !chars[i - 1].isLetter && !chars[i - 1].isNumber),
+               let schemeLen = bareHTTPSchemeLength(chars, at: i)
+            {
+                var scan = i + schemeLen
+                var parenDepth = 0
+                while scan < n {
+                    let c = chars[scan]
+                    if c.isWhitespace || c == "<" || c == ">" || c == "\"" || c == "'" {
+                        break
+                    }
+                    if c == "(" {
+                        parenDepth += 1
+                    } else if c == ")" {
+                        if parenDepth == 0 { break }
+                        parenDepth -= 1
+                    } else if c == "]" {
+                        break
+                    }
+                    scan += 1
+                }
+                while scan > i + schemeLen,
+                      let last = chars[scan - 1].unicodeScalars.first,
+                      ".,;:!?".unicodeScalars.contains(last)
+                {
+                    scan -= 1
+                }
+                if scan > i + schemeLen {
+                    flushPlain()
+                    appendLiteralText(String(chars[i..<scan]))
+                    i = scan
+                    continue
+                }
+            }
             plainBuffer.append(chars[i])
             i += 1
         }
@@ -173,34 +232,65 @@ public enum HCLaTeXMathFormatter {
         return segments.isEmpty ? [.text(text)] : segments
     }
 
+    private static func bareHTTPSchemeLength(_ chars: [Character], at start: Int) -> Int? {
+        let remaining = chars.count - start
+        if remaining >= 8, String(chars[start ..< (start + 8)]).lowercased() == "https://" {
+            return 8
+        }
+        if remaining >= 7, String(chars[start ..< (start + 7)]).lowercased() == "http://" {
+            return 7
+        }
+        return nil
+    }
+
     private static func appendMathParsed(
         _ chunk: String,
         into segments: inout [InlineSegment],
-        regex: NSRegularExpression
+        regex: NSRegularExpression,
+        remainingCount: inout Int,
+        remainingBytes: inout Int
     ) {
-        guard MarkdownReader.hasInlineMathMarker(chunk) else {
+        guard remainingCount > 0, remainingBytes > 0, MarkdownReader.hasInlineMathMarker(chunk) else {
             appendTextSegment(chunk, into: &segments)
             return
         }
         let ns = chunk as NSString
-        let matches = regex.matches(in: chunk, range: NSRange(location: 0, length: ns.length))
-        guard !matches.isEmpty else {
-            appendTextSegment(chunk, into: &segments)
-            return
-        }
         var cursor = 0
-        for match in matches {
+        var foundAny = false
+        regex.enumerateMatches(in: chunk, range: NSRange(location: 0, length: ns.length)) { match, _, stop in
+            guard let match else { return }
+            guard remainingCount > 0, remainingBytes > 0 else {
+                stop.pointee = true
+                return
+            }
             let fullRange = match.range
+            let innerRange = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
+            let raw = ns.substring(with: fullRange)
+            let inner = innerRange.location != NSNotFound ? ns.substring(with: innerRange) : raw
+            guard canFormat(inner) else { return }
+            let innerBytes = inner.utf8.count
+            guard innerBytes <= remainingBytes else {
+                remainingBytes = 0
+                stop.pointee = true
+                return
+            }
+            foundAny = true
             if fullRange.location > cursor {
                 let prefix = ns.substring(with: NSRange(location: cursor, length: fullRange.location - cursor))
                 appendTextSegment(prefix, into: &segments)
             }
-            let innerRange = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
-            let raw = ns.substring(with: fullRange)
-            let inner = innerRange.location != NSNotFound ? ns.substring(with: innerRange) : raw
+            remainingCount -= 1
+            remainingBytes -= innerBytes
             let formatted = format(inner)
             segments.append(.math(raw: raw, formatted: formatted))
             cursor = fullRange.location + fullRange.length
+            if remainingCount == 0 || remainingBytes == 0 {
+                stop.pointee = true
+            }
+        }
+        guard foundAny else {
+            appendTextSegment(chunk, into: &segments)
+            return
         }
         if cursor < ns.length {
             appendTextSegment(ns.substring(from: cursor), into: &segments)

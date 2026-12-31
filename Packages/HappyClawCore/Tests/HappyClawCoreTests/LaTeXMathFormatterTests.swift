@@ -44,4 +44,41 @@ struct LaTeXMathFormatterTests {
             .math(raw: "$x^2 > 0$", formatted: "x² > 0"),
         ])
     }
+
+    @Test func inlineSegmentsEnforceParagraphCountAndByteBudgets() {
+        // Repeated short formulas cap at maximumInlineFormulaCount and keep the tail as literal text
+        let countLimit = HCLaTeXMathFormatter.maximumInlineFormulaCount
+        let many = String(repeating: "$x^2$ ", count: countLimit + 200)
+        let manySegments = HCLaTeXMathFormatter.inlineSegments(in: many)
+        let mathCount = manySegments.reduce(into: 0) { acc, seg in
+            if case .math = seg { acc += 1 }
+        }
+        #expect(mathCount == countLimit)
+        if case let .text(tail) = manySegments.last {
+            #expect(tail.contains("$x^2$"))
+        } else {
+            Issue.record("Expected remaining formulas past count budget to stay literal text")
+        }
+
+        // Paragraphs exceeding maximumInlineInputBytes bypass inline math segmentation completely
+        let oversizedParagraph = String(repeating: "a", count: HCLaTeXMathFormatter.maximumInlineInputBytes) + " $x^2$"
+        #expect(oversizedParagraph.utf8.count > HCLaTeXMathFormatter.maximumInlineInputBytes)
+        #expect(HCLaTeXMathFormatter.inlineSegments(in: oversizedParagraph) == [.text(oversizedParagraph)])
+
+        // Cumulative formula source bytes across a paragraph cap at maximumInlineFormulaTotalBytes
+        let chunkBody = String(repeating: "a", count: 3_000)
+        let formula = "$\(chunkBody)$ "
+        let multiLarge = String(repeating: formula, count: 8)
+        #expect(multiLarge.utf8.count <= HCLaTeXMathFormatter.maximumInlineInputBytes)
+        let largeSegments = HCLaTeXMathFormatter.inlineSegments(in: multiLarge)
+        let largeMathCount = largeSegments.reduce(into: 0) { acc, seg in
+            if case .math = seg { acc += 1 }
+        }
+        #expect(largeMathCount == HCLaTeXMathFormatter.maximumInlineFormulaTotalBytes / chunkBody.utf8.count)
+        if case let .text(tail) = largeSegments.last {
+            #expect(tail.contains(formula.trimmingCharacters(in: .whitespaces)))
+        } else {
+            Issue.record("Expected formulas past cumulative byte budget to stay literal text")
+        }
+    }
 }
