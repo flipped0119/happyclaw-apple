@@ -390,12 +390,12 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
     @MainActor
     private func findComposerInput(in app: XCUIApplication) -> XCUIElement {
         app.expandCompactComposerIfNeeded(timeout: 5)
-        let textField = app.textFields["chat-composer-input"].firstMatch
-        if textField.exists {
-            return textField
-        }
         let textView = app.textViews["chat-composer-input"].firstMatch
-        return textView.exists ? textView : textField
+        if textView.exists {
+            return textView
+        }
+        let textField = app.textFields["chat-composer-input"].firstMatch
+        return textField.exists ? textField : textView
     }
 
     @MainActor
