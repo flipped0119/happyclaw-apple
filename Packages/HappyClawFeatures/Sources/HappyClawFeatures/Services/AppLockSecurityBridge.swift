@@ -306,7 +306,7 @@ enum AppLockSecurityBridge {
         for store: AppStore, coordinator: AppLockCoordinator, enabledToggled: Bool, didUnlock: Bool,
         publishSnapshot: @MainActor (AppStore, AppLockCoordinator) -> Void = { $0.publishSystemSnapshot(appLock: $1) }
     ) {
-        if coordinator.effectiveIsLocked || coordinator.isEnabled {
+        if coordinator.isLocked || coordinator.isEnabled {
             HCSpotlightIndexBridge.invalidateIndex()
         }
         guard store.persistsSessionState else { return }
