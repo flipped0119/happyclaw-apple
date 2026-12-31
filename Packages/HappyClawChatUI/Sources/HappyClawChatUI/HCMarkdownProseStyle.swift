@@ -286,7 +286,7 @@ public struct HCFormulaMetrics: Sendable, Equatable {
         let replacements: [(placeholder: String, formatted: String)]
     }
 
-    private static let placeholderTerminatorUTF8: [UInt8] = Array("\u{E002}".utf8)
+    private static let placeholderTerminatorScalar = Unicode.Scalar(0xE002)
     private static let maxPlaceholderPrefixAttempts = 8
 
     private static func stableHash64(_ text: String) -> UInt64 {
@@ -342,43 +342,44 @@ public struct HCFormulaMetrics: Sendable, Equatable {
         return MaskedInlineMath(prefix: prefix, maskedMarkdown: masked, replacements: replacements)
     }
 
-    /// Single-pass O(n) scan over UTF-8 bytes that locates every placeholder token
+    /// Single-pass O(n) scan over Unicode scalars that locates every placeholder token
     /// (`<prefix><index>\u{E002}`) and verifies each expected index `0..<expectedCount`
-    /// appears strictly once. Returns matches in document order, or `nil` if any token is
-    /// missing or duplicated (e.g. via HTML entity decoding like `&#xE000;`).
-    static func locateUniquePlaceholders<Bytes: Collection>(
-        in utf8: Bytes,
+    /// appears strictly once. Works uniformly on both `String.unicodeScalars` and
+    /// `AttributedString.unicodeScalars` across macOS 15+ and iOS 26+.
+    static func locateUniquePlaceholders<Scalars: Collection>(
+        in scalars: Scalars,
         prefix: String,
         expectedCount: Int
-    ) -> [(range: Range<Bytes.Index>, replacementIndex: Int)]? where Bytes.Element == UInt8 {
+    ) -> [(range: Range<Scalars.Index>, replacementIndex: Int)]? where Scalars.Element == Unicode.Scalar {
         guard expectedCount > 0 else { return [] }
-        let prefixBytes = Array(prefix.utf8)
-        let terminatorBytes = placeholderTerminatorUTF8
-        guard let firstPrefixByte = prefixBytes.first else { return nil }
+        let prefixScalars = Array(prefix.unicodeScalars)
+        guard let firstPrefixScalar = prefixScalars.first,
+              let terminatorScalar = placeholderTerminatorScalar
+        else { return nil }
 
         var seen = Array(repeating: false, count: expectedCount)
-        var matches: [(range: Range<Bytes.Index>, replacementIndex: Int)] = []
+        var matches: [(range: Range<Scalars.Index>, replacementIndex: Int)] = []
         matches.reserveCapacity(expectedCount)
 
-        let end = utf8.endIndex
-        var idx = utf8.startIndex
+        let end = scalars.endIndex
+        var idx = scalars.startIndex
 
         while idx < end {
-            guard utf8[idx] == firstPrefixByte else {
-                idx = utf8.index(after: idx)
+            guard scalars[idx] == firstPrefixScalar else {
+                idx = scalars.index(after: idx)
                 continue
             }
             var cursor = idx
             var matchedPrefix = true
-            for byte in prefixBytes {
-                if cursor == end || utf8[cursor] != byte {
+            for scalar in prefixScalars {
+                if cursor == end || scalars[cursor] != scalar {
                     matchedPrefix = false
                     break
                 }
-                cursor = utf8.index(after: cursor)
+                cursor = scalars.index(after: cursor)
             }
             guard matchedPrefix else {
-                idx = utf8.index(after: idx)
+                idx = scalars.index(after: idx)
                 continue
             }
 
@@ -388,13 +389,13 @@ public struct HCFormulaMetrics: Sendable, Equatable {
             var leadingZeroInvalid = false
             var outOfRange = false
             while cursor < end {
-                let b = utf8[cursor]
-                guard b >= 0x30, b <= 0x39 else { break }
+                let v = scalars[cursor].value
+                guard v >= 0x30, v <= 0x39 else { break }
                 if digitCount == 1, parsedIndex == 0 {
                     leadingZeroInvalid = true
                 }
                 if !outOfRange {
-                    let digit = Int(b - 0x30)
+                    let digit = Int(v - 0x30)
                     let (mul, o1) = parsedIndex.multipliedReportingOverflow(by: 10)
                     let (sum, o2) = mul.addingReportingOverflow(digit)
                     if o1 || o2 || sum >= expectedCount {
@@ -404,19 +405,13 @@ public struct HCFormulaMetrics: Sendable, Equatable {
                     }
                 }
                 digitCount += 1
-                cursor = utf8.index(after: cursor)
+                cursor = scalars.index(after: cursor)
             }
 
             var matchedTerminator = false
-            if digitCount > 0, !leadingZeroInvalid, !outOfRange {
+            if digitCount > 0, !leadingZeroInvalid, !outOfRange, cursor < end, scalars[cursor] == terminatorScalar {
+                cursor = scalars.index(after: cursor)
                 matchedTerminator = true
-                for byte in terminatorBytes {
-                    if cursor == end || utf8[cursor] != byte {
-                        matchedTerminator = false
-                        break
-                    }
-                    cursor = utf8.index(after: cursor)
-                }
             }
 
             if matchedTerminator {
@@ -444,7 +439,7 @@ public struct HCFormulaMetrics: Sendable, Equatable {
         expectedCount: Int
     ) -> [(range: NSRange, replacementIndex: Int)]? {
         guard let matches = locateUniquePlaceholders(
-            in: plain.utf8,
+            in: plain.unicodeScalars,
             prefix: prefix,
             expectedCount: expectedCount
         ) else {
@@ -527,7 +522,7 @@ public struct HCFormulaMetrics: Sendable, Equatable {
             ChatPlainLinkDetector.linkedInlineMarkdown(masked.maskedMarkdown, cacheResult: cacheResult)
         )
         var located = locateUniquePlaceholders(
-            in: combined.utf8,
+            in: combined.unicodeScalars,
             prefix: masked.prefix,
             expectedCount: masked.replacements.count
         )
@@ -539,7 +534,7 @@ public struct HCFormulaMetrics: Sendable, Equatable {
                     ChatPlainLinkDetector.linkedInlineMarkdown(masked.maskedMarkdown, cacheResult: false)
                 )
                 located = locateUniquePlaceholders(
-                    in: combined.utf8,
+                    in: combined.unicodeScalars,
                     prefix: masked.prefix,
                     expectedCount: masked.replacements.count
                 )

@@ -227,14 +227,14 @@ struct HCMarkdownProseStyleTests {
             replacements.append((token, "x\(i)"))
         }
 
-        // Single-pass UTF-8 & UTF-16 NSString range scanners locate all 2,000 placeholders accurately
-        let utf8Matches = try #require(
-            HCFormulaMetrics.locateUniquePlaceholders(in: synthetic.utf8, prefix: prefix, expectedCount: total)
+        // Single-pass UnicodeScalar & UTF-16 NSString range scanners locate all 2,000 placeholders accurately
+        let scalarMatches = try #require(
+            HCFormulaMetrics.locateUniquePlaceholders(in: synthetic.unicodeScalars, prefix: prefix, expectedCount: total)
         )
-        #expect(utf8Matches.count == total)
-        #expect(utf8Matches.first?.replacementIndex == 0)
-        #expect(utf8Matches.last?.replacementIndex == total - 1)
-        #expect(String(synthetic[utf8Matches[42].range]) == "\(prefix)42\u{E002}")
+        #expect(scalarMatches.count == total)
+        #expect(scalarMatches.first?.replacementIndex == 0)
+        #expect(scalarMatches.last?.replacementIndex == total - 1)
+        #expect(String(synthetic[scalarMatches[42].range]) == "\(prefix)42\u{E002}")
 
         let nsMatches = try #require(
             HCFormulaMetrics.locateUniquePlaceholderNSRanges(in: synthetic, prefix: prefix, expectedCount: total)
@@ -246,32 +246,32 @@ struct HCMarkdownProseStyleTests {
 
         // Duplicate, missing, leading-zero, and out-of-range tokens are rejected cleanly
         #expect(HCFormulaMetrics.locateUniquePlaceholders(
-            in: "\(prefix)0\u{E002} \(prefix)0\u{E002}".utf8,
+            in: "\(prefix)0\u{E002} \(prefix)0\u{E002}".unicodeScalars,
             prefix: prefix,
             expectedCount: 1
         ) == nil)
         #expect(HCFormulaMetrics.locateUniquePlaceholders(
-            in: "\(prefix)0\u{E002}".utf8,
+            in: "\(prefix)0\u{E002}".unicodeScalars,
             prefix: prefix,
             expectedCount: 2
         ) == nil)
         #expect(HCFormulaMetrics.locateUniquePlaceholders(
-            in: "\(prefix)00\u{E002}".utf8,
+            in: "\(prefix)00\u{E002}".unicodeScalars,
             prefix: prefix,
             expectedCount: 1
         ) == nil)
         #expect(HCFormulaMetrics.locateUniquePlaceholders(
-            in: "\(prefix)99\u{E002}".utf8,
+            in: "\(prefix)99\u{E002}".unicodeScalars,
             prefix: prefix,
             expectedCount: 1
         ) == nil)
 
-        // Single-pass AttributedString rebuild replaces 1,000 tokens cleanly
+        // Single-pass AttributedString rebuild replaces 2,000 tokens cleanly
         let palette = HappyClawPalette(scheme: .orange, isDark: false, useAnthropicSerif: false, textSize: .standard)
         let metrics = HCFormulaMetrics.resolve(basePointSize: 17, dynamicTypeSize: .large, textSize: .standard)
         let attrSource = AttributedString(synthetic)
         let attrMatches = try #require(
-            HCFormulaMetrics.locateUniquePlaceholders(in: attrSource.utf8, prefix: prefix, expectedCount: total)
+            HCFormulaMetrics.locateUniquePlaceholders(in: attrSource.unicodeScalars, prefix: prefix, expectedCount: total)
         )
         let rebuilt = HCFormulaMetrics.replacingPlaceholders(
             in: attrSource,
