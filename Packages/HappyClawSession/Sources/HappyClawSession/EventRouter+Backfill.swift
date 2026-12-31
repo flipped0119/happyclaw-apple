@@ -87,12 +87,18 @@ extension EventRouter {
             beginResyncBuffering()
         }
         let generation = resyncGeneration
+        let targetStore = localStore
+        func checkBackfillTarget() throws {
+            guard !isStopped, resyncGeneration == generation, localStore === targetStore else {
+                throw CancellationError()
+            }
+        }
         // A thrown commit or dedup lookup must never leave live frames buffered forever.
         var finishedBuffering = false
         isBackfillRunning = true
         defer {
             isBackfillRunning = false
-            if !finishedBuffering { abortResyncBuffering() }
+            if !finishedBuffering, resyncGeneration == generation { abortResyncBuffering() }
         }
 
         var pagesFetched = 0
@@ -102,7 +108,7 @@ extension EventRouter {
         var persistedIdsBySession: [String: Set<String>] = [:]
 
         for sessionKey in sessions {
-            guard !isStopped else { break }
+            try checkBackfillTarget()
             if pagesFetched >= budget.maxPages {
                 budgetExhausted = true
                 break
@@ -110,26 +116,31 @@ extension EventRouter {
 
             do {
                 let latestPage = try await fetchPage(sessionKey, nil)
+                try checkBackfillTarget()
                 pagesFetched += 1
                 try await commitBackfillPage(latestPage)
                 for msg in latestPage.messages {
                     persistedIdsBySession[sessionKey, default: []].insert(msg.id)
                 }
 
-                if let store = localStore {
+                try checkBackfillTarget()
+                if let store = targetStore {
                     var gaps = try await store.reader.fetchGaps(sessionKey: sessionKey)
                     while let newestGap = gaps.last {
                         if holesFilled >= budget.maxHoles || pagesFetched >= budget.maxPages {
                             budgetExhausted = true
                             break
                         }
+                        try checkBackfillTarget()
                         let holePage = try await fetchPage(sessionKey, newestGap.toSeq + 1)
+                        try checkBackfillTarget()
                         pagesFetched += 1
                         holesFilled += 1
                         guard !holePage.messages.isEmpty || holePage.coveredRange != nil else {
                             break
                         }
                         try await commitBackfillPage(holePage)
+                        try checkBackfillTarget()
                         for msg in holePage.messages {
                             persistedIdsBySession[sessionKey, default: []].insert(msg.id)
                         }
@@ -140,7 +151,10 @@ extension EventRouter {
                         gaps = updatedGaps
                     }
                 }
+            } catch let cancellation as CancellationError {
+                throw cancellation
             } catch {
+                try checkBackfillTarget()
                 failedSessions[sessionKey] = error.localizedDescription
                 HCDiagnosticSink.record(
                     category: .websocket,
@@ -153,7 +167,8 @@ extension EventRouter {
 
         // Snapshot remaining coverage gaps before replaying buffered frames.
         var remainingGapsBySession: [String: [LocalCoverageGap]] = [:]
-        if let store = localStore {
+        try checkBackfillTarget()
+        if let store = targetStore {
             for sessionKey in sessions {
                 do {
                     let gaps = try await store.reader.fetchGaps(sessionKey: sessionKey)
@@ -175,6 +190,7 @@ extension EventRouter {
         // concurrently cannot be classified against the pre-backfill cursor.
         await acquireRouteGate()
         defer { releaseRouteGate() }
+        try checkBackfillTarget()
         let buffered = resyncBuffer
         resyncBuffer.removeAll()
         let targetCursor = pendingResyncTargetCursor
@@ -293,8 +309,8 @@ extension EventRouter {
         // Advance cursor/streamId only when backfill completed without session errors.
         // An overflowed buffer lost durable frames: keep the cursor so the next frame re-detects
         // the gap rather than skipping that history.
-        let shouldCommitCursor = failedSessions.isEmpty && !isStopped && !droppedDurableFrame
-            && resyncGeneration == generation
+        try checkBackfillTarget()
+        let shouldCommitCursor = failedSessions.isEmpty && !droppedDurableFrame
         let finalRemovedSessionKeys = Set(replayDeletedSessionKeys).subtracting(replayRecreatedSessionKeys)
         var replayPendingRemovals: Set<String> = []
         var replayRemovalCommitted = false
@@ -316,7 +332,7 @@ extension EventRouter {
                 }
             }
         }
-        if let store = localStore {
+        if let store = targetStore {
             let finalBatch = LocalEventWriteBatch(
                 deletedSessionKeys: replayDeletedSessionKeys,
                 messageBatches: replayBatches,
@@ -328,6 +344,7 @@ extension EventRouter {
             )
             if finalBatch.hasMutations {
                 try await commitBatchSerialized(finalBatch, on: store)
+                try checkBackfillTarget()
             }
         }
         replayRemovalCommitted = true

@@ -274,6 +274,39 @@ struct LightboxZoomScrollViewTests {
         view.update(cgImage: try makeImage(width: 10, height: 10), reduceMotion: true)
         #expect(view.bouncesZoom, "回弹跟手，减弱动态效果时也保留")
     }
+
+    @Test func horizontalSwipePassesThroughAtOneXAndLeavingPageResetsZoomAndAccessibilityID() throws {
+        let image = try makeImage(width: 200, height: 100)
+        let view = HCZoomingScrollView(cgImage: image, reduceMotion: true)
+        view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        view.layoutIfNeeded()
+
+        #expect(!view.alwaysBounceHorizontal)
+        #expect(!view.alwaysBounceVertical)
+        #expect(view.contentSize.width <= view.bounds.width)
+        #expect(view.isAccessibilityElement)
+        #expect(view.accessibilityIdentifier == HCZoomAccessibility.identifier)
+
+        view.toggleZoom(at: CGPoint(x: 100, y: 100))
+        #expect(abs(view.zoomScale - 2.5) < 0.01)
+
+        // Swiping away to another gallery page resets zoom to 1× and clears the accessibility ID
+        // so UI tests and VoiceOver only see the currently active page.
+        view.update(cgImage: image, reduceMotion: true, isActivePage: false, resetZoomToken: 0)
+        #expect(view.zoomScale == 1)
+        #expect(view.accessibilityValue == "缩放 100%")
+        #expect(!view.isAccessibilityElement)
+        #expect(view.accessibilityIdentifier == nil)
+
+        // Returning to this page restores accessibility identity and supports token-based reset.
+        view.update(cgImage: image, reduceMotion: true, isActivePage: true, resetZoomToken: 0)
+        #expect(view.isAccessibilityElement)
+        #expect(view.accessibilityIdentifier == HCZoomAccessibility.identifier)
+        view.toggleZoom(at: CGPoint(x: 100, y: 100))
+        #expect(abs(view.zoomScale - 2.5) < 0.01)
+        view.update(cgImage: image, reduceMotion: true, isActivePage: true, resetZoomToken: 1)
+        #expect(view.zoomScale == 1)
+    }
 }
 
 #elseif canImport(AppKit)
@@ -393,6 +426,24 @@ struct LightboxZoomMagnifyingViewTests {
         view.update(cgImage: try makeImage(width: 100, height: 400), reduceMotion: true)
         #expect(view.magnification == 1)
         #expect(view.contentFrame.size == CGSize(width: 200, height: 800))
+    }
+
+    @Test func leavingActivePageResetsMagnificationAndClearsAccessibilityID() throws {
+        let image = try makeImage(width: 200, height: 100)
+        let view = HCMagnifyingScrollView(cgImage: image, reduceMotion: true)
+        view.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        view.layoutSubtreeIfNeeded()
+        #expect(view.accessibilityIdentifier() == HCZoomAccessibility.identifier)
+
+        view.toggleZoom(at: CGPoint(x: 200, y: 100))
+        #expect(abs(view.magnification - 2.5) < 0.01)
+
+        view.update(cgImage: image, reduceMotion: true, isActivePage: false, resetZoomToken: 0)
+        #expect(view.magnification == 1)
+        #expect(view.accessibilityIdentifier().isEmpty)
+
+        view.update(cgImage: image, reduceMotion: true, isActivePage: true, resetZoomToken: 0)
+        #expect(view.accessibilityIdentifier() == HCZoomAccessibility.identifier)
     }
 }
 

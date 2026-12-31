@@ -543,14 +543,16 @@ extension SocketEventProjector {
         hasMore: Bool,
         for key: String,
         startedAtLiveGen: UInt64? = nil,
-        ticket: ThreadStateLedger.FetchTicket? = nil
+        ticket: ThreadStateLedger.FetchTicket? = nil,
+        delta: MessageDeltaPage? = nil
     ) -> [ChatMessage] {
-        applyMessagesPage(fresh: fresh, hasMore: hasMore, for: key, startedAtLiveGen: startedAtLiveGen, ticket: ticket).messages
+        applyMessagesPage(fresh: fresh, hasMore: hasMore, for: key, startedAtLiveGen: startedAtLiveGen, ticket: ticket, delta: delta).messages
     }
 
     func applyMessagesPage(
         fresh: [ChatMessage], hasMore: Bool, for key: String,
-        startedAtLiveGen: UInt64?, ticket: ThreadStateLedger.FetchTicket?
+        startedAtLiveGen: UInt64?, ticket: ThreadStateLedger.FetchTicket?,
+        delta: MessageDeltaPage? = nil
     ) -> (messages: [ChatMessage], applied: Bool) {
         let fresh = fresh.map { Self.normalizingDeliveryRunId($0) }
         let rawExisting = store.messagesBySessionKey[key] ?? []
@@ -583,6 +585,7 @@ extension SocketEventProjector {
             activeLiveWorkflowRuns: activeWorkflowRunsForOwnership
         )
         guard !result.isStale else { return (rawExisting, false) }
+        if delta == nil { store.sharedData.threadLedger.lastFullPageAtBySessionKey[key] = now }
         let reconciledMessages = result.messages
         applyErrorIDReplacements(result.replacedErrorIds)
         for message in fresh where message.chatJid == key { store.reconcilePendingEcho(message) }
@@ -608,9 +611,13 @@ extension SocketEventProjector {
             replacedErrorIds: result.replacedErrorIds,
             isSessionIdle: isSessionIdle, wasServerConfirmed: wasServerConfirmed, for: key
         )
-        if result.shouldEnqueuePageCommit && !fresh.isEmpty {
-            let persisted = fresh.filter { !store.sharedData.threadLedger.isTombstoned($0.id, for: key) }
-            store.activeEventRouter.enqueueMessagesPageCommit(sessionKey: key, messages: persisted)
+        // The merged base may span holes. Only the actual REST rows prove sequence coverage.
+        let fetched = delta?.messages ?? fresh
+        if result.shouldEnqueuePageCommit && !fetched.isEmpty {
+            let persisted = fetched.filter { !store.sharedData.threadLedger.isTombstoned($0.id, for: key) }
+            if !persisted.isEmpty {
+                store.activeEventRouter.enqueueMessagesPageCommit(sessionKey: key, messages: persisted)
+            }
         }
         store.hasMoreMessagesBySessionKey[key] = result.nextHasMore
         switch result.cacheDirective {

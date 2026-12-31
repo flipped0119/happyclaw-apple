@@ -220,17 +220,19 @@ public actor HappyClawAPIClient {
     }
 
     /// Paging state of one workspace's bundled session list (`sessions_page_by_group[jid]`):
-    /// the bundle is the first page of `GET /api/groups/:jid/agents`, so the next page starts at
-    /// `offset = sessions.count`.
+    /// the bundle is the first page of `GET /api/groups/:jid/agents`, so the next page continues
+    /// from `nextCursor` (when supplied) or `offset = sessions.count`.
     public struct BundledSessionPage: Sendable, Equatable {
         public let total: Int
         public let limit: Int?
         public let hasMore: Bool
+        public let nextCursor: String?
 
-        public init(total: Int, limit: Int?, hasMore: Bool) {
+        public init(total: Int, limit: Int?, hasMore: Bool, nextCursor: String? = nil) {
             self.total = total
             self.limit = limit
             self.hasMore = hasMore
+            self.nextCursor = nextCursor
         }
     }
 
@@ -256,6 +258,8 @@ public actor HappyClawAPIClient {
             let limit: Int?
             let hasMore: Bool?
             let has_more: Bool?
+            let nextCursor: String?
+            let next_cursor: String?
         }
         struct GroupsEnvelope: Decodable {
             let groups: ResilientDictionary<WorkspaceGroupPayload>
@@ -306,7 +310,8 @@ public actor HappyClawAPIClient {
         }
         let sessionPages: [String: BundledSessionPage]? = bundledSessions == nil ? nil : envelope.sessions_page_by_group?.reduce(into: [:]) { pages, entry in
             let count = bundledSessions?[entry.key]?.count ?? 0, total = entry.value.total ?? count
-            pages[entry.key] = BundledSessionPage(total: total, limit: entry.value.limit, hasMore: entry.value.hasMore ?? entry.value.has_more ?? (total > count))
+            let cursor = (entry.value.nextCursor ?? entry.value.next_cursor).flatMap { $0.isEmpty ? nil : $0 }
+            pages[entry.key] = BundledSessionPage(total: total, limit: entry.value.limit, hasMore: entry.value.hasMore ?? entry.value.has_more ?? (total > count), nextCursor: cursor)
         }
         let authoritativeWorkspaces = Self.resolveAuthoritativeBundledWorkspaces(bundledSessions: bundledSessions, droppedCounts: droppedCountsByGroup, pages: sessionPages)
         return WorkspacesWithSessions(workspaces: sortedWorkspaces, sessionsByWorkspace: bundledSessions, sessionPagesByWorkspace: sessionPages, authoritativeSessionWorkspaces: authoritativeWorkspaces)
@@ -356,9 +361,10 @@ public actor HappyClawAPIClient {
         public let hasMore: Bool
         /// `true` only when the server explicitly returned a session array and every element decoded cleanly.
         public let isAuthoritativeSnapshot: Bool
+        public let nextCursor: String?
 
-        public init(sessions: [SessionInfo], total: Int, hasMore: Bool, isAuthoritativeSnapshot: Bool = true) {
-            self.sessions = sessions; self.total = total; self.hasMore = hasMore; self.isAuthoritativeSnapshot = isAuthoritativeSnapshot
+        public init(sessions: [SessionInfo], total: Int, hasMore: Bool, isAuthoritativeSnapshot: Bool = true, nextCursor: String? = nil) {
+            self.sessions = sessions; self.total = total; self.hasMore = hasMore; self.isAuthoritativeSnapshot = isAuthoritativeSnapshot; self.nextCursor = nextCursor
         }
     }
 
@@ -373,7 +379,9 @@ public actor HappyClawAPIClient {
     public func fetchSessionsPage(
         workspaceJid: String,
         limit: Int? = nil,
-        offset: Int? = nil
+        offset: Int? = nil,
+        cursor: String? = nil,
+        view: String? = nil
     ) async throws -> SessionsPage {
         struct SessionsEnvelope: Decodable {
             let agents: ResilientArray<SessionInfo>?
@@ -381,15 +389,18 @@ public actor HappyClawAPIClient {
             let total: Int?
             let hasMore: Bool?
             let has_more: Bool?
+            let nextCursor: String?
+            let next_cursor: String?
         }
         let encoded = encodePathSegment(workspaceJid)
         var queryItems: [URLQueryItem] = []
-        if let limit {
-            queryItems.append(URLQueryItem(name: "limit", value: String(limit)))
-        }
-        if let offset {
+        if let limit { queryItems.append(URLQueryItem(name: "limit", value: String(limit))) }
+        if let cursor, !cursor.isEmpty {
+            queryItems.append(URLQueryItem(name: "cursor", value: cursor))
+        } else if let offset {
             queryItems.append(URLQueryItem(name: "offset", value: String(offset)))
         }
+        if let view, !view.isEmpty { queryItems.append(URLQueryItem(name: "view", value: view)) }
         let envelope: SessionsEnvelope = try await request(
             "GET",
             path: "/api/groups/\(encoded)/agents",
@@ -397,7 +408,9 @@ public actor HappyClawAPIClient {
         )
         let rawResilient = envelope.agents ?? envelope.sessions
         rawResilient?.logDroppedIfNeeded(context: "GET /api/groups/\(workspaceJid)/agents")
-        return Self.makeSessionsPage(raw: rawResilient, total: envelope.total, hasMoreFlag: envelope.hasMore ?? envelope.has_more, offset: offset)
+        let nextCursor = (envelope.nextCursor ?? envelope.next_cursor).flatMap { $0.isEmpty ? nil : $0 }
+        let usedCursor = cursor.map { !$0.isEmpty } ?? false
+        return Self.makeSessionsPage(raw: rawResilient, total: envelope.total, hasMoreFlag: envelope.hasMore ?? envelope.has_more, offset: usedCursor ? nil : offset, nextCursor: nextCursor, usedCursor: usedCursor)
     }
 
     public func createSession(workspaceJid: String, name: String? = nil, model: ModelOptionItem? = nil, worktree: Bool = false) async throws -> SessionInfo {
@@ -1148,8 +1161,7 @@ public actor HappyClawAPIClient {
         }
     }
 
-    /// Probe server reachability and optional Apple-enhanced endpoints (Passkey web bridge / QR pairing)
-    /// so the login screen can guide users cleanly on both stock HappyClaw and Apple-enhanced forks.
+    /// Probe server reachability and initialization status via `GET /api/auth/status`.
     public struct ServerProbeResult: Sendable, Equatable {
         public let reachable: Bool
         public let initialized: Bool
@@ -1159,7 +1171,7 @@ public actor HappyClawAPIClient {
         public init(
             reachable: Bool,
             initialized: Bool,
-            supportsApplePasskeyBridge: Bool,
+            supportsApplePasskeyBridge: Bool = false,
             errorMessage: String? = nil
         ) {
             self.reachable = reachable
@@ -1172,11 +1184,10 @@ public actor HappyClawAPIClient {
     public func probeServer() async -> ServerProbeResult {
         do {
             let status = try await authStatus()
-            let supportsBridge = await checkApplePasskeyBridgeSupport()
             return ServerProbeResult(
                 reachable: true,
                 initialized: status.initialized,
-                supportsApplePasskeyBridge: supportsBridge,
+                supportsApplePasskeyBridge: false,
                 errorMessage: nil
             )
         } catch {
@@ -1187,30 +1198,6 @@ public actor HappyClawAPIClient {
                 errorMessage: error.localizedDescription
             )
         }
-    }
-
-    private func checkApplePasskeyBridgeSupport() async -> Bool {
-        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
-            return false
-        }
-        let rawBasePath = components.percentEncodedPath
-        let basePath = rawBasePath.hasSuffix("/") ? String(rawBasePath.dropLast()) : rawBasePath
-        components.percentEncodedPath = basePath + "/api/auth/passkey/apple-bridge"
-        guard let url = components.url else { return false }
-
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.timeoutInterval = 6
-        req.httpShouldHandleCookies = false
-        req.setValue(HCUserAgent.value, forHTTPHeaderField: "User-Agent")
-
-        guard let (data, http) = try? await transport.send(req),
-              http.statusCode == 200,
-              let body = String(data: data, encoding: .utf8) else {
-            return false
-        }
-        // Distinguish the genuine Apple Passkey Bridge HTML from a stock SPA fallback or 404.
-        return body.contains("happyclaw://pair") || body.contains("passkey/apple-bridge") || body.contains("navigator.credentials.get")
     }
 }
 

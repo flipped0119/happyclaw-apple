@@ -313,15 +313,15 @@ public struct HCConversationMarkdownExport: Transferable, Sendable {
         return lines.joined(separator: "\n")
     }
 
+    /// Always non-empty, sanitized `.txt` filename for `Transferable` export.
+    public var exportFilename: String {
+        HCTransferableFilename.sanitizeBase(title, fallback: "HappyClaw-Chat", extension: "txt")
+    }
+
     public static var transferRepresentation: some TransferRepresentation {
         DataRepresentation(exportedContentType: .plainText) { item in
             Data(item.renderMarkdown().utf8)
         }
-        .suggestedFileName { item in
-            let safe = item.title
-                .replacingOccurrences(of: "/", with: "-")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            return "\(safe.isEmpty ? "HappyClaw-Chat" : safe).txt"
-        }
+        .suggestedFileName { $0.exportFilename }
     }
 }

@@ -134,7 +134,7 @@ public enum EventSequenceClassifier {
         )
     }
 
-    private static func normalizedNonEmpty(_ raw: String?) -> String? {
+    static func normalizedNonEmpty(_ raw: String?) -> String? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
             return nil
         }

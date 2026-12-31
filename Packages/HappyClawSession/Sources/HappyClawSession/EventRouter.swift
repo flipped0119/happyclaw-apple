@@ -68,7 +68,7 @@ public final class EventRouter: AccountSessionEventRouterHook {
     /// past it, so the next frame re-detects the gap instead of silently skipping history.
     var resyncBufferDroppedFrame = false
     /// Identifies one buffering episode for the watchdog; bumped on every begin/abort.
-    var resyncGeneration = 0
+    public internal(set) var resyncGeneration = 0
     var isBackfillRunning = false
     var resyncWatchdogTask: Task<Void, Never>?
     /// How long buffering may wait for a backfill to take over before the router gives up and
@@ -226,12 +226,15 @@ public final class EventRouter: AccountSessionEventRouterHook {
     public func handleResumeAck(_ ack: WSResumeAckPayload) async throws -> WSCursorDecision {
         await acquireRouteGate()
         defer { releaseRouteGate() }
+        let adoptBaseline = adoptNextSequenceAsBaseline
         adoptNextSequenceAsBaseline = false
-        let decision = EventSequenceClassifier.classifyResumeAck(
-            ack,
-            currentCursor: cursor,
-            currentStreamId: streamId
-        )
+        let decision: WSCursorDecision
+        if adoptBaseline && !ack.gap {
+            // A fresh connection already requested a full sync. Its ack starts a new sequence space.
+            decision = .inSync(cursor: ack.latestSeq, streamId: EventSequenceClassifier.normalizedNonEmpty(ack.streamId))
+        } else {
+            decision = EventSequenceClassifier.classifyResumeAck(ack, currentCursor: cursor, currentStreamId: streamId)
+        }
         switch decision {
         case let .inSync(nextCursor, nextStreamId):
             if isBufferingForResync {

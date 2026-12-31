@@ -354,8 +354,10 @@ struct HappyClawWebSocketTests {
         let requests = await script.recordedRequests
         #expect(kinds == ["disconnected", "disconnected", "connected", "runStarted", "disconnected", "connected"])
         #expect(backoffs == [1, 2, 4])
-        #expect(requests.first?.url?.absoluteString == "wss://claw.example.com/ws")
+        #expect(requests.first?.url?.absoluteString == "wss://claw.example.com/ws?resume=1")
         #expect(requests.first?.value(forHTTPHeaderField: "Authorization") == "Bearer tok.sig")
+        #expect(requests.first?.value(forHTTPHeaderField: "Origin") == nil)
+        #expect(requests.first?.value(forHTTPHeaderField: "Sec-Fetch-Site") == nil)
     }
 
     @Test("disconnect() cancels active backoff sleep and finishes event stream")
@@ -658,9 +660,9 @@ struct HappyClawWebSocketTests {
         #expect(flags == [false, true, false])
         let urls = await script.recordedRequests.map { $0.url?.absoluteString }
         #expect(urls == [
-            "wss://claw.example.com/ws",
-            "wss://claw.example.com/ws?afterSeq=12",
-            "wss://claw.example.com/ws",
+            "wss://claw.example.com/ws?resume=1",
+            "wss://claw.example.com/ws?resume=1&afterSeq=12",
+            "wss://claw.example.com/ws?resume=1",
         ])
     }
 
@@ -841,10 +843,9 @@ struct HappyClawWebSocketTests {
     func resumeURLCarriesStreamId() async {
         let lost = URLError(.networkConnectionLost)
         let script = MockWebSocketScript(attempts: [
-            // Fresh connect: the ack names the stream, then a live frame moves the cursor.
+            // The first ack alone supplies both the cursor and stream for reconnect.
             .init(openError: nil, messages: [
-                .text(#"{"type":"ws_resume_ack","afterSeq":0,"latestSeq":5,"replayed":0,"gap":false,"streamId":"s-1"}"#),
-                .text(#"{"type":"run_started","chatJid":"web:w1#agent:s1","runId":"r1","seq":6}"#),
+                .text(#"{"type":"ws_resume_ack","afterSeq":6,"latestSeq":6,"replayed":0,"gap":false,"streamId":"s-1"}"#),
             ], receiveError: lost),
             // Resume: replayed frame first, the ack after it (no streamId: an older server).
             .init(openError: nil, messages: [
@@ -874,11 +875,11 @@ struct HappyClawWebSocketTests {
         }
         let urls = await script.recordedRequests.map { $0.url?.absoluteString }
         #expect(urls == [
-            "wss://claw.example.com/ws",
-            "wss://claw.example.com/ws?afterSeq=6&streamId=s-1",
+            "wss://claw.example.com/ws?resume=1",
+            "wss://claw.example.com/ws?resume=1&afterSeq=6&streamId=s-1",
             // An ack without a streamId keeps the last one.
-            "wss://claw.example.com/ws?afterSeq=7&streamId=s-1",
-            "wss://claw.example.com/ws",
+            "wss://claw.example.com/ws?resume=1&afterSeq=7&streamId=s-1",
+            "wss://claw.example.com/ws?resume=1",
         ])
     }
 
@@ -935,10 +936,10 @@ struct HappyClawWebSocketTests {
 
         let urls = await script.recordedRequests.map { $0.url?.absoluteString }
         #expect(urls == [
-            "wss://claw.example.com/ws",
-            "wss://claw.example.com/ws?afterSeq=40",
-            "wss://claw.example.com/ws?afterSeq=4",
-            "wss://claw.example.com/ws",
+            "wss://claw.example.com/ws?resume=1",
+            "wss://claw.example.com/ws?resume=1&afterSeq=40",
+            "wss://claw.example.com/ws?resume=1&afterSeq=4",
+            "wss://claw.example.com/ws?resume=1",
         ])
         // A rewind always means frames from before the restart are gone, so it reports a gap
         // even when the server itself says `gap: false`.

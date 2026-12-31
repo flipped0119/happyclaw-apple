@@ -11,6 +11,8 @@ public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
     public let path: String?
     public let size: Int?
     public let agentId: String?
+    public let unavailable: Bool?
+    public let hidden: Bool?
 
     public let ref: String?
     public let sha256: String?
@@ -26,7 +28,7 @@ public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case type, data, mimeType, name, hasOriginal, originalBytes, path, size, agentId, ref, sha256, width, height, url
+        case type, data, mimeType, name, hasOriginal, originalBytes, path, size, agentId, unavailable, hidden, ref, sha256, width, height, url
     }
 
     private enum LegacyCodingKeys: String, CodingKey {
@@ -56,6 +58,8 @@ public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
             size: try? c.decodeIfPresent(Int.self, forKey: .size),
             agentId: (try? c.decodeIfPresent(String.self, forKey: .agentId))
                 ?? (try? legacy.decodeIfPresent(String.self, forKey: .agent_id)),
+            unavailable: try? c.decodeIfPresent(Bool.self, forKey: .unavailable),
+            hidden: try? c.decodeIfPresent(Bool.self, forKey: .hidden),
             ref: try? c.decodeIfPresent(String.self, forKey: .ref),
             sha256: try? c.decodeIfPresent(String.self, forKey: .sha256),
             width: try? c.decodeIfPresent(Int.self, forKey: .width),
@@ -65,13 +69,16 @@ public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
     }
 
     public var isImage: Bool {
-        type != "file"
+        unavailable != true
+            && type != "file"
             && (type == "image" || (mimeType?.hasPrefix("image/") ?? false))
             && (!data.isEmpty || hasOriginal == true || ref?.isEmpty == false)
     }
 
     public var isFile: Bool {
-        type == "file" && (ref?.isEmpty == false || !(path?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true))
+        hidden != true
+            && type == "file"
+            && (ref?.isEmpty == false || !(path?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true))
     }
 
     public var decodedData: Data? {
@@ -88,6 +95,8 @@ public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
         path: String? = nil,
         size: Int? = nil,
         agentId: String? = nil,
+        unavailable: Bool? = nil,
+        hidden: Bool? = nil,
         ref: String? = nil,
         sha256: String? = nil,
         width: Int? = nil,
@@ -103,6 +112,8 @@ public struct MessageAttachment: Codable, Sendable, Equatable, Identifiable {
         self.path = path
         self.size = size
         self.agentId = agentId
+        self.unavailable = unavailable
+        self.hidden = hidden
         let trimmedRef = ref?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.ref = (trimmedRef?.isEmpty == false) ? trimmedRef : nil
         self.sha256 = sha256

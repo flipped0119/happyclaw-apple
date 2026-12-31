@@ -112,7 +112,7 @@ struct LiveActivityPushAndSnapshotV2Tests {
         #expect(APNsIdentityHashing.accountHash(normalizedServerURL: "https://example.com", userId: " u42 ") == "096ef27f70ecc78e")
         let url = try #require(URL(string: "https://example.com/base"))
         let socket = HappyClawWebSocketClient(baseURL: url, sessionToken: "x", deviceId: "abc")
-        #expect(await socket.makeWebSocketURL()?.absoluteString == "wss://example.com/base/ws?device_id=abc")
+        #expect(await socket.makeWebSocketURL()?.absoluteString == "wss://example.com/base/ws?device_id=abc&resume=1")
     }
 }
 
@@ -144,7 +144,7 @@ extension LiveActivityPushAndSnapshotV2Tests {
         _ = await frames.next()
         await socket.setDeviceId("recovered", rebind: true)
         let rebound = try #require(await connections.next())
-        #expect(rebound.0.url?.query == "device_id=recovered&afterSeq=37&streamId=stream")
+        #expect(rebound.0.url?.query == "device_id=recovered&resume=1&afterSeq=37&streamId=stream")
         await socket.disconnect()
     }
 }

@@ -64,6 +64,8 @@ public struct ThreadStateLedger: Sendable {
         var hasAuthoritativeFetch: Bool = false
     }
 
+    /// Shared by session selection and resume. Only accepted full pages restart the delta window.
+    public var lastFullPageAtBySessionKey: [String: Date] = [:]
     private var sessions: [String: SessionState] = [:]
     /// Prior run IDs (or untagged sentinel) superseded or finished before a persisted terminal
     /// reply arrived. While non-empty, an untagged `new_message` cannot terminate a newer active run.
@@ -237,6 +239,7 @@ public struct ThreadStateLedger: Sendable {
     public mutating func clearSession(_ sessionKey: String, at now: Date = Date()) {
         var state = sessions[sessionKey] ?? SessionState()
         state.fetchSeq &+= 1
+        lastFullPageAtBySessionKey[sessionKey] = nil
         state.appliedSeq = state.fetchSeq
         state.followUpFetchSeq &+= 1
         state.followUpAppliedSeq = state.followUpFetchSeq
@@ -254,6 +257,7 @@ public struct ThreadStateLedger: Sendable {
         sessions.removeAll()
         unsettledPriorRunIdsBySessionKey.removeAll()
         restFirstUnresolvedTerminalIdsBySessionKey.removeAll()
+        lastFullPageAtBySessionKey.removeAll()
     }
 
     // MARK: - SWR Cache Guard

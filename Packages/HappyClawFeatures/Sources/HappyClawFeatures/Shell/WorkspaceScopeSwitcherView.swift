@@ -93,6 +93,9 @@ struct WorkspaceScopeSwitcherView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var archivedExpanded = false
+    @State private var savedOrder: [String] = []
+    @State private var loadedOrderAccountKey: String?
+    @State private var hasLoadedCustomOrder = false
     let store: AppStore
     let account: AccountSession?
     let feed: SessionFeedModel
@@ -128,9 +131,16 @@ struct WorkspaceScopeSwitcherView: View {
 
     @ViewBuilder
     private var scopeContent: some View {
-        let projection = HCWorkspaceScopeSwitcherProjection(
-            candidates: store.workspaces.compactMap { sidebar.candidates[$0.jid] }, query: query
+        let activeSavedOrder = effectiveSavedOrder
+        let orderedCandidates = HCWorkspaceCustomOrderStore.ordering(
+            store.workspaces.compactMap { sidebar.candidates[$0.jid] },
+            by: \.id,
+            savedOrder: activeSavedOrder
         )
+        let projection = HCWorkspaceScopeSwitcherProjection(
+            candidates: orderedCandidates, query: query
+        )
+        let isReorderEnabled = !projection.isSearching
         let prefs = account?.workspaceSidebarPrefs
         VStack(spacing: 0) {
             ScopeSearchField(query: $query)
@@ -169,6 +179,7 @@ struct WorkspaceScopeSwitcherView: View {
                         ForEach(slice.visible) { workspace in
                             row(workspace)
                         }
+                        .hcReorderable(collectionID: group.id, isEnabled: isReorderEnabled)
                         if !projection.isSearching, slice.collapsibleCount > 0, let prefs {
                             Button(expanded ? "收起" : "展开其余 \(slice.hiddenCount) 个",
                                    systemImage: expanded ? "chevron.up.circle" : "chevron.down.circle") {
@@ -201,10 +212,33 @@ struct WorkspaceScopeSwitcherView: View {
                         if projection.isSearching { Text("已归档") }
                     }
                 }
+                if !activeSavedOrder.isEmpty && !projection.isSearching {
+                    Section {
+                        Button("恢复默认排序", systemImage: "arrow.counterclockwise") {
+                            resetCustomOrder()
+                        }
+                        .hcFont(.meta, weight: .medium)
+                        .foregroundStyle(palette.accent)
+                        .accessibilityIdentifier("chat-list-scope-reset-order")
+                        .listRowBackground(palette.groupedCard)
+                    }
+                }
                 if projection.isSearching && projection.groups.isEmpty && projection.archived.isEmpty {
                     Text("没有匹配的工作区").hcFont(.meta).foregroundStyle(palette.textSecondary)
                         .listRowBackground(palette.groupedCard)
                 }
+            }
+            .hcReorderContainer(
+                for: WorkspaceGroup.self,
+                in: String.self,
+                isEnabled: isReorderEnabled
+            ) { sources, destination, targetGroupID in
+                handleWorkspaceReorder(
+                    sources: sources,
+                    destination: destination,
+                    targetGroupID: targetGroupID,
+                    groups: projection.groups
+                )
             }
             #if canImport(UIKit)
             .listStyle(.insetGrouped)
@@ -218,8 +252,86 @@ struct WorkspaceScopeSwitcherView: View {
             ScopeFooter(directory: scope == nil, extras: extraActions, choose: choose)
         }
         .background(palette.groupedBackground)
+        .onChange(of: customOrderAccountKey, initial: true) { _, newKey in
+            savedOrder = customOrderStore.loadOrder()
+            loadedOrderAccountKey = newKey
+            hasLoadedCustomOrder = true
+        }
         // Session totals include workers and automation runs. Count actual conversations as pages arrive.
         .task { await store.loadAllSessionPages() }
+    }
+
+    private var customOrderAccountKey: String? {
+        let namespace = store.identityNamespace
+        guard !namespace.isEmpty, namespace != "signed-out" else { return nil }
+        let rawUserId = store.sharedData.cachedAccountUserId ?? store.currentUser?.id
+        let trimmedUserId = rawUserId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let uid = trimmedUserId, !uid.isEmpty {
+            return "\(namespace).uid.\(uid)"
+        }
+        return namespace
+    }
+
+    private var customOrderStore: HCWorkspaceCustomOrderStore {
+        HCWorkspaceCustomOrderStore(
+            userDefaults: store.userDefaults,
+            accountKey: customOrderAccountKey,
+            isPersistent: account?.transports.persistsState ?? store.persistsSessionState
+        )
+    }
+
+    private var effectiveSavedOrder: [String] {
+        if hasLoadedCustomOrder && loadedOrderAccountKey == customOrderAccountKey {
+            return savedOrder
+        }
+        return customOrderStore.loadOrder()
+    }
+
+    private func handleWorkspaceReorder(
+        sources: [String],
+        destination: HCReorderDestination<String>,
+        targetGroupID: String,
+        groups: [HCWorkspaceAgentGroup]
+    ) {
+        guard query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !sources.isEmpty,
+              let targetGroup = groups.first(where: { $0.id == targetGroupID }) else {
+            return
+        }
+        let targetGroupJids = targetGroup.workspaces.map(\.jid)
+        let targetGroupSet = Set(targetGroupJids)
+        let validSources = sources.filter { targetGroupSet.contains($0) }
+        guard !validSources.isEmpty else { return }
+
+        if groups.count == 1 {
+            let reordered = customOrderStore.applyReorder(
+                currentOrder: targetGroupJids,
+                sources: validSources,
+                destination: destination
+            )
+            guard reordered != targetGroupJids else { return }
+            savedOrder = reordered
+        } else {
+            var updatedGroupJids = targetGroupJids
+            HCReorderOperation(sources: validSources, destination: destination)
+                .apply(to: &updatedGroupJids)
+            guard updatedGroupJids != targetGroupJids else { return }
+            let fullActiveOrder = groups.flatMap { group in
+                group.id == targetGroupID ? updatedGroupJids : group.workspaces.map(\.jid)
+            }
+            savedOrder = customOrderStore.saveOrder(fullActiveOrder)
+        }
+        loadedOrderAccountKey = customOrderAccountKey
+        hasLoadedCustomOrder = true
+        HCHaptics.selection()
+    }
+
+    private func resetCustomOrder() {
+        customOrderStore.resetOrder()
+        savedOrder = []
+        loadedOrderAccountKey = customOrderAccountKey
+        hasLoadedCustomOrder = true
+        HCHaptics.selection()
     }
 
     private var selectedJid: String? {

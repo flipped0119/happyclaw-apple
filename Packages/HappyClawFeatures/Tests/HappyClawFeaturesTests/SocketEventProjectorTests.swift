@@ -761,28 +761,32 @@ extension SocketEventProjectorTests {
 
     @Test func onlyAcceptedLatestPageAdvancesFullPageClock() throws {
         let store = try makeStore()
-        let clock = AppStoreSyncExecutor.FullPageClock()
         let empty = store.sharedData.threadLedger.beginFetch(for: key)
         AppStoreSyncExecutor.applyResyncPage(
-            ([], false, true), for: key, store: store, liveGen: 0, ticket: empty, clock: clock
+            MessagePageRefresh.Result(messages: [], hasMore: false, delta: nil),
+            for: key, store: store, liveGen: 0, ticket: empty
         )
-        #expect(clock.lastApplied(key) == nil)
+        #expect(store.sharedData.threadLedger.lastFullPageAtBySessionKey[key] == nil)
         let stale = store.sharedData.threadLedger.beginFetch(for: key)
         let delta = store.sharedData.threadLedger.beginFetch(for: key)
+        let deltaRow = reply("delta")
         AppStoreSyncExecutor.applyResyncPage(
-            ([reply("delta")], false, false), for: key, store: store, liveGen: 0, ticket: delta, clock: clock
+            MessagePageRefresh.Result(messages: [deltaRow], hasMore: false, delta: MessageDeltaPage(messages: [deltaRow], honored: true)),
+            for: key, store: store, liveGen: 0, ticket: delta
         )
-        #expect(clock.lastApplied(key) == nil)
+        #expect(store.sharedData.threadLedger.lastFullPageAtBySessionKey[key] == nil)
         AppStoreSyncExecutor.applyResyncPage(
-            ([reply("stale")], false, true), for: key, store: store, liveGen: 0, ticket: stale, clock: clock
+            MessagePageRefresh.Result(messages: [reply("stale")], hasMore: false, delta: nil),
+            for: key, store: store, liveGen: 0, ticket: stale
         )
         #expect(store.messagesBySessionKey[key]?.map(\.id) == ["delta"])
-        #expect(clock.lastApplied(key) == nil)
+        #expect(store.sharedData.threadLedger.lastFullPageAtBySessionKey[key] == nil)
         let latest = store.sharedData.threadLedger.beginFetch(for: key)
         AppStoreSyncExecutor.applyResyncPage(
-            ([reply("latest")], false, true), for: key, store: store, liveGen: 0, ticket: latest, clock: clock
+            MessagePageRefresh.Result(messages: [reply("latest")], hasMore: false, delta: nil),
+            for: key, store: store, liveGen: 0, ticket: latest
         )
         #expect(store.messagesBySessionKey[key]?.map(\.id) == ["latest"])
-        #expect(clock.lastApplied(key) != nil)
+        #expect(store.sharedData.threadLedger.lastFullPageAtBySessionKey[key] != nil)
     }
 }

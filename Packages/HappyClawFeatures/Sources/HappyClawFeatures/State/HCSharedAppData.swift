@@ -230,7 +230,7 @@ final class HCSharedAppData {
     let inboxQuestionsStore = InboxQuestionsStore()
     var skills: [SkillItem] = []
     var loginGeneration: UUID = UUID()
-    var identityNamespace: String = "signed-out"
+    var identityNamespace: String = "signed-out" { didSet { if oldValue != identityNamespace { threadLedger.lastFullPageAtBySessionKey.removeAll() } } }
     var apiClient: HappyClawAPIClient? = nil
     @ObservationIgnored var socketInstalled: (() -> Void)?
     var wsClient: HappyClawWebSocketClient? = nil {

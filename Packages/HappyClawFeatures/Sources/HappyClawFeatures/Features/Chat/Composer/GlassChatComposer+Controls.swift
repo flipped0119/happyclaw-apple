@@ -70,7 +70,28 @@ extension GlassChatComposer {
     /// `+`: attachments and workspace files. Shared by the capsule and the card.
     func plusMenu(well plusHasWell: Bool = false) -> some View {
         // Claude / ChatGPT minimalist `+` attachment & workspace files menu on the leading edge
-        Menu {
+        let intelligence = HCOnDeviceIntelligenceService.shared
+        let hasDraftText = scene.composerText.contains { !$0.isWhitespace }
+        let showsInlinePolish = intelligence.canOfferInlineAssist && (hasDraftText || intelligence.isPolishingDraft)
+        return Menu {
+            if showsInlinePolish {
+                if intelligence.isPolishingDraft {
+                    Button(role: .destructive) {
+                        HCHaptics.light()
+                        intelligence.cancelInlinePolish()
+                    } label: {
+                        Label("取消端侧润色", systemImage: "xmark.circle")
+                    }
+                } else {
+                    Button {
+                        triggerOnDeviceDraftPolish()
+                    } label: {
+                        Label("端侧润色", systemImage: "sparkles")
+                    }
+                }
+                Divider()
+            }
+
             if scene.selectedWorkspace != nil {
                 Button {
                     HCHaptics.light()
@@ -129,7 +150,7 @@ extension GlassChatComposer {
             #endif
         } label: {
             Group {
-                if store.isUploadingFile {
+                if store.isUploadingFile || intelligence.isPolishingDraft {
                     ProgressView()
                         .controlSize(.small)
                 } else {
@@ -150,6 +171,40 @@ extension GlassChatComposer {
         }
         .hcQuietMenu()
         .accessibilityLabel("添加文件、图片或浏览工作目录")
+    }
+
+    func triggerOnDeviceDraftPolish() {
+        let intelligence = HCOnDeviceIntelligenceService.shared
+        guard intelligence.canOfferInlineAssist, !intelligence.isPolishingDraft else { return }
+        let originalDraft = scene.composerText
+        guard originalDraft.contains(where: { !$0.isWhitespace }) else { return }
+        let originSessionKey = scene.activeSessionKey
+        let originLoginGeneration = store.loginGeneration
+        HCHaptics.light()
+        Task { @MainActor in
+            do {
+                let result = try await intelligence.runInlineDraftPolish(originalDraft)
+                guard !Task.isCancelled,
+                      store.loginGeneration == originLoginGeneration,
+                      scene.activeSessionKey == originSessionKey else {
+                    return
+                }
+                guard scene.composerText == originalDraft else {
+                    store.showToast("草稿已修改，已保留当前输入")
+                    return
+                }
+                scene.composerText = result.polishedText
+                HCHaptics.success()
+                let summary = result.summaryOfChanges.trimmingCharacters(in: .whitespacesAndNewlines)
+                store.showToast(summary.isEmpty ? "已完成端侧润色" : "端侧润色：\(summary)")
+            } catch is CancellationError {
+                return
+            } catch let error as HCOnDeviceIntelligenceError where error == .busy {
+                return
+            } catch {
+                store.showToast(error.localizedDescription)
+            }
+        }
     }
 
     /// Attaches pasteboard images (#188). Returns false when the pasteboard holds no image.

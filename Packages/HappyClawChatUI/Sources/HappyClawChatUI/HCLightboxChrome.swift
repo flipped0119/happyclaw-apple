@@ -26,6 +26,7 @@ public enum HCLightboxLayout {
     public static let barPadding: CGFloat = 12
     /// How long the "loaded original" pill stays before fading.
     public static let doneStatusSeconds: Double = 2.5
+    public static let pageIndicatorIdentifier = "hc-lightbox-page-indicator"
 }
 
 /// Text shown in the bottom pill of an image viewer.
@@ -48,6 +49,7 @@ public enum HCLightboxStatus: Equatable, Sendable {
 private struct HCLightboxChrome<Actions: View>: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let status: HCLightboxStatus?
+    let pageIndicator: String?
     let dismiss: () -> Void
     @ViewBuilder let actions: () -> Actions
     @State private var visibleStatus: HCLightboxStatus?
@@ -61,7 +63,23 @@ private struct HCLightboxChrome<Actions: View>: ViewModifier {
                             .buttonStyle(.plain)
                             .accessibilityLabel("关闭图片预览")
                             .keyboardShortcut(.cancelAction)
-                        Spacer(minLength: 0)
+                        if let pageIndicator, !pageIndicator.isEmpty {
+                            Text(pageIndicator)
+                                .hcFont(.meta, weight: .semibold)
+                                .monospacedDigit()
+                                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .frame(minHeight: 36)
+                                .hcLiquidGlass(in: Capsule(), interactive: false)
+                                .contentTransition(.numericText())
+                                .accessibilityIdentifier(HCLightboxLayout.pageIndicatorIdentifier)
+                                .accessibilityLabel("图片 \(pageIndicator)")
+                        }
+                        Spacer(minLength: 8)
                         actions()
                     }
                 }
@@ -105,13 +123,14 @@ private struct HCLightboxChrome<Actions: View>: ViewModifier {
 }
 
 extension View {
-    /// Full-screen image viewer chrome: a close button and actions as 44pt glass buttons below
-    /// the safe area, and a status pill above the bottom safe area.
+    /// Full-screen image viewer chrome: a close button, optional multi-image page pill, and actions
+    /// as 44pt glass buttons below the safe area, plus a status pill above the bottom safe area.
     public func hcLightboxChrome<Actions: View>(
         status: HCLightboxStatus?,
+        pageIndicator: String? = nil,
         dismiss: @escaping () -> Void,
         @ViewBuilder actions: @escaping () -> Actions
     ) -> some View {
-        modifier(HCLightboxChrome(status: status, dismiss: dismiss, actions: actions))
+        modifier(HCLightboxChrome(status: status, pageIndicator: pageIndicator, dismiss: dismiss, actions: actions))
     }
 }

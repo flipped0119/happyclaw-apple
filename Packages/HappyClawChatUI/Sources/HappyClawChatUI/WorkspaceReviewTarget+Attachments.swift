@@ -137,15 +137,15 @@ public struct HCExportableFile: Transferable, Sendable, Equatable {
 
     public init(url: URL, filename: String? = nil) {
         self.url = url
-        let candidate = filename?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolved = (candidate?.isEmpty == false ? candidate : nil) ?? url.lastPathComponent
-        self.filename = resolved.isEmpty ? "file" : resolved
+        let fallbackFromURL = HCTransferableFilename.sanitize(url.lastPathComponent, fallback: "file")
+        self.filename = HCTransferableFilename.sanitize(filename, fallback: fallbackFromURL)
     }
 
     public static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(exportedContentType: .data) { item in
             SentTransferredFile(item.url)
         }
+        .suggestedFileName { $0.filename }
     }
 }
 

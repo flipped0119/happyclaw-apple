@@ -92,7 +92,7 @@ public struct HCShareableImageTransfer: Transferable, Sendable {
         self.isIdentityValid = isIdentityValid
         self.source = .rawData(data)
         self.format = format
-        self.suggestedName = suggestedName
+        self.suggestedName = HCTransferableFilename.sanitize(suggestedName, fallback: "HappyClaw-Image")
     }
 
     public init(data: Data, isPNG: Bool = true, suggestedName: String = "HappyClaw-Image") {
@@ -110,7 +110,16 @@ public struct HCShareableImageTransfer: Transferable, Sendable {
         self.isIdentityValid = isIdentityValid
         self.source = .base64(base64)
         self.format = Format.fromMimeType(mimeType)
-        self.suggestedName = suggestedName
+        self.suggestedName = HCTransferableFilename.sanitize(suggestedName, fallback: "HappyClaw-Image")
+    }
+
+    /// Always non-empty, sanitized filename including the image format's extension.
+    public var exportFilename: String {
+        HCTransferableFilename.sanitizeBase(
+            suggestedName,
+            fallback: "HappyClaw-Image",
+            extension: format.fileExtension
+        )
     }
 
     public enum ExportError: Error, Sendable {
@@ -156,25 +165,25 @@ public struct HCShareableImageTransfer: Transferable, Sendable {
     public static var transferRepresentation: some TransferRepresentation {
         DataRepresentation(exportedContentType: .png) { try await $0.exportDataOrThrow() }
             .exportingCondition { $0.format == .png }
-            .suggestedFileName { "\($0.suggestedName).png" }
+            .suggestedFileName { HCTransferableFilename.sanitizeBase($0.suggestedName, fallback: "HappyClaw-Image", extension: "png") }
         DataRepresentation(exportedContentType: .gif) { try await $0.exportDataOrThrow() }
             .exportingCondition { $0.format == .gif }
-            .suggestedFileName { "\($0.suggestedName).gif" }
+            .suggestedFileName { HCTransferableFilename.sanitizeBase($0.suggestedName, fallback: "HappyClaw-Image", extension: "gif") }
         DataRepresentation(exportedContentType: .webP) { try await $0.exportDataOrThrow() }
             .exportingCondition { $0.format == .webp }
-            .suggestedFileName { "\($0.suggestedName).webp" }
+            .suggestedFileName { HCTransferableFilename.sanitizeBase($0.suggestedName, fallback: "HappyClaw-Image", extension: "webp") }
         DataRepresentation(exportedContentType: .heic) { try await $0.exportDataOrThrow() }
             .exportingCondition { $0.format == .heic }
-            .suggestedFileName { "\($0.suggestedName).heic" }
+            .suggestedFileName { HCTransferableFilename.sanitizeBase($0.suggestedName, fallback: "HappyClaw-Image", extension: "heic") }
         DataRepresentation(exportedContentType: .heif) { try await $0.exportDataOrThrow() }
             .exportingCondition { $0.format == .heif }
-            .suggestedFileName { "\($0.suggestedName).heif" }
+            .suggestedFileName { HCTransferableFilename.sanitizeBase($0.suggestedName, fallback: "HappyClaw-Image", extension: "heif") }
         DataRepresentation(exportedContentType: Format.avifType) { try await $0.exportDataOrThrow() }
             .exportingCondition { $0.format == .avif }
-            .suggestedFileName { "\($0.suggestedName).avif" }
+            .suggestedFileName { HCTransferableFilename.sanitizeBase($0.suggestedName, fallback: "HappyClaw-Image", extension: "avif") }
         DataRepresentation(exportedContentType: .jpeg) { try await $0.exportDataOrThrow() }
             .exportingCondition { $0.format == .jpeg }
-            .suggestedFileName { "\($0.suggestedName).jpg" }
+            .suggestedFileName { HCTransferableFilename.sanitizeBase($0.suggestedName, fallback: "HappyClaw-Image", extension: "jpg") }
     }
 }
 
@@ -204,7 +213,7 @@ public enum HCChatImageShareHelper {
     public nonisolated static func contentScopedFileName(identity: String, ext: String) -> String {
         let digest = SHA256.hash(data: Data(identity.utf8))
         let hex = digest.prefix(8).map { String(format: "%02x", $0) }.joined()
-        let safeExt = ext.replacingOccurrences(of: "/", with: "")
-        return "HappyClaw-\(hex).\(safeExt)"
+        let base = "HappyClaw-\(hex)"
+        return HCTransferableFilename.sanitizeBase(base, fallback: base, extension: ext)
     }
 }

@@ -7,7 +7,7 @@ import UIKit
 /// Covers interactive journeys that `--demo` skips:
 /// 1. Clean launch into `ServerLoginView` (`--reset-auth`).
 /// 2. Live ATS refusal UI on plaintext public `http://example.com:3000` (inline warning + disabled probe/submit).
-/// 3. Live `GET /api/auth/status` server connectivity probe (`已连通 · 标准版`).
+/// 3. Live `GET /api/auth/status` server connectivity probe (`已连通`).
 /// 4. Real password login (`POST /api/auth/login`), workspace/session bootstrap, and WebSocket connection.
 /// 5. Typing a message in the real composer, tapping Send, and receiving a streamed WebSocket reply.
 /// 6. Backgrounding and returning to foreground while an away message arrives, verifying rendered pixels

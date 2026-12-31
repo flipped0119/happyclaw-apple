@@ -128,30 +128,15 @@ struct ChatRowActionPresenter: ViewModifier {
                 isPresented: $fileCoordinator.isExportingFile,
                 item: fileCoordinator.exportFile,
                 contentTypes: [.data],
-                defaultFilename: fileCoordinator.exportFile?.filename
+                defaultFilename: HCTransferableFilename.sanitize(fileCoordinator.exportFile?.filename, fallback: "file")
             ) { result in
                 fileCoordinator.handleExportCompletion(result)
             }
             .hcImageViewerCover(item: $imagePreviewHandler.presentedRequest) { request in
-                Group {
-                    switch request {
-                    case let .attachment(chatJid, messageId, index, attachment):
-                        ImageAttachmentLightboxView(
-                            chatJid: chatJid,
-                            messageId: messageId,
-                            attachmentIndex: index,
-                            attachment: attachment
-                        )
-                    case let .markdown(data, bitmap, identity, saveKey, alt):
-                        MarkdownImageLightboxView(
-                            data: data,
-                            bitmap: bitmap,
-                            identity: identity,
-                            saveKey: saveKey,
-                            alt: alt
-                        )
-                    }
-                }
+                ChatImageGalleryLightboxView(
+                    collection: imagePreviewHandler.presentedGallery
+                        ?? HCImageGalleryPolicy.singleItemCollection(for: request)
+                )
                 .id(request.id)
             }
             .onAppear {
@@ -295,6 +280,34 @@ struct ChatRowActionPresenter: ViewModifier {
                 let (original, _) = resolveMessages(descriptor)
                 actionBinding.wrappedValue = ChatRowAction(message: original, kind: .confirmDelete)
             }
+        }
+
+        imageHandler.resolveGallery = { request in
+            let messages: [ChatMessage] = {
+                if let active = scene?.activeMessages, !active.isEmpty {
+                    return active
+                }
+                if let sessionKey = scene?.activeSessionKey,
+                   let cached = store.messagesBySessionKey[sessionKey] {
+                    return cached
+                }
+                if case let .attachment(chatJid, _, _, _) = request,
+                   let cached = store.messagesBySessionKey[chatJid] {
+                    return cached
+                }
+                return []
+            }()
+            let markdownStore = store.accountSession?.markdownImageStore
+            return HCImageGalleryPolicy.collection(
+                for: request,
+                in: messages,
+                fallbackSessionKey: scene?.activeSessionKey,
+                isApprovedRemote: { url, slot in
+                    guard let markdownStore else { return false }
+                    return markdownStore.decoded(forKey: slot) != nil
+                        || markdownStore.cachedData(forKey: MarkdownImageStore.remoteCacheKey(url)) != nil
+                }
+            )
         }
 
         let hasLocalModal: @MainActor () -> Bool = {

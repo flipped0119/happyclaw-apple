@@ -291,86 +291,56 @@ struct SessionsListContentView: View {
         .onDisappear {
             feedModel.endObserving(observationToken)
         }
-        .confirmationDialog(
+        .hcConfirmationDialog(
             "删除工作区「\(workspacePendingDelete?.name ?? "")」？",
-            isPresented: Binding(
-                get: { workspacePendingDelete != nil },
-                set: { if !$0 { workspacePendingDelete = nil } }
-            ),
+            item: $workspacePendingDelete,
             titleVisibility: .visible
-        ) {
+        ) { target in
             Button("删除工作区", role: .destructive) {
-                if let target = workspacePendingDelete {
-                    workspacePendingDelete = nil
-                    Task { await store.deleteWorkspace(jid: target.jid) }
-                }
+                Task { await store.deleteWorkspace(jid: target.jid) }
             }
-            Button("取消", role: .cancel) { workspacePendingDelete = nil }
-        } message: {
+            Button("取消", role: .cancel) {}
+        } message: { _ in
             Text("将永久删除该工作区及其下的全部会话记录，此操作不可撤销。")
         }
-        .alert(
-            "重命名工作区",
-            isPresented: Binding(
-                get: { workspacePendingRename != nil },
-                set: { if !$0 { workspacePendingRename = nil } }
-            )
-        ) {
+        .hcAlert("重命名工作区", item: $workspacePendingRename) { target in
             TextField("工作区名称", text: $workspaceRenameDraft)
-            Button("取消", role: .cancel) { workspacePendingRename = nil }
+            Button("取消", role: .cancel) {}
             Button("保存") {
-                if let target = workspacePendingRename {
-                    let nextName = workspaceRenameDraft
-                    workspacePendingRename = nil
-                    Task { await store.renameWorkspace(jid: target.jid, name: nextName) }
-                }
+                let nextName = workspaceRenameDraft
+                Task { await store.renameWorkspace(jid: target.jid, name: nextName) }
             }
         }
-        .confirmationDialog(
+        .hcConfirmationDialog(
             "删除会话「\(sessionPendingDelete?.session.name ?? "")」？",
-            isPresented: Binding(
-                get: { sessionPendingDelete != nil },
-                set: { if !$0 { sessionPendingDelete = nil } }
-            ),
+            item: $sessionPendingDelete,
             titleVisibility: .visible
-        ) {
+        ) { target in
             Button("删除会话", role: .destructive) {
-                if let target = sessionPendingDelete {
-                    sessionPendingDelete = nil
-                    Task { await store.deleteSession(workspaceJid: target.workspaceJid, sessionId: target.session.id) }
-                }
+                Task { await store.deleteSession(workspaceJid: target.workspaceJid, sessionId: target.session.id) }
             }
-            Button("取消", role: .cancel) { sessionPendingDelete = nil }
-        } message: {
+            Button("取消", role: .cancel) {}
+        } message: { _ in
             Text("该会话的对话记录将被删除，不会影响工作区文件与持久记忆。")
         }
-        .alert(
-            "重命名会话",
-            isPresented: Binding(
-                get: { sessionPendingRename != nil },
-                set: { if !$0 { sessionPendingRename = nil } }
-            )
-        ) {
+        .hcAlert("重命名会话", item: $sessionPendingRename) { target in
             TextField("会话名称（最多 40 字）", text: $sessionRenameDraft)
                 .onChange(of: sessionRenameDraft) { _, value in
                     let clamped = SessionNameLimit.clamped(value)
                     if clamped != value { sessionRenameDraft = clamped }
                 }
-            Button("取消", role: .cancel) { sessionPendingRename = nil }
+            Button("取消", role: .cancel) {}
             Button("保存") {
-                if let target = sessionPendingRename {
-                    let nextName = sessionRenameDraft
-                    sessionPendingRename = nil
-                    Task {
-                        await store.renameSession(
-                            workspaceJid: target.workspaceJid,
-                            sessionId: target.session.id,
-                            name: nextName
-                        )
-                    }
+                let nextName = sessionRenameDraft
+                Task {
+                    await store.renameSession(
+                        workspaceJid: target.workspaceJid,
+                        sessionId: target.session.id,
+                        name: nextName
+                    )
                 }
             }
-        } message: {
+        } message: { _ in
             Text("会话名称最多 \(SessionNameLimit.maxLength) 字，输入到上限后不能再继续输入。")
         }
         // The selected worker only stays drawn beside a detail column. Not the size class: the

@@ -397,6 +397,7 @@ public final class AppEnvironment {
             sceneRegistry.clearPendingRoute(matching: previous.id)
         }
         let previousClose = previous?.close(reason: reason)
+        HCSpotlightIndexBridge.invalidateIndex()
         let effectiveTransports = overrideTransports ?? transports
         let next = createAccountSession(
             state: state,
@@ -538,6 +539,7 @@ public final class AppEnvironment {
         awaitingProtectedData = false
         protectedDataRetries = 0
         let closeTask = previous?.close(reason: reason)
+        HCSpotlightIndexBridge.invalidateIndex()
         currentSession = nil
         signedOutSubtreeID = UUID()
 

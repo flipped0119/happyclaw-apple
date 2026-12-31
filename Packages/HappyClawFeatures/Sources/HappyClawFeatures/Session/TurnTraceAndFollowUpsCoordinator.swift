@@ -110,12 +110,13 @@ enum TurnTraceAndFollowUpsCoordinator {
     }
 
     static func loadFollowUps(for chatJid: String? = nil, store: AppStore) async {
+        let startUserEpoch = store.sharedData.messageCacheUserEpoch
         let scope = store.taskScope
         guard let client = store.apiClient,
               let targetJid = chatJid ?? store.activeSessionKey else { return }
         let ticket = store.sharedData.threadLedger.beginFollowUpFetch(for: targetJid)
         if let items = try? await client.fetchFollowUps(chatJid: targetJid) {
-            guard scope.isActive else { return }
+            guard scope.isActive, store.sharedData.messageCacheUserEpoch == startUserEpoch else { return }
             SocketEventProjector(store: store).applyFetchedFollowUps(items, ticket: ticket, for: targetJid)
         }
     }

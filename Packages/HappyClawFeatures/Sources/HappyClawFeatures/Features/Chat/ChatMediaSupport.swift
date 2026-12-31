@@ -76,11 +76,13 @@ struct MessageAttachmentsView: View {
                 }
             }
             .hcImageViewerCover(item: $selectedLightbox) { selection in
-                ImageAttachmentLightboxView(
-                    chatJid: chatJid,
-                    messageId: messageId,
-                    attachmentIndex: selection.index,
-                    attachment: selection.attachment
+                ChatImageGalleryLightboxView(
+                    collection: HCImageGalleryPolicy.collection(
+                        forAttachmentIndex: selection.index,
+                        chatJid: chatJid,
+                        messageId: messageId,
+                        attachments: attachments
+                    )
                 )
             }
         }
@@ -655,9 +657,9 @@ func loadOriginalAttachmentBytesWithPolicy(store: AppStore, chatJid: String, mes
 /// Saves a message attachment once per (message, index): the original when it exists (already
 /// loaded or fetched now), otherwise the preview, telling the user when only the preview was saved.
 @MainActor
-private func saveAttachmentToPhotos(store: AppStore, chatJid: String, messageId: String, index: Int,
-                                    attachment: MessageAttachment, loadedOriginal: Data?,
-                                    expectedUserEpoch: UInt64? = nil) async {
+func saveAttachmentToPhotos(store: AppStore, chatJid: String, messageId: String, index: Int,
+                            attachment: MessageAttachment, loadedOriginal: Data?,
+                            expectedUserEpoch: UInt64? = nil) async {
     let scope = store.taskScope
     let userEpoch = expectedUserEpoch ?? store.sharedData.messageCacheUserEpoch
     let isIdentityValid: @MainActor @Sendable () -> Bool = { [weak store] in

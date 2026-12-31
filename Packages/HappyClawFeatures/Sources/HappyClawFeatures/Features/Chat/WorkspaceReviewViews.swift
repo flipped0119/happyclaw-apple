@@ -148,7 +148,7 @@ struct WorkspaceFilePreview: View {
                 isPresented: $isExporting,
                 item: exportFile,
                 contentTypes: [.data],
-                defaultFilename: exportFile?.filename
+                defaultFilename: HCTransferableFilename.sanitize(exportFile?.filename, fallback: "file")
             ) { result in
                 if case .failure(let error) = result, !HCFileExportError.isUserCancellation(error) {
                     store.showToast("保存文件失败")
