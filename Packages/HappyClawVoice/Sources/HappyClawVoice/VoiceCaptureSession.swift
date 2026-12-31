@@ -54,7 +54,7 @@ public final class VoiceCaptureSession {
 
     public nonisolated static func requestSystemDictationPermission() async -> Bool {
         await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { status in
+            SFSpeechRecognizer.requestAuthorization { @Sendable status in
                 continuation.resume(returning: status == .authorized)
             }
         }

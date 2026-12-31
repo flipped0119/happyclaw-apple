@@ -229,4 +229,77 @@ fi
 #     no UserDefaults.synchronize(), no unpaused TimelineView(.animation), and .frame(in: .global) ratchet.
 python3 -I ci/check_perf_guards.py
 
+# 15. Zero @AppStorage regression guard (FLP-463): @AppStorage couples SwiftUI view identity to
+#     UserDefaults KVO notifications and bypasses AppEnvironment / PreferencesStore isolation.
+APPSTORAGE_MATCHES="$(
+  grep -rnE --include='*.swift' '(^|[^[:alnum:]_])@AppStorage([^[:alnum:]_]|$)' "${PROD_SWIFT_DIRS[@]}" 2>/dev/null \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
+)"
+if [[ -n "$APPSTORAGE_MATCHES" ]]; then
+  echo "ERROR: @AppStorage is forbidden in production sources (FLP-463). Use PreferencesStore or explicit UserDefaults read/write:" >&2
+  echo "$APPSTORAGE_MATCHES" >&2
+  exit 1
+fi
+
+# 16. Known system non-Sendable background callback closure guard (FLP-463):
+#     Under Swift 6 MainActor default isolation, unannotated closures passed to system background
+#     callbacks trap with `_dispatch_assert_queue_fail` at runtime. Require explicit `@Sendable`.
+SENDABLE_CALLBACK_VIOLATIONS="$(
+  grep -rnE --include='*.swift' \
+    '(PHPhotoLibrary\.shared\(\)\.performChanges|SFSpeechRecognizer\.requestAuthorization|loadFileRepresentation\([[:space:]]*forTypeIdentifier:|loadDataRepresentation\([[:space:]]*forTypeIdentifier:)[^\n]*\{' \
+    "${PROD_SWIFT_DIRS[@]}" 2>/dev/null \
+    | grep -v '@Sendable' \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
+)"
+if [[ -n "$SENDABLE_CALLBACK_VIOLATIONS" ]]; then
+  echo "ERROR: System background callback closure must be explicitly annotated @Sendable (FLP-463):" >&2
+  echo "$SENDABLE_CALLBACK_VIOLATIONS" >&2
+  exit 1
+fi
+
+# 17. Swift 6 / Xcode 26-27 known compiler & runtime traps (FLP-463):
+#     a) UNUserNotificationCenterDelegate async methods crash/mismatch Obj-C dispatch on Xcode 26-27.
+UN_ASYNC_VIOLATIONS="$(
+  grep -rnE --include='*.swift' 'func[[:space:]]+userNotificationCenter\([^)]*\)[^\{]*\basync\b' "${PROD_SWIFT_DIRS[@]}" 2>/dev/null \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
+)"
+if [[ -n "$UN_ASYNC_VIOLATIONS" ]]; then
+  echo "ERROR: UNUserNotificationCenterDelegate async method is forbidden (use completionHandler variant):" >&2
+  echo "$UN_ASYNC_VIOLATIONS" >&2
+  exit 1
+fi
+
+#     b) Button(configuration).buttonStyle(.glass) miscompiles/breaks press rendering on iOS 26-27.
+BUTTON_CONFIG_GLASS_VIOLATIONS="$(
+  grep -rnE --include='*.swift' 'Button[[:space:]]*\([[:space:]]*configuration[[:space:]]*\)[[:space:]]*\.buttonStyle[[:space:]]*\([[:space:]]*\.glass' "${PROD_SWIFT_DIRS[@]}" 2>/dev/null \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
+)"
+if [[ -n "$BUTTON_CONFIG_GLASS_VIOLATIONS" ]]; then
+  echo "ERROR: Button(configuration).buttonStyle(.glass) is forbidden (use .hcLiquidGlass instead):" >&2
+  echo "$BUTTON_CONFIG_GLASS_VIOLATIONS" >&2
+  exit 1
+fi
+
+#     c) .toolbarVisibility(..., for: .tabBar) breaks compact push/pop tab-bar restoration; use .toolbar(..., for: .tabBar).
+TOOLBAR_VIS_TABBAR_VIOLATIONS="$(
+  grep -rnE --include='*.swift' '\.toolbarVisibility[[:space:]]*\([^)]*for:[[:space:]]*\.tabBar' "${PROD_SWIFT_DIRS[@]}" 2>/dev/null \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
+)"
+if [[ -n "$TOOLBAR_VIS_TABBAR_VIOLATIONS" ]]; then
+  echo "ERROR: .toolbarVisibility(..., for: .tabBar) is forbidden; use .toolbar(..., for: .tabBar):" >&2
+  echo "$TOOLBAR_VIS_TABBAR_VIOLATIONS" >&2
+  exit 1
+fi
+
+#     d) Binding(get:set:) passing a direct method tear-off instead of closures triggers MainActor isolation traps.
+BINDING_TEAROFF_VIOLATIONS="$(
+  grep -rnE --include='*.swift' 'Binding[[:space:]]*\([[:space:]]*get:[[:space:]]*[^\{[:space:]]|Binding[[:space:]]*\([^)]*,[[:space:]]*set:[[:space:]]*[^\{[:space:]]' "${PROD_SWIFT_DIRS[@]}" 2>/dev/null \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true
+)"
+if [[ -n "$BINDING_TEAROFF_VIOLATIONS" ]]; then
+  echo "ERROR: Binding(get:set:) must pass explicit closures instead of @MainActor method tear-offs (FLP-463):" >&2
+  echo "$BINDING_TEAROFF_VIOLATIONS" >&2
+  exit 1
+fi
+
 echo "All engineering & crash-safety guards passed."

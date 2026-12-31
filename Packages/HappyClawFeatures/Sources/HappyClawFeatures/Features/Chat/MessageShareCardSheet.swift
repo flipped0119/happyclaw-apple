@@ -19,8 +19,11 @@ struct HCMessageShareCardSheet: View {
     let modelName: String?
     var sessionName: String? = nil
 
-    @AppStorage("hc.shareCard.style") private var styleRaw = HCShareCardLayout.Style.wide.rawValue
-    @AppStorage("hc.shareCard.followsAppearance") private var followsAppearance = false
+    private static let styleDefaultsKey = "hc.shareCard.style"
+    private static let followsAppearanceDefaultsKey = "hc.shareCard.followsAppearance"
+
+    @State private var styleRaw: String = UserDefaults.standard.string(forKey: Self.styleDefaultsKey) ?? HCShareCardLayout.Style.wide.rawValue
+    @State private var followsAppearance: Bool = UserDefaults.standard.bool(forKey: Self.followsAppearanceDefaultsKey)
     @State private var showMetadata = true
     @State private var fitsWidth = true
     @State private var images: [Int: HCShareCardImage]?
@@ -67,6 +70,12 @@ struct HCMessageShareCardSheet: View {
             .toolbarTitleDisplayMode(.inline)
             .toolbar { HCSheetClose(doneOnMac: true) { dismiss() } }
             .task(id: renderKey) { await render() }
+            .onChange(of: styleRaw) { _, value in
+                UserDefaults.standard.set(value, forKey: Self.styleDefaultsKey)
+            }
+            .onChange(of: followsAppearance) { _, value in
+                UserDefaults.standard.set(value, forKey: Self.followsAppearanceDefaultsKey)
+            }
             .onChange(of: store.loginGeneration) { _, _ in dismiss() }
             .fileExporter(isPresented: $savePanelShown, item: export?.transfer, contentTypes: [.png],
                           defaultFilename: "HappyClaw 回复") { result in
