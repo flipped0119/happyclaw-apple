@@ -17,6 +17,8 @@ public struct HCNativeProseStyle: Equatable {
     public let codeBackground: UIColor
     /// Everything that changes the layout (not the colours): part of the height cache key.
     public let layoutKey: String
+    /// Combined reading scale (`body.pointSize / 17`) used to scale size-tuned tracking proportionally.
+    public let textScale: CGFloat
 
     /// Dynamic Type size the fonts were resolved for (the view's, not only the app's).
     public let category: UIContentSizeCategory
@@ -40,6 +42,7 @@ public struct HCNativeProseStyle: Equatable {
         secondary = UIColor(palette.textSecondary)
         accent = UIColor(palette.accent)
         codeBackground = UIColor(palette.codeBackground)
+        textScale = max(0.5, body.pointSize / HCMarkdownProseStyle.Level.body.basePointSize)
         layoutKey = ([body, quote] + headings + [bullet, number]).map { "\($0.fontName)@\($0.pointSize)" }.joined(separator: ",")
     }
 }
@@ -96,8 +99,10 @@ public enum HCNativeProseText {
             switch block {
             case let .heading(_, level, text):
                 let font = style.headings[min(max(level, 1), style.headings.count) - 1]
-                let paragraph = paragraphStyle(lineSpacing: 0, before: level == 1 ? 6 : 4, isLast: isLast)
-                piece = inline(text, font: font, color: style.primary, paragraph: paragraph, style: style)
+                let topSpacing = HCMarkdownProseStyle.headingTopPadding(level: level)
+                let paragraph = paragraphStyle(lineSpacing: 0, before: topSpacing, isLast: isLast)
+                let tracking = HCMarkdownProseStyle.Level.heading(level).trackingPoints(textScale: style.textScale)
+                piece = inline(text, font: font, color: style.primary, paragraph: paragraph, style: style, tracking: tracking)
             case let .bullet(id, text):
                 let depth = listDepths[id] ?? 0
                 piece = hanging(marker: bulletMarker(depth: depth), markerFont: style.bullet, gap: 9, depth: depth, text: text, isLast: isLast, style: style)
@@ -106,10 +111,12 @@ public enum HCNativeProseText {
                 piece = hanging(marker: "\(number).", markerFont: style.number, gap: 8, depth: depth, text: text, isLast: isLast, style: style)
             case let .paragraph(_, text):
                 let paragraph = paragraphStyle(lineSpacing: bodyLineSpacing, before: 0, isLast: isLast)
-                piece = inline(text, font: style.body, color: style.primary, paragraph: paragraph, style: style)
+                let tracking = HCMarkdownProseStyle.Level.body.trackingPoints(textScale: style.textScale)
+                piece = inline(text, font: style.body, color: style.primary, paragraph: paragraph, style: style, tracking: tracking)
             case let .blockquote(_, text):
                 let paragraph = paragraphStyle(lineSpacing: 4, before: 0, isLast: isLast)
-                piece = inline(text, font: style.quote, color: style.secondary, paragraph: paragraph, style: style)
+                let tracking = HCMarkdownProseStyle.Level.quote.trackingPoints(textScale: style.textScale)
+                piece = inline(text, font: style.quote, color: style.secondary, paragraph: paragraph, style: style, tracking: tracking)
             default:
                 continue
             }
@@ -145,15 +152,56 @@ public enum HCNativeProseText {
         let out = NSMutableAttributedString(string: marker + "\t", attributes: [
             .font: markerFont, .foregroundColor: style.secondary, .paragraphStyle: paragraph,
         ])
-        out.append(inline(text, font: style.body, color: style.primary, paragraph: paragraph, style: style))
+        let tracking = HCMarkdownProseStyle.Level.body.trackingPoints(textScale: style.textScale)
+        out.append(inline(text, font: style.body, color: style.primary, paragraph: paragraph, style: style, tracking: tracking))
         return out
     }
 
-    /// Inline Markdown (bold, italic, `code`, strikethrough, links) of one block. Line breaks
-    /// inside a block become line separators, so they keep the block's paragraph spacing.
+    /// Inline Markdown (bold, italic, `code`, strikethrough, links, and inline math) of one block.
+    /// Line breaks inside a block become line separators, so they keep the block's paragraph spacing.
     /// Plain URLs outside inline code spans are also linked so unbracketed links stay tappable.
-    public static func inline(_ raw: String, font: UIFont, color: UIColor, paragraph: NSParagraphStyle, style: HCNativeProseStyle) -> NSAttributedString {
-        let base: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: paragraph]
+    public static func inline(
+        _ raw: String,
+        font: UIFont,
+        color: UIColor,
+        paragraph: NSParagraphStyle,
+        style: HCNativeProseStyle,
+        tracking: CGFloat = 0
+    ) -> NSAttributedString {
+        if MarkdownReader.containsInlineMath(raw) {
+            let out = NSMutableAttributedString()
+            let mathFont = HCFormulaMetrics.inlineFormulaUIFont(matching: font)
+            let baseline = HCFormulaMetrics.inlineFormulaBaselineOffset(for: font)
+            for segment in HCLaTeXMathFormatter.inlineSegments(in: raw) {
+                switch segment {
+                case let .text(chunk):
+                    out.append(inlinePlain(chunk, font: font, color: color, paragraph: paragraph, style: style, tracking: tracking))
+                case let .math(_, formatted):
+                    let attrs: [NSAttributedString.Key: Any] = [
+                        .font: mathFont,
+                        .foregroundColor: color,
+                        .paragraphStyle: paragraph,
+                        .baselineOffset: baseline,
+                        .kern: 0,
+                    ]
+                    out.append(NSAttributedString(string: lineSeparated(formatted), attributes: attrs))
+                }
+            }
+            return out
+        }
+        return inlinePlain(raw, font: font, color: color, paragraph: paragraph, style: style, tracking: tracking)
+    }
+
+    private static func inlinePlain(
+        _ raw: String,
+        font: UIFont,
+        color: UIColor,
+        paragraph: NSParagraphStyle,
+        style: HCNativeProseStyle,
+        tracking: CGFloat
+    ) -> NSAttributedString {
+        var base: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: paragraph]
+        if tracking != 0 { base[.kern] = tracking }
         guard let parsed = InlineMarkdown.attributed(raw) else {
             let fallback = NSMutableAttributedString(string: lineSeparated(raw), attributes: base)
             applyPlainLinks(to: fallback, accent: style.accent)
@@ -167,6 +215,7 @@ public enum HCNativeProseText {
             var runFont = font
             if isCode {
                 runFont = HappyClawPalette.inlineCodeUIFont(matching: font)
+                attributes[.kern] = 0
             } else {
                 var traits: UIFontDescriptor.SymbolicTraits = []
                 if intent.contains(.stronglyEmphasized) { traits.insert(.traitBold) }
@@ -664,8 +713,9 @@ public struct HCNativeProseBlocks: UIViewRepresentable {
 
     public func sizeThatFits(_ proposal: ProposedViewSize, uiView: HCNativeProseUIView, context: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        let effectiveWidth = HCMarkdownProseStyle.effectiveProseWidth(proposedWidth: width)
         let content = resolved(context.coordinator)
-        return CGSize(width: width, height: HCNativeProseLayout.height(of: content.text, key: content.key, width: width))
+        return CGSize(width: effectiveWidth, height: HCNativeProseLayout.height(of: content.text, key: content.key, width: effectiveWidth))
     }
 
     public func makeCoordinator() -> Coordinator { Coordinator() }

@@ -1,0 +1,179 @@
+import CoreGraphics
+import Foundation
+import HappyClawCore
+import HappyClawDesignSystem
+import SwiftUI
+import Testing
+@testable import HappyClawChatUI
+#if canImport(UIKit)
+import UIKit
+#endif
+
+@Suite("Markdown Prose Measure, Tracking & Formula Sizing")
+struct HCMarkdownProseStyleTests {
+    @Test("Wide-screen 680pt measure caps prose, headings, lists, quotes, math, while keeping code, tables, and images full width")
+    func wideScreenMeasureClassification() {
+        #expect(HCMarkdownProseStyle.readingMeasure == 680)
+        #expect(HCMarkdownProseStyle.effectiveProseWidth(proposedWidth: 1024) == 680)
+        #expect(HCMarkdownProseStyle.effectiveProseWidth(proposedWidth: 390) == 390)
+
+        #expect(HCMarkdownProseStyle.capsMeasure(for: .paragraph(id: 0, text: "普通长段落阅读内容")))
+        #expect(HCMarkdownProseStyle.capsMeasure(for: .paragraph(id: 1, text: "带公式的段落 $a^2 + b^2 = c^2$")))
+        #expect(HCMarkdownProseStyle.capsMeasure(for: .paragraph(id: 2, text: "行内代码示例 `![diagram](x.png)` 和 `<img src=x>`")))
+        #expect(HCMarkdownProseStyle.capsMeasure(for: .heading(id: 3, level: 1, text: "标题")))
+        #expect(HCMarkdownProseStyle.capsMeasure(for: .bullet(id: 4, text: "列表项")))
+        #expect(HCMarkdownProseStyle.capsMeasure(for: .numbered(id: 5, index: "1", text: "编号项")))
+        #expect(HCMarkdownProseStyle.capsMeasure(for: .task(id: 6, checked: false, text: "待办项")))
+        #expect(HCMarkdownProseStyle.capsMeasure(for: .blockquote(id: 7, text: "引用块")))
+        #expect(HCMarkdownProseStyle.capsMeasure(for: .math(id: 8, source: "E = mc^2")))
+
+        // Full-width blocks
+        #expect(!HCMarkdownProseStyle.capsMeasure(for: .codeBlock(id: 9, language: "swift", code: "let x = 1")))
+        #expect(!HCMarkdownProseStyle.capsMeasure(for: .table(id: 10, headers: ["A", "B"], rows: [["1", "2"]])))
+        #expect(!HCMarkdownProseStyle.capsMeasure(for: .image(id: 11, alt: "图", source: .workspace("a.png"))))
+        #expect(!HCMarkdownProseStyle.capsMeasure(for: .paragraph(id: 12, text: "内嵌内容图 ![pic](https://example.com/a.png)")))
+        #expect(!HCMarkdownProseStyle.capsMeasure(for: .paragraph(id: 13, text: "HTML 图 <img src=\"a.png\" />")))
+    }
+
+    @Test("Size-tuned tracking tightens large headings, opens small captions, keeps code strictly zero, and headings keep top-heavy rhythm")
+    func typographyTrackingAndHeadingRhythm() {
+        let h1 = HCMarkdownProseStyle.Level.heading1.trackingPoints(textScale: 1)
+        let h2 = HCMarkdownProseStyle.Level.heading2.trackingPoints(textScale: 1)
+        let body = HCMarkdownProseStyle.Level.body.trackingPoints(textScale: 1)
+        let caption = HCMarkdownProseStyle.Level.caption.trackingPoints(textScale: 1)
+        let code = HCMarkdownProseStyle.Level.code.trackingPoints(textScale: 1.5)
+
+        #expect(h1 < h2)
+        #expect(h2 < body)
+        #expect(body < 0)
+        #expect(caption > 0)
+        #expect(code == 0)
+
+        // Tracking scales proportionally with text scale
+        #expect(HCMarkdownProseStyle.Level.heading1.trackingPoints(textScale: 1.5) < h1)
+        #expect(HCMarkdownProseStyle.Level.caption.trackingPoints(textScale: 1.5) > caption)
+
+        // Top-heavy heading rhythm: top padding strictly exceeds bottom padding
+        for level in 1 ... 4 {
+            #expect(HCMarkdownProseStyle.headingTopPadding(level: level) > HCMarkdownProseStyle.headingBottomPadding(level: level))
+        }
+        #expect(HCMarkdownProseStyle.headingTopPadding(level: 1) > HCMarkdownProseStyle.headingTopPadding(level: 3))
+    }
+
+    @Test("Inline and block formula metrics recalculate size, baseline, and identity when DynamicTypeSize or in-app textSize changes")
+    func formulaMetricsRespondToDynamicTypeAndInAppTextSize() {
+        let standard = HCFormulaMetrics.resolve(basePointSize: 17, dynamicTypeSize: .large, textSize: .standard, isBlock: false)
+        let dynamicLarge = HCFormulaMetrics.resolve(basePointSize: 17, dynamicTypeSize: .xxxLarge, textSize: .standard, isBlock: false)
+        let appLarge = HCFormulaMetrics.resolve(basePointSize: 17, dynamicTypeSize: .large, textSize: .extraLarge, isBlock: false)
+        let appCompact = HCFormulaMetrics.resolve(basePointSize: 17, dynamicTypeSize: .large, textSize: .compact, isBlock: false)
+        let blockStandard = HCFormulaMetrics.resolve(basePointSize: 17, dynamicTypeSize: .large, textSize: .standard, isBlock: true)
+        let blockA11y = HCFormulaMetrics.resolve(basePointSize: 17, dynamicTypeSize: .accessibility2, textSize: .standard, isBlock: true)
+
+        #expect(dynamicLarge.pointSize > standard.pointSize)
+        #expect(dynamicLarge.minLineHeight > standard.minLineHeight)
+        #expect(dynamicLarge.identityKey != standard.identityKey)
+
+        #expect(appLarge.pointSize > standard.pointSize)
+        #expect(appCompact.pointSize < standard.pointSize)
+        #expect(appLarge.identityKey != standard.identityKey)
+
+        // Inline formulas carry non-zero optical baseline adjustment scaling with size
+        #expect(standard.baselineOffset <= 0)
+        #expect(dynamicLarge.baselineOffset <= standard.baselineOffset)
+
+        // Block formulas also scale immediately on Dynamic Type changes
+        #expect(blockStandard.pointSize > standard.pointSize)
+        #expect(blockA11y.pointSize > blockStandard.pointSize)
+        #expect(blockA11y.minLineHeight > blockStandard.minLineHeight)
+        #expect(blockA11y.identityKey != blockStandard.identityKey)
+    }
+
+    @Test("Inline attributed text formats inline formulas, resets code tracking to zero, and updates on size changes")
+    func inlineAttributedTextResizesFormulasAndResetsCodeTracking() {
+        let standardPalette = HappyClawPalette(scheme: .orange, isDark: false, useAnthropicSerif: false, textSize: .standard)
+        let largePalette = HappyClawPalette(scheme: .orange, isDark: false, useAnthropicSerif: false, textSize: .extraLarge)
+
+        let raw = "设 `x` 满足 $x^2 + \\alpha = 1$"
+        let standardAttr = HCFormulaMetrics.inlineAttributedText(
+            raw,
+            basePointSize: 17,
+            dynamicTypeSize: .large,
+            palette: standardPalette,
+            cacheResult: false
+        )
+        let dynamicAttr = HCFormulaMetrics.inlineAttributedText(
+            raw,
+            basePointSize: 17,
+            dynamicTypeSize: .xxxLarge,
+            palette: standardPalette,
+            cacheResult: false
+        )
+        let appLargeAttr = HCFormulaMetrics.inlineAttributedText(
+            raw,
+            basePointSize: 17,
+            dynamicTypeSize: .large,
+            palette: largePalette,
+            cacheResult: false
+        )
+
+        #expect(String(standardAttr.characters).contains("x² + α = 1"))
+        #expect(String(dynamicAttr.characters).contains("x² + α = 1"))
+        #expect(standardAttr != dynamicAttr)
+        #expect(standardAttr != appLargeAttr)
+
+        // Inline code run explicitly resets tracking to 0
+        var sawCodeRun = false
+        for run in standardAttr.runs {
+            if run.inlinePresentationIntent?.contains(.code) == true {
+                sawCodeRun = true
+                #expect(run.tracking == 0)
+            }
+        }
+        #expect(sawCodeRun)
+
+        // Formula run carries explicit baseline offset and neutral tracking
+        var sawMathRun = false
+        for run in standardAttr.runs {
+            let slice = String(standardAttr[run.range].characters)
+            if slice.contains("x²") {
+                sawMathRun = true
+                #expect(run.tracking == 0)
+                #expect(run.baselineOffset != nil)
+            }
+        }
+        #expect(sawMathRun)
+    }
+
+    #if canImport(UIKit)
+    @Test("HCNativeProseText applies tracking to prose, zero kern to inline code, and dynamically resizes inline math")
+    @MainActor
+    func nativeProseTypographyAndInlineMathDynamicSize() {
+        let standardPalette = HappyClawPalette(scheme: .orange, isDark: false, useAnthropicSerif: false, textSize: .standard)
+        let standardStyle = HCNativeProseStyle(palette: standardPalette, category: .large)
+        let largeStyle = HCNativeProseStyle(palette: standardPalette, category: .extraExtraExtraLarge)
+
+        let textStandard = HCNativeProseText.build([
+            .heading(id: 0, level: 1, text: "公式 $E = mc^2$ 与 `code`"),
+        ], style: standardStyle)
+        let textLarge = HCNativeProseText.build([
+            .heading(id: 0, level: 1, text: "公式 $E = mc^2$ 与 `code`"),
+        ], style: largeStyle)
+
+        #expect(textStandard.string.contains("E = mc²"))
+        let mathRangeStd = (textStandard.string as NSString).range(of: "E = mc²")
+        let mathRangeLarge = (textLarge.string as NSString).range(of: "E = mc²")
+        let fontStd = textStandard.attribute(.font, at: mathRangeStd.location, effectiveRange: nil) as? UIFont
+        let fontLarge = textLarge.attribute(.font, at: mathRangeLarge.location, effectiveRange: nil) as? UIFont
+        #expect((fontLarge?.pointSize ?? 0) > (fontStd?.pointSize ?? 0))
+        #expect(textStandard.attribute(.baselineOffset, at: mathRangeStd.location, effectiveRange: nil) != nil)
+        #expect((textStandard.attribute(.kern, at: mathRangeStd.location, effectiveRange: nil) as? NSNumber)?.doubleValue == 0)
+
+        let codeRange = (textStandard.string as NSString).range(of: "code")
+        #expect((textStandard.attribute(.kern, at: codeRange.location, effectiveRange: nil) as? NSNumber)?.doubleValue == 0)
+
+        let headingRange = (textStandard.string as NSString).range(of: "公式")
+        let headingKern = (textStandard.attribute(.kern, at: headingRange.location, effectiveRange: nil) as? NSNumber)?.doubleValue ?? 0
+        #expect(headingKern < 0)
+    }
+    #endif
+}

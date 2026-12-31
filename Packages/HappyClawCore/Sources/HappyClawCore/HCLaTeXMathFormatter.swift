@@ -45,6 +45,124 @@ public enum HCLaTeXMathFormatter {
         maxEntryCost: maximumSourceBytes * costPerSourceByte
     )
 
+    public enum InlineSegment: Sendable, Equatable {
+        case text(String)
+        case math(raw: String, formatted: String)
+    }
+
+    private static let inlineMathSegmentRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"(?<!\\)\$(?!\s)((?:[^$\n]|(?<=\\)\$)+)(?<!\s)\$(?!\d)|\\\((.+?)\\\)"#
+    )
+
+    /// Splits inline Markdown text into plain-text and inline-math segments (`$...$` and `\(...\)`),
+    /// ignoring inline backtick code spans (`` `...` ``) and currency amounts (`$100 to $200`).
+    public static func inlineSegments(in text: String) -> [InlineSegment] {
+        guard MarkdownReader.containsInlineMath(text), let regex = inlineMathSegmentRegex else {
+            return [.text(text)]
+        }
+
+        // Partition around balanced backtick code spans so `$VAR` inside code stays plain text.
+        var segments: [InlineSegment] = []
+        let chars = Array(text)
+        let n = chars.count
+        var plainBuffer = ""
+        var i = 0
+
+        func flushPlain() {
+            guard !plainBuffer.isEmpty else { return }
+            appendMathParsed(plainBuffer, into: &segments, regex: regex)
+            plainBuffer.removeAll(keepingCapacity: true)
+        }
+
+        while i < n {
+            if chars[i] == "\\", i + 1 < n {
+                plainBuffer.append(chars[i])
+                plainBuffer.append(chars[i + 1])
+                i += 2
+                continue
+            }
+            if chars[i] == "`" {
+                var runEnd = i
+                while runEnd < n, chars[runEnd] == "`" { runEnd += 1 }
+                let len = runEnd - i
+                var scan = runEnd
+                var closeEnd: Int?
+                while scan < n {
+                    if chars[scan] == "`" {
+                        var end = scan
+                        while end < n, chars[end] == "`" { end += 1 }
+                        if end - scan == len { closeEnd = end; break }
+                        scan = end
+                    } else {
+                        scan += 1
+                    }
+                }
+                if let closeEnd {
+                    flushPlain()
+                    let codeLiteral = String(chars[i..<closeEnd])
+                    if case let .text(prev) = segments.last {
+                        segments[segments.count - 1] = .text(prev + codeLiteral)
+                    } else {
+                        segments.append(.text(codeLiteral))
+                    }
+                    i = closeEnd
+                    continue
+                }
+                plainBuffer.append(contentsOf: chars[i..<runEnd])
+                i = runEnd
+                continue
+            }
+            plainBuffer.append(chars[i])
+            i += 1
+        }
+        flushPlain()
+
+        return segments.isEmpty ? [.text(text)] : segments
+    }
+
+    private static func appendMathParsed(
+        _ chunk: String,
+        into segments: inout [InlineSegment],
+        regex: NSRegularExpression
+    ) {
+        guard MarkdownReader.hasInlineMathMarker(chunk) else {
+            appendTextSegment(chunk, into: &segments)
+            return
+        }
+        let ns = chunk as NSString
+        let matches = regex.matches(in: chunk, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else {
+            appendTextSegment(chunk, into: &segments)
+            return
+        }
+        var cursor = 0
+        for match in matches {
+            let fullRange = match.range
+            if fullRange.location > cursor {
+                let prefix = ns.substring(with: NSRange(location: cursor, length: fullRange.location - cursor))
+                appendTextSegment(prefix, into: &segments)
+            }
+            let innerRange = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
+            let raw = ns.substring(with: fullRange)
+            let inner = innerRange.location != NSNotFound ? ns.substring(with: innerRange) : raw
+            let formatted = format(inner)
+            segments.append(.math(raw: raw, formatted: formatted))
+            cursor = fullRange.location + fullRange.length
+        }
+        if cursor < ns.length {
+            appendTextSegment(ns.substring(from: cursor), into: &segments)
+        }
+    }
+
+    private static func appendTextSegment(_ text: String, into segments: inout [InlineSegment]) {
+        guard !text.isEmpty else { return }
+        if case let .text(prev) = segments.last {
+            segments[segments.count - 1] = .text(prev + text)
+        } else {
+            segments.append(.text(text))
+        }
+    }
+
     /// 是否在离线格式化的 UTF-8 字节预算内。
     public static func canFormat(_ latex: String) -> Bool {
         latex.utf8.count <= maximumSourceBytes

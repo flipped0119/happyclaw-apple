@@ -216,6 +216,7 @@ public struct MarkdownProseText: View {
 public struct MarkdownBlockView: View, Equatable {
     @Environment(\.hcPalette) private var palette
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #if DEBUG
     @Environment(\.renderProbeScope) private var probeScope
     #endif
@@ -289,38 +290,50 @@ public struct MarkdownBlockView: View, Equatable {
         }
     }
 
+    private func headingPointSize(level: Int) -> CGFloat {
+        HCMarkdownProseStyle.Level.heading(level).basePointSize
+    }
+
     public var body: some View {
         #if DEBUG
         let _ = RenderProbe.hit(sealed ? RenderProbe.sealedMarkdownBlock : RenderProbe.openMarkdownBlock, scope: probeScope)
         #endif
+        let textScale = HCMarkdownProseStyle.effectiveTextScale(dynamicTypeSize: dynamicTypeSize, textSize: palette.textSize)
         switch block {
         case .heading(_, let level, let text):
-            inlineText(text)
+            inlineText(text, basePointSize: headingPointSize(level: level))
                 .font(headingFont(level: level))
+                .tracking(HCMarkdownProseStyle.Level.heading(level).trackingPoints(textScale: textScale))
                 .foregroundStyle(palette.textPrimary)
-                .padding(.top, level == 1 ? 6 : 4)
+                .padding(.top, HCMarkdownProseStyle.headingTopPadding(level: level))
+                .padding(.bottom, HCMarkdownProseStyle.headingBottomPadding(level: level))
+                .hcProseMeasure(enabled: !exportMode)
         case .bullet(_, let text):
             HStack(alignment: .firstTextBaseline, spacing: 9) {
                 Text(bulletGlyph)
                     .font(.body.weight(.semibold))
                     .foregroundStyle(palette.textSecondary)
-                inlineText(text)
+                inlineText(text, basePointSize: HCMarkdownProseStyle.Level.body.basePointSize)
                     .font(palette.proseFont(size: 17))
+                    .tracking(HCMarkdownProseStyle.Level.body.trackingPoints(textScale: textScale))
                     .foregroundStyle(palette.textPrimary)
                     .lineSpacing(4.5)
             }
             .padding(.leading, 2 + CGFloat(max(0, listDepth)) * 16)
+            .hcProseMeasure(enabled: !exportMode)
         case .numbered(_, let index, let text):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("\(index).")
                     .font(.subheadline.weight(.semibold).monospacedDigit())
                     .foregroundStyle(palette.textSecondary)
-                inlineText(text)
+                inlineText(text, basePointSize: HCMarkdownProseStyle.Level.body.basePointSize)
                     .font(palette.proseFont(size: 17))
+                    .tracking(HCMarkdownProseStyle.Level.body.trackingPoints(textScale: textScale))
                     .foregroundStyle(palette.textPrimary)
                     .lineSpacing(4.5)
             }
             .padding(.leading, 2 + CGFloat(max(0, listDepth)) * 16)
+            .hcProseMeasure(enabled: !exportMode)
         case .blockquote(_, let text):
             // The bar is an overlay sized by the text: as a sibling in an HStack its height was
             // flexible and stretched to whatever height the list proposed (the 320 pt row
@@ -337,8 +350,9 @@ public struct MarkdownBlockView: View, Equatable {
                         quoteDepth: quoteDepth + 1
                     )
                 } else {
-                    inlineText(text)
+                    inlineText(text, basePointSize: HCMarkdownProseStyle.Level.quote.basePointSize)
                         .font(palette.proseFont(size: 15))
+                        .tracking(HCMarkdownProseStyle.Level.quote.trackingPoints(textScale: textScale))
                         .foregroundStyle(palette.textSecondary)
                         .lineSpacing(4)
                 }
@@ -356,6 +370,7 @@ public struct MarkdownBlockView: View, Equatable {
                 RoundedRectangle(cornerRadius: max(8, palette.cardCornerRadius - 4), style: .continuous)
                     .fill(palette.surface.opacity(0.6))
             )
+            .hcProseMeasure(enabled: !exportMode)
         case .table(_, let headers, let rows):
             if allowSelection && !exportMode {
                 NativeMarkdownTable(headers: headers, rows: rows, exportMode: exportMode)
@@ -406,19 +421,23 @@ public struct MarkdownBlockView: View, Equatable {
                     .font(.body)
                     .foregroundStyle(checked ? palette.accent : palette.textSecondary)
                     .accessibilityLabel(checked ? "已完成" : "未完成")
-                inlineText(text)
+                inlineText(text, basePointSize: HCMarkdownProseStyle.Level.body.basePointSize)
                     .font(palette.proseFont(size: 17))
+                    .tracking(HCMarkdownProseStyle.Level.body.trackingPoints(textScale: textScale))
                     .foregroundStyle(checked ? palette.textSecondary : palette.textPrimary)
                     .lineSpacing(4.5)
             }
             .padding(.leading, 2 + CGFloat(max(0, listDepth)) * 16)
+            .hcProseMeasure(enabled: !exportMode)
         case .divider:
             Divider().padding(.vertical, 6)
+                .hcProseMeasure(enabled: !exportMode)
         case .math(_, let source):
             if exportMode {
                 Text(HCLaTeXMathFormatter.format(source)).hcFont(.body, weight: .regular, design: .serif)
             } else {
                 HCLaTeXBlockView(latex: source)
+                    .hcProseMeasure(enabled: true)
             }
         case .image(_, let alt, let source):
             if exportMode {
@@ -430,14 +449,16 @@ public struct MarkdownBlockView: View, Equatable {
             }
         case .paragraph(_, let text):
             VStack(alignment: .leading, spacing: 10) {
-                inlineText(text)
+                inlineText(text, basePointSize: HCMarkdownProseStyle.Level.body.basePointSize)
                     .font(palette.proseFont(size: 17))
+                    .tracking(HCMarkdownProseStyle.Level.body.trackingPoints(textScale: textScale))
                     .foregroundStyle(palette.textPrimary)
                     .lineSpacing(4.5)
                 if !exportMode, MarkdownReader.containsInlineMath(text) {
                     MarkdownBrowserLink(url: browserURL)
                 }
             }
+            .hcProseMeasure(enabled: !exportMode && HCMarkdownProseStyle.capsMeasure(for: block))
         }
     }
 
@@ -469,11 +490,17 @@ public struct MarkdownBlockView: View, Equatable {
     }
 
     @ViewBuilder
-    private func inlineText(_ raw: String) -> some View {
+    private func inlineText(_ raw: String, basePointSize: CGFloat = HCMarkdownProseStyle.Level.body.basePointSize) -> some View {
         // While streaming an open block, repair unclosed trailing emphasis/links/images so the text
         // never flashes raw `**` markers and jumps line wraps when the closing delimiter arrives.
         let effective = (isStreaming && !sealed) ? MarkdownStreamingTailRepair.repair(raw) : raw
-        let attributed = ChatPlainLinkDetector.linkedInlineMarkdown(effective, cacheResult: sealed)
+        let attributed = HCFormulaMetrics.inlineAttributedText(
+            effective,
+            basePointSize: basePointSize,
+            dynamicTypeSize: dynamicTypeSize,
+            palette: palette,
+            cacheResult: sealed
+        )
         #if canImport(UIKit)
         if let links = HCTextLinks(attributed) {
             if allowSelection {
