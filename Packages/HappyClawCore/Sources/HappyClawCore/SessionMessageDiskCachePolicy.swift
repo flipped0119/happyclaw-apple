@@ -38,9 +38,17 @@ public enum SessionMessageDiskCachePolicy {
         return "session_messages_\(digest)"
     }
 
+    public static let fullSnapshotLimit = 100
+    public static let tailSnapshotLimit = 25
+
     public static func persistableMessages(from messages: [ChatMessage], limit: Int? = nil) -> [ChatMessage] {
         let filtered = messages.filter { !isEphemeralMessage($0) }
         guard let limit else { return filtered }
         return Array(filtered.suffix(limit))
+    }
+
+    /// Lightweight recent slice persisted to `<key>.tail.json` for fast first-screen hydration.
+    public static func tailMessages(from messages: [ChatMessage], limit: Int = tailSnapshotLimit) -> [ChatMessage] {
+        persistableMessages(from: messages, limit: limit)
     }
 }

@@ -42,11 +42,15 @@ enum SessionMessageCacheCoordinator {
 
     static func hydrateCachedMessagesAsync(
         for sessionKey: String,
+        tailLoader: (@Sendable (String, URL?) async -> [ChatMessage]?)? = nil,
         loader: (@Sendable (String, URL?) async -> [ChatMessage]?)? = nil,
         store: AppStore
     ) async {
-        guard loader != nil || (store.persistsSessionState && store.enableMessageDiskCache) else { return }
-        guard store.messagesBySessionKey[sessionKey] == nil else { return }
+        guard loader != nil || tailLoader != nil || (store.persistsSessionState && store.enableMessageDiskCache) else { return }
+        if store.messagesBySessionKey[sessionKey] != nil {
+            SessionCacheMemoryManager.recordMessageSessionAccess(sessionKey, in: store.sharedData)
+            return
+        }
         let scope = store.taskScope
         let startUserEpoch = store.sharedData.messageCacheUserEpoch
         let reconcileGen = store.authoritativeMessageReconcileGenBySessionKey[sessionKey] ?? 0
@@ -54,27 +58,84 @@ enum SessionMessageCacheCoordinator {
         let startLiveWriteSeq = store.sharedData.threadLedger.liveWriteSeq(for: sessionKey)
         let cacheKey = sessionMessagesCacheKey(for: sessionKey, store: store)
         let directory = store.stateCacheDirectory
+
+        func isFenceIntact() -> Bool {
+            !Task.isCancelled
+                && scope.isActive
+                && store.sharedData.messageCacheUserEpoch == startUserEpoch
+                && sessionMessagesCacheKey(for: sessionKey, store: store) == cacheKey
+                && (store.authoritativeMessageReconcileGenBySessionKey[sessionKey] ?? 0) == reconcileGen
+        }
+
+        // Stage 1: Fast first-screen tail hydration from `<key>.tail.json` off `@MainActor`.
+        var appliedTailIds: Set<String>? = nil
+        let shouldAttemptTail = tailLoader != nil || (loader == nil && directory != nil)
+        if shouldAttemptTail {
+            let tailCached: [ChatMessage]?
+            if let tailLoader {
+                tailCached = await tailLoader(cacheKey, directory)
+            } else {
+                tailCached = await HCStateCache.loadTailAsync(cacheKey, as: [ChatMessage].self, in: directory)
+            }
+            if isFenceIntact(),
+               let tailCached,
+               store.messagesBySessionKey[sessionKey] == nil {
+                let tailPersistable = SessionMessageDiskCachePolicy.persistableMessages(from: tailCached)
+                if let seededTail = store.sharedData.threadLedger.applyCacheSnapshot(
+                    tailPersistable,
+                    for: sessionKey,
+                    existing: nil,
+                    sinceAppliedSeq: startAppliedSeq,
+                    sinceLiveWriteSeq: startLiveWriteSeq
+                ), !seededTail.isEmpty {
+                    let ids = Set(seededTail.map(\.id))
+                    appliedTailIds = ids
+                    store.cachePlaceholderIdsBySessionKey[sessionKey] = ids
+                    store.messagesBySessionKey[sessionKey] = seededTail
+                    SessionCacheMemoryManager.recordMessageSessionAccess(sessionKey, in: store.sharedData)
+                    if store.activeSessionKey == sessionKey { store.requestContentPlacement() }
+                    store.appEnvironment?.requestContentPlacement(for: sessionKey)
+                }
+            }
+        }
+
+        guard isFenceIntact() else { return }
+
+        // Stage 2: Full history merge off `@MainActor` (skipped if authoritative/live data arrived).
         let cached: [ChatMessage]?
         if let loader {
             cached = await loader(cacheKey, directory)
         } else {
             cached = await store.fetchCachedMessagesFromLocalStoreOrLegacy(sessionKey: sessionKey, cacheKey: cacheKey, directory: directory)
         }
-        guard !Task.isCancelled, let cached, scope.isActive,
-              store.sharedData.messageCacheUserEpoch == startUserEpoch,
-              sessionMessagesCacheKey(for: sessionKey, store: store) == cacheKey,
-              (store.authoritativeMessageReconcileGenBySessionKey[sessionKey] ?? 0) == reconcileGen,
-              store.messagesBySessionKey[sessionKey] == nil else { return }
+        guard isFenceIntact(), let cached else { return }
+
+        let currentMessages = store.messagesBySessionKey[sessionKey]
+        let holdsOnlyOurTail: Bool
+        if let appliedTailIds, let currentMessages {
+            holdsOnlyOurTail = store.cachePlaceholderIdsBySessionKey[sessionKey] == appliedTailIds
+                && Set(currentMessages.map(\.id)) == appliedTailIds
+        } else {
+            holdsOnlyOurTail = false
+        }
+        guard currentMessages == nil || holdsOnlyOurTail else { return }
+
         let persistedOnly = SessionMessageDiskCachePolicy.persistableMessages(from: cached)
+        if holdsOnlyOurTail,
+           let currentMessages,
+           persistedOnly.map(\.id) == currentMessages.map(\.id) {
+            return
+        }
         guard let seeded = store.sharedData.threadLedger.applyCacheSnapshot(
             persistedOnly,
             for: sessionKey,
-            existing: store.messagesBySessionKey[sessionKey],
+            existing: holdsOnlyOurTail ? nil : currentMessages,
             sinceAppliedSeq: startAppliedSeq,
             sinceLiveWriteSeq: startLiveWriteSeq
         ) else { return }
         store.cachePlaceholderIdsBySessionKey[sessionKey] = Set(seeded.map(\.id))
         store.messagesBySessionKey[sessionKey] = seeded
+        SessionCacheMemoryManager.recordMessageSessionAccess(sessionKey, in: store.sharedData)
         if store.activeSessionKey == sessionKey { store.requestContentPlacement() }
         store.appEnvironment?.requestContentPlacement(for: sessionKey)
     }
@@ -112,10 +173,18 @@ enum SessionMessageCacheCoordinator {
         guard store.persistsSessionState, store.enableMessageDiskCache, let dir = store.stateCacheDirectory else { return }
         store.messageCachePersistTasks[sessionKey]?.cancel()
         store.messageCachePersistTasks[sessionKey] = nil
-        let snapshot = SessionMessageDiskCachePolicy.persistableMessages(from: store.messagesBySessionKey[sessionKey] ?? [], limit: 100)
+        let source = store.messagesBySessionKey[sessionKey] ?? []
+        let snapshot = SessionMessageDiskCachePolicy.persistableMessages(
+            from: source,
+            limit: SessionMessageDiskCachePolicy.fullSnapshotLimit
+        )
         guard !snapshot.isEmpty else { evictCachedMessages(for: sessionKey, store: store); return }
+        let tail = SessionMessageDiskCachePolicy.tailMessages(from: snapshot)
+        let key = sessionMessagesCacheKey(for: sessionKey, store: store)
         store.lastMessageCachePersistAt[sessionKey] = .now
-        HCStateCache.saveIfChanged(sessionMessagesCacheKey(for: sessionKey, store: store), value: snapshot, in: dir)
+        SessionCacheMemoryManager.recordMessageSessionAccess(sessionKey, in: store.sharedData)
+        HCStateCache.saveTailIfChanged(key, value: tail, in: dir)
+        HCStateCache.saveIfChanged(key, value: snapshot, in: dir)
     }
 
     /// Live (streaming) updates write at most once per `MessageCacheWritePolicy.minimumGap` per session:

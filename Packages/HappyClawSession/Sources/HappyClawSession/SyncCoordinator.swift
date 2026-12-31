@@ -64,11 +64,15 @@ public final class SyncCoordinator: AccountSessionSyncCoordinatorHook {
     public private(set) var wasSuspended: Bool = false
     public private(set) var awaitingResumeAck: Bool = false
     public private(set) var lastResyncAt: Date?
+    public private(set) var foregroundGate: HCForegroundRefreshGate
 
     @ObservationIgnored public weak var executor: (any SyncExecuting)?
     @ObservationIgnored public var clock: @Sendable () -> Date
+    @ObservationIgnored public var monotonicClock: @Sendable () -> ContinuousClock.Instant
     @ObservationIgnored public var sleep: @Sendable (TimeInterval) async throws -> Void
+    @ObservationIgnored public var onForegroundHousekeeping: (@MainActor () async -> Void)?
     @ObservationIgnored public private(set) var activeResyncTask: Task<Void, Never>?
+    @ObservationIgnored public private(set) var activeHousekeepingTask: Task<Void, Never>?
 
     @ObservationIgnored private var ackTimer: Task<Void, Never>?
     @ObservationIgnored private var socketResumeTask: Task<Void, Never>?
@@ -83,12 +87,16 @@ public final class SyncCoordinator: AccountSessionSyncCoordinatorHook {
     public init(
         executor: (any SyncExecuting)? = nil,
         clock: @escaping @Sendable () -> Date = Date.init,
+        monotonicClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
+        foregroundGate: HCForegroundRefreshGate = HCForegroundRefreshGate(),
         sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { seconds in
             try await Task.sleep(for: .seconds(seconds))
         }
     ) {
         self.executor = executor
         self.clock = clock
+        self.monotonicClock = monotonicClock
+        self.foregroundGate = foregroundGate
         self.sleep = sleep
     }
 
@@ -105,6 +113,7 @@ public final class SyncCoordinator: AccountSessionSyncCoordinatorHook {
             wasSuspended = true
             phase = .suspended
             resumeID = nil
+            foregroundGate.enteredBackground(at: monotonicClock())
             cancelInFlightTasks()
             executor?.didSuspend()
 
@@ -115,7 +124,66 @@ public final class SyncCoordinator: AccountSessionSyncCoordinatorHook {
             _ = handle(.foreground, visibleSessionKeys: visibleSessionKeys)
             wasSuspended = false
             executor?.didResume()
+            if onForegroundHousekeeping != nil {
+                _ = triggerForegroundHousekeeping(isInitial: false)
+            }
             settlePhaseIfIdle()
+        }
+    }
+
+    /// Evaluates `HCForegroundRefreshGate` and schedules/skips secondary foreground housekeeping.
+    /// Cold starts defer past the first frame (`initialDelay`); brief app switches within cooldown skip.
+    @discardableResult
+    public func triggerForegroundHousekeeping(isInitial: Bool) -> HCForegroundRefreshGate.Action {
+        guard !isStopped, phase != .suspended else { return .skip }
+        let decision = foregroundGate.evaluate(isInitial: isInitial, at: monotonicClock())
+        switch decision {
+        case .skip:
+            return .skip
+        case .runNow:
+            activeHousekeepingTask?.cancel()
+            activeHousekeepingTask = nil
+            foregroundGate.markRan(at: monotonicClock())
+            if let hook = onForegroundHousekeeping {
+                let taskID = UUID()
+                let task = Task { @MainActor [weak self] in
+                    defer {
+                        if let self, self.activeHousekeepingTaskID == taskID {
+                            self.activeHousekeepingTask = nil
+                        }
+                    }
+                    guard !Task.isCancelled else { return }
+                    await hook()
+                }
+                activeHousekeepingTaskID = taskID
+                activeHousekeepingTask = task
+            }
+            return .runNow
+        case let .deferBy(delay):
+            activeHousekeepingTask?.cancel()
+            let seconds = Double(delay.components.seconds) + Double(delay.components.attoseconds) / 1e18
+            let sleepFn = self.sleep
+            let taskID = UUID()
+            let task = Task { @MainActor [weak self] in
+                defer {
+                    if let self, self.activeHousekeepingTaskID == taskID {
+                        self.activeHousekeepingTask = nil
+                    }
+                }
+                do {
+                    try await sleepFn(max(0, seconds))
+                } catch {
+                    return
+                }
+                guard let self, !Task.isCancelled, !self.isStopped, self.phase != .suspended else { return }
+                self.foregroundGate.markRan(at: self.monotonicClock())
+                if let hook = self.onForegroundHousekeeping {
+                    await hook()
+                }
+            }
+            activeHousekeepingTaskID = taskID
+            activeHousekeepingTask = task
+            return .deferBy(delay)
         }
     }
 
@@ -220,6 +288,7 @@ public final class SyncCoordinator: AccountSessionSyncCoordinatorHook {
         lastResyncAt = nil
         resumeID = nil
         latestVisibleSessionKeys = []
+        foregroundGate.reset()
         phase = .live
     }
 
@@ -232,6 +301,7 @@ public final class SyncCoordinator: AccountSessionSyncCoordinatorHook {
             socketResumeTask,
             bootstrapTask,
             activeResyncTask,
+            activeHousekeepingTask,
         ].compactMap { $0 }
         cancelInFlightTasks()
         for task in tasks {
@@ -240,6 +310,7 @@ public final class SyncCoordinator: AccountSessionSyncCoordinatorHook {
         wasSuspended = false
         resumeID = nil
         latestVisibleSessionKeys = []
+        foregroundGate.reset()
         phase = .live
     }
 
@@ -258,6 +329,9 @@ public final class SyncCoordinator: AccountSessionSyncCoordinatorHook {
 
         activeResyncTask?.cancel()
         activeResyncTask = nil
+
+        activeHousekeepingTask?.cancel()
+        activeHousekeepingTask = nil
     }
 
     private func armAckTimer() {
@@ -403,6 +477,7 @@ public final class SyncCoordinator: AccountSessionSyncCoordinatorHook {
     }
 
     @ObservationIgnored private var activeResyncTaskID: UUID?
+    @ObservationIgnored private var activeHousekeepingTaskID: UUID?
     @ObservationIgnored private var bootstrapTaskID: UUID?
     @ObservationIgnored private var socketResumeTaskID: UUID?
 }
