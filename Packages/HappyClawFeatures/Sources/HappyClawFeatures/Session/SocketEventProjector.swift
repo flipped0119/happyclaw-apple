@@ -123,6 +123,10 @@ struct SocketEventProjector {
                     guard activeReducerSnapshot?.isStreaming == true || (activeRunId?.isEmpty == false) else {
                         return true
                     }
+                    if let baseline = store.sharedData.threadLedger.preRunPersistedBaselineBySessionKey[chatJid],
+                       baseline.persistedIds.contains(existing.id) {
+                        return true
+                    }
                     if let runStart = activeReducerSnapshot?.runStartedAt,
                        let existingDate = HCISO8601.date(from: existing.displayTimestamp),
                        existingDate.timeIntervalSince1970 < runStart.timeIntervalSince1970 - 1.0 {

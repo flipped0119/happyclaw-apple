@@ -1267,5 +1267,66 @@ extension SocketEventProjectorTests {
         storeTextOnly.applyCommittedSocketEvent(.runFinished(chatJid: key, runId: "run-B-text"))
         #expect(storeTextOnly.messagesBySessionKey[key]?.map(\.id) == ["msg-historical-early", "reply-run-B-text"])
         #expect(storeTextOnly.messagesBySessionKey[key]?.first(where: { $0.id == "reply-run-B-text" })?.content == prefixText + suffixContinuation)
+
+        // 3. Replaying a pre-existing historical message whose content ends with the new run's
+        //    active >=16-char text (even within 1s of runStart) must NOT terminate the new run.
+        let longTail = "模拟器截图验收及 `codex_review` 补充确认。"
+        let storeReplayGuard = try makeStore(now: { baseNow })
+        let histWithSuffix = ChatMessage(
+            id: "msg-hist-suffix", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "历史前言：" + longTail,
+            timestamp: HCISO8601.fractional.string(from: baseNow),
+            isFromMe: true, sourceKind: "sdk_final"
+        )
+        SocketEventProjector(store: storeReplayGuard).reconcileLatestMessagesPage(fresh: [histWithSuffix], hasMore: false, for: key)
+        storeReplayGuard.applyCommittedSocketEvent(.runStarted(chatJid: key, runId: "run-new-suffix"))
+        storeReplayGuard.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: longTail, runId: "run-new-suffix")
+        ))
+        storeReplayGuard.applyCommittedSocketEvent(.newMessage(chatJid: key, message: histWithSuffix))
+        #expect(storeReplayGuard.reducerBySessionKey[key]?.isStreaming == true)
+        #expect(storeReplayGuard.activeRunIdBySessionKey[key] == "run-new-suffix")
+        #expect(storeReplayGuard.reducerBySessionKey[key]?.partialText == longTail)
+
+        // 4. Merging into an already-persisted untagged reply preserves `deliveryRunId`, and a
+        //    deterministic `deliveryRunId` match wins even when server finalization altered text.
+        let storeRunIdPreserve = try makeStore(now: { baseNow })
+        storeRunIdPreserve.applyCommittedSocketEvent(.runStarted(chatJid: key, runId: "run-preserve-id"))
+        storeRunIdPreserve.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: longTail, runId: "run-preserve-id")
+        ))
+        let persistedUntagged = ChatMessage(
+            id: "msg-untagged-new", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "完整回复：" + longTail,
+            timestamp: HCISO8601.fractional.string(from: baseNow.addingTimeInterval(2)),
+            isFromMe: true, sourceKind: "sdk_final"
+        )
+        SocketEventProjector(store: storeRunIdPreserve).reconcileLatestMessagesPage(fresh: [persistedUntagged], hasMore: false, for: key)
+        storeRunIdPreserve.applyCommittedSocketEvent(.runFinished(chatJid: key, runId: "run-preserve-id"))
+        #expect(storeRunIdPreserve.messagesBySessionKey[key]?.map(\.id) == ["msg-untagged-new"])
+        #expect(storeRunIdPreserve.messagesBySessionKey[key]?.first?.deliveryRunId == "run-preserve-id")
+
+        let storeRevisedRun = try makeStore(now: { baseNow })
+        storeRevisedRun.applyCommittedSocketEvent(.runStarted(chatJid: key, runId: "run-revised"))
+        storeRevisedRun.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "tool_use_start", toolUseId: "tu-rev", toolName: "Read", runId: "run-revised")
+        ))
+        storeRevisedRun.applyCommittedSocketEvent(.streamEvent(
+            chatJid: key,
+            payload: StreamEventPayload(eventType: "text_delta", text: "草稿正文被服务端最终修订为更短文本", runId: "run-revised")
+        ))
+        let revisedPersisted = ChatMessage(
+            id: "msg-revised", chatJid: key, sender: "assistant", senderName: "HappyClaw",
+            content: "精简终稿",
+            timestamp: HCISO8601.fractional.string(from: baseNow.addingTimeInterval(2)),
+            isFromMe: true, deliveryRunId: "run-revised", sourceKind: "sdk_final"
+        )
+        SocketEventProjector(store: storeRevisedRun).reconcileLatestMessagesPage(fresh: [revisedPersisted], hasMore: false, for: key)
+        storeRevisedRun.applyCommittedSocketEvent(.runFinished(chatJid: key, runId: "run-revised"))
+        #expect(storeRevisedRun.messagesBySessionKey[key]?.map(\.id) == ["msg-revised"])
+        #expect(storeRevisedRun.messagesBySessionKey[key]?.first?.steps?.first?.toolUseId == "tu-rev")
     }
 }

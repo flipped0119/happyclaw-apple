@@ -185,26 +185,28 @@ extension SocketEventProjector {
         }
         let normalizedRun = Self.normalizedRunId(runId)
         let lastUserIndex = messages.lastIndex(where: { !$0.isFromMe }) ?? -1
-        let tailCandidates: [(idx: Int, msg: ChatMessage, trimmedContent: String)] = messages.indices.compactMap { idx in
+        let tailPersisted: [(idx: Int, msg: ChatMessage, trimmedContent: String)] = messages.indices.compactMap { idx in
             guard idx > lastUserIndex else { return nil }
             let msg = messages[idx]
             guard msg.isFromMe, !msg.isSystemMessage, !msg.id.hasPrefix("reply-"),
                   ChatMessageReconciler.isTerminalAssistantSourceKind(msg.sourceKind),
                   msg.sourceKind != "scheduled_task_result" else { return nil }
             let pTrimmed = msg.content.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard pTrimmed.count >= trimmed.count else { return nil }
             return (idx, msg, pTrimmed)
         }
-        guard !tailCandidates.isEmpty else { return nil }
+        guard !tailPersisted.isEmpty else { return nil }
 
-        // 1. Deterministic `deliveryRunId` match always takes precedence over untagged text fallback.
+        // 1. Deterministic `deliveryRunId` match always takes precedence over untagged text fallback,
+        //    even when server finalization revised or shortened the final persisted text.
         if let normalizedRun,
-           let exactRunMatch = tailCandidates.last(where: { candidate in
+           let exactRunMatch = tailPersisted.last(where: { candidate in
                Self.normalizedRunId(candidate.msg.deliveryRunId) == normalizedRun
-                   && ChatMessageReconciler.isPartialStreamMatch(trimmed, of: candidate.trimmedContent)
            }) {
             return exactRunMatch.idx
         }
+
+        let tailCandidates = tailPersisted.filter { $0.trimmedContent.count >= trimmed.count }
+        guard !tailCandidates.isEmpty else { return nil }
 
         let baseline = store.sharedData.threadLedger.preRunPersistedBaselineBySessionKey[key]
         let activeRunId = effectiveActiveRunId(for: key)
@@ -291,8 +293,16 @@ extension SocketEventProjector {
             if store.unmatchedAssistantMessageIdBySessionKey[key] == messages[idx].id {
                 store.unmatchedAssistantMessageIdBySessionKey[key] = nil
             }
-            if !steps.isEmpty, messages[idx].steps?.isEmpty ?? true {
-                messages[idx] = messages[idx].with { $0.steps = steps }
+            let needsSteps = !steps.isEmpty && (messages[idx].steps?.isEmpty ?? true)
+            let resolvedRun = Self.normalizedRunId(runId)
+            let needsRunId = !allowPreExistingPersisted
+                && resolvedRun != nil
+                && Self.normalizedRunId(messages[idx].deliveryRunId) == nil
+            if needsSteps || needsRunId {
+                messages[idx] = messages[idx].with {
+                    if needsSteps { $0.steps = steps }
+                    if needsRunId { $0.deliveryRunId = resolvedRun }
+                }
                 store.messagesBySessionKey[key] = messages
                 store.schedulePersistCachedMessages(for: key)
             }
