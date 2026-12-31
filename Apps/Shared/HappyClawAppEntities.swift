@@ -2,9 +2,11 @@ import AppIntents
 import CoreSpotlight
 import Foundation
 import HappyClawCore
+import HappyClawDiagnostics
 import HappyClawFeatures
 import HappyClawFeatureSupport
 import HappyClawKit
+import HappyClawSession
 
 // MARK: - Workspace Entity
 
@@ -397,6 +399,176 @@ struct HCSessionEntityQuery: EntityStringQuery, Sendable {
     }
 }
 
+// MARK: - Fail-Closed Spotlight Entity Indexing & Security Invalidation
+
+/// Serializes Spotlight AppEntity writes and purges behind a monotonic invalidation epoch so App Lock
+/// activation/enablement, sign-out, and account switches always wipe persisted Spotlight entries and
+/// prevent any in-flight reindex from repopulating invalidated data.
+@MainActor
+final class HCSpotlightEntityIndexCoordinator {
+    static let shared = HCSpotlightEntityIndexCoordinator()
+
+    struct AccountBinding: Equatable, Sendable {
+        let accountID: AccountSessionID
+        let identityGeneration: UUID
+    }
+
+    struct Driver: Sendable {
+        var indexWorkspaces: @Sendable ([HCWorkspaceAppEntity]) async throws -> Void
+        var indexSessions: @Sendable ([HCSessionAppEntity]) async throws -> Void
+        var deleteAll: @Sendable () async throws -> Void
+
+        static let live = Driver(
+            indexWorkspaces: { entities in
+                try await CSSearchableIndex.default().indexAppEntities(entities)
+            },
+            indexSessions: { entities in
+                try await CSSearchableIndex.default().indexAppEntities(entities)
+            },
+            deleteAll: {
+                try await CSSearchableIndex.default().deleteAllSearchableItems()
+            }
+        )
+    }
+
+    private let driver: Driver
+    private var invalidationEpoch: UInt64 = 0
+    private var serializedTail: Task<Void, Never>?
+
+    init(driver: Driver = .live) {
+        self.driver = driver
+    }
+
+    /// Returns the authorized account binding only when unlocked, App Lock is disabled (matching
+    /// widget plaintext redaction policy), and an active connected `AccountSession` is mounted.
+    static func captureAuthorizedBinding(
+        in environment: AppEnvironment?,
+        appLock: AppLockCoordinator
+    ) -> AccountBinding? {
+        guard !appLock.effectiveIsLocked,
+              !appLock.isEnabled,
+              let session = environment?.currentSession,
+              !session.isClosed,
+              case .connected = session.store.connectionState else {
+            return nil
+        }
+        return AccountBinding(accountID: session.id, identityGeneration: session.identityGeneration)
+    }
+
+    /// Advances the local invalidation epoch synchronously and queues a serialized Spotlight purge
+    /// after any in-flight write, guaranteeing no stale or locked entries survive.
+    @discardableResult
+    func invalidate() -> Task<Void, Never> {
+        invalidationEpoch &+= 1
+        let driver = self.driver
+        let previous = serializedTail
+        let task = Task { @MainActor in
+            await previous?.value
+            do {
+                try await driver.deleteAll()
+            } catch {
+                HCDiagnosticSink.record(
+                    category: .app,
+                    level: .warning,
+                    title: "Spotlight entity index invalidation failed",
+                    detail: error.localizedDescription
+                )
+            }
+        }
+        serializedTail = task
+        return task
+    }
+
+    func reindexWorkspaces(
+        identifiers: [HCWorkspaceAppEntity.ID]? = nil,
+        in environment: AppEnvironment? = AppEnvironment.active,
+        appLock: AppLockCoordinator = .shared
+    ) async throws {
+        try await enqueueReindex(
+            in: environment,
+            appLock: appLock,
+            snapshot: { env, lock in
+                if let identifiers {
+                    return HCWorkspaceEntityQuery.resolveEntities(for: identifiers, in: env, appLock: lock)
+                }
+                return HCWorkspaceEntityQuery.snapshotEntities(in: env, appLock: lock)
+            },
+            write: driver.indexWorkspaces
+        )
+    }
+
+    func reindexSessions(
+        identifiers: [HCSessionAppEntity.ID]? = nil,
+        in environment: AppEnvironment? = AppEnvironment.active,
+        appLock: AppLockCoordinator = .shared
+    ) async throws {
+        try await enqueueReindex(
+            in: environment,
+            appLock: appLock,
+            snapshot: { env, lock in
+                if let identifiers {
+                    return HCSessionEntityQuery.resolveEntities(for: identifiers, in: env, appLock: lock)
+                }
+                return HCSessionEntityQuery.snapshotEntities(in: env, appLock: lock)
+            },
+            write: driver.indexSessions
+        )
+    }
+
+    /// Waits for all queued Spotlight operations to settle (used by tests).
+    func drainPendingOperations() async {
+        while let tail = serializedTail {
+            await tail.value
+            if serializedTail == nil || serializedTail == tail {
+                break
+            }
+        }
+    }
+
+    private func enqueueReindex<Entity: Sendable>(
+        in environment: AppEnvironment?,
+        appLock: AppLockCoordinator,
+        snapshot: @MainActor (AppEnvironment?, AppLockCoordinator) -> [Entity],
+        write: @escaping @Sendable ([Entity]) async throws -> Void
+    ) async throws {
+        guard let initialBinding = Self.captureAuthorizedBinding(in: environment, appLock: appLock) else {
+            await invalidate().value
+            return
+        }
+        let expectedEpoch = invalidationEpoch
+        let expectedBridgeGeneration = HCSpotlightIndexBridge.invalidationGeneration
+        let entities = snapshot(environment, appLock)
+        guard !entities.isEmpty else { return }
+
+        let driver = self.driver
+        let previous = serializedTail
+        let operation = Task<Void, Error> { @MainActor [weak self, weak environment, weak appLock] in
+            await previous?.value
+            guard let self,
+                  self.invalidationEpoch == expectedEpoch,
+                  HCSpotlightIndexBridge.invalidationGeneration == expectedBridgeGeneration,
+                  let appLock,
+                  let currentBinding = Self.captureAuthorizedBinding(in: environment, appLock: appLock),
+                  currentBinding == initialBinding else {
+                return
+            }
+            try await write(entities)
+            // Defense in depth: if an invalidation or binding shift happened while suspended in
+            // CoreSpotlight XPC (even before a host invalidator was registered), purge immediately.
+            let stillValid = self.invalidationEpoch == expectedEpoch
+                && HCSpotlightIndexBridge.invalidationGeneration == expectedBridgeGeneration
+                && Self.captureAuthorizedBinding(in: environment, appLock: appLock) == initialBinding
+            if !stillValid {
+                try? await driver.deleteAll()
+            }
+        }
+        serializedTail = Task { @MainActor in
+            _ = try? await operation.value
+        }
+        try await operation.value
+    }
+}
+
 // MARK: - iOS / macOS 27 Cross-Device Identity, Ownership & System Reindexing
 
 #if compiler(>=6.4)
@@ -432,19 +604,13 @@ extension HCWorkspaceEntityQuery: IndexedEntityQuery {
         for identifiers: [HCWorkspaceAppEntity.ID],
         indexDescription: CSSearchableIndexDescription
     ) async throws {
-        let matched = try await entities(for: identifiers)
-        guard !matched.isEmpty else { return }
-        try await CSSearchableIndex.default().indexAppEntities(matched)
+        try await HCSpotlightEntityIndexCoordinator.shared.reindexWorkspaces(identifiers: identifiers)
     }
 
     func reindexAllEntities(
         indexDescription: CSSearchableIndexDescription
     ) async throws {
-        let all = await MainActor.run {
-            Self.snapshotEntities(in: AppEnvironment.active, appLock: .shared)
-        }
-        guard !all.isEmpty else { return }
-        try await CSSearchableIndex.default().indexAppEntities(all)
+        try await HCSpotlightEntityIndexCoordinator.shared.reindexWorkspaces(identifiers: nil)
     }
 }
 
@@ -454,19 +620,13 @@ extension HCSessionEntityQuery: IndexedEntityQuery {
         for identifiers: [HCSessionAppEntity.ID],
         indexDescription: CSSearchableIndexDescription
     ) async throws {
-        let matched = try await entities(for: identifiers)
-        guard !matched.isEmpty else { return }
-        try await CSSearchableIndex.default().indexAppEntities(matched)
+        try await HCSpotlightEntityIndexCoordinator.shared.reindexSessions(identifiers: identifiers)
     }
 
     func reindexAllEntities(
         indexDescription: CSSearchableIndexDescription
     ) async throws {
-        let all = await MainActor.run {
-            Self.snapshotEntities(in: AppEnvironment.active, appLock: .shared)
-        }
-        guard !all.isEmpty else { return }
-        try await CSSearchableIndex.default().indexAppEntities(all)
+        try await HCSpotlightEntityIndexCoordinator.shared.reindexSessions(identifiers: nil)
     }
 }
 #endif

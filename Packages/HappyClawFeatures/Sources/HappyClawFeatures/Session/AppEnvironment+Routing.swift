@@ -16,6 +16,7 @@ extension AppEnvironment {
         send: Bool = false,
         appLock: AppLockCoordinator? = nil,
         expectedAccountID: AccountSessionID? = nil,
+        expectedIdentityGeneration: UUID? = nil,
         trigger: HCSystemRouteTrigger? = nil,
         maxWaitIterations: Int = 100,
         waitStep: @MainActor () async throws -> Void = { try await Task.sleep(for: .milliseconds(100)) }
@@ -25,7 +26,9 @@ extension AppEnvironment {
         let waitingForDeferredRestore = expectedAccountID == nil && currentSession == nil && awaitingProtectedData
         var boundAccountID = expectedAccountID ?? currentSession?.id
         let boundIdentityGeneration: UUID?
-        if let initial = currentSession, initial.state != .restoring,
+        if let expectedIdentityGeneration {
+            boundIdentityGeneration = expectedIdentityGeneration
+        } else if let initial = currentSession, initial.state != .restoring,
            case .connected = initial.store.connectionState, initial.ownershipState != .unverifiedRestoring {
             boundIdentityGeneration = initial.identityGeneration
         } else {

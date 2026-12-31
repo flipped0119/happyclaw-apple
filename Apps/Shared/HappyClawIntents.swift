@@ -1,4 +1,5 @@
 import AppIntents
+import Foundation
 import HappyClawCore
 import HappyClawFeatures
 import HappyClawFeatureSupport
@@ -14,6 +15,7 @@ enum HappyClawIntentRouter {
         appLock: AppLockCoordinator? = nil,
         environment explicitEnvironment: AppEnvironment? = nil,
         expectedAccountID: AccountSessionID? = nil,
+        expectedIdentityGeneration: UUID? = nil,
         trigger: HCSystemRouteTrigger? = nil
     ) async throws {
         let appLock = appLock ?? .shared
@@ -22,7 +24,12 @@ enum HappyClawIntentRouter {
             throw IntentFailure.unavailable
         }
         switch await environment.executeIntentRoute(
-            route, send: send, appLock: appLock, expectedAccountID: expectedAccountID, trigger: trigger
+            route,
+            send: send,
+            appLock: appLock,
+            expectedAccountID: expectedAccountID,
+            expectedIdentityGeneration: expectedIdentityGeneration,
+            trigger: trigger
         ) {
         case .succeeded: return
         case .appLocked: throw IntentFailure.appLocked
@@ -30,7 +37,7 @@ enum HappyClawIntentRouter {
         }
     }
 
-    enum IntentFailure: Error, CustomLocalizedStringResourceConvertible {
+    enum IntentFailure: Error, Equatable, CustomLocalizedStringResourceConvertible {
         case unavailable
         case appLocked
         var localizedStringResource: LocalizedStringResource {
@@ -61,23 +68,135 @@ struct StartHappyClawTask: AppIntent {
         self.newSession = newSession
     }
 
+    struct AccountBinding: Equatable, Sendable {
+        let accountID: AccountSessionID
+        let identityGeneration: UUID?
+    }
+
+    enum PreflightDecision: Equatable, Sendable {
+        case executeImmediately(binding: AccountBinding?)
+        case continueInForeground(
+            failure: HappyClawIntentRouter.IntentFailure,
+            binding: AccountBinding?
+        )
+        case failImmediately(HappyClawIntentRouter.IntentFailure)
+    }
+
+    @MainActor
+    static func captureAccountBinding(in environment: AppEnvironment?) -> AccountBinding? {
+        guard let session = environment?.currentSession else { return nil }
+        let isUnverifiedRestore = session.state == .restoring
+            || (!session.isEphemeral && session.ownershipState == .unverifiedRestoring)
+        let generation = isUnverifiedRestore ? nil : session.identityGeneration
+        return AccountBinding(accountID: session.id, identityGeneration: generation)
+    }
+
+    /// Evaluates whether foreground continuation is required BEFORE any side-effecting send runs,
+    /// and pins the initiating account identity so continuation can never cross accounts or replay
+    /// a partially executed send.
+    @MainActor
+    static func evaluatePreflight(
+        isForeground: Bool,
+        environment: AppEnvironment?,
+        appLock: AppLockCoordinator
+    ) -> PreflightDecision {
+        let binding = captureAccountBinding(in: environment)
+
+        if appLock.effectiveIsLocked {
+            return isForeground
+                ? .failImmediately(.appLocked)
+                : .continueInForeground(failure: .appLocked, binding: binding)
+        }
+
+        guard let environment else {
+            return isForeground
+                ? .failImmediately(.unavailable)
+                : .continueInForeground(failure: .unavailable, binding: nil)
+        }
+
+        if let session = environment.currentSession {
+            if session.isClosed {
+                return .failImmediately(.unavailable)
+            }
+            switch session.store.connectionState {
+            case .connected, .authenticating:
+                return .executeImmediately(binding: binding)
+            case .signedOut:
+                if session.state == .restoring {
+                    return .executeImmediately(binding: binding)
+                }
+                return isForeground
+                    ? .failImmediately(.unavailable)
+                    : .continueInForeground(failure: .unavailable, binding: binding)
+            }
+        }
+
+        if environment.awaitingProtectedData {
+            return isForeground
+                ? .failImmediately(.unavailable)
+                : .continueInForeground(failure: .unavailable, binding: nil)
+        }
+
+        return .failImmediately(.unavailable)
+    }
+
+    @MainActor
+    static func executeWithContinuation(
+        route: HCSystemRoute,
+        isForeground: Bool,
+        canContinueInForeground: Bool,
+        environment: AppEnvironment? = AppEnvironment.active,
+        appLock: AppLockCoordinator = .shared,
+        requestForegroundContinuation: @MainActor (IntentDialog) async throws -> Void,
+        throwNeedsForeground: @MainActor (IntentDialog) throws -> Never,
+        runRoute: @MainActor (HCSystemRoute, AccountSessionID?, UUID?) async throws -> Void
+    ) async throws {
+        let decision = evaluatePreflight(
+            isForeground: isForeground,
+            environment: environment,
+            appLock: appLock
+        )
+        let pinnedBinding: AccountBinding?
+        switch decision {
+        case let .failImmediately(failure):
+            throw failure
+        case let .executeImmediately(binding):
+            pinnedBinding = binding
+        case let .continueInForeground(failure, binding):
+            let dialog = foregroundContinuationDialog(for: failure)
+            guard canContinueInForeground else {
+                try throwNeedsForeground(dialog)
+            }
+            try await requestForegroundContinuation(dialog)
+            pinnedBinding = binding
+        }
+        // Execute the send AT MOST ONCE against the pinned account binding. Any mid-flight failure
+        // (after session creation or message enqueue may have started) is never automatically replayed.
+        try await runRoute(route, pinnedBinding?.accountID, pinnedBinding?.identityGeneration)
+    }
+
     @MainActor func perform() async throws -> some IntentResult {
         let route = HCSystemRoute.newTask(workspace: workspace, prompt: prompt, newSession: newSession)
-        do {
-            try await HappyClawIntentRouter.run(route, send: true)
-            return .result()
-        } catch let failure as HappyClawIntentRouter.IntentFailure {
-            guard systemContext.currentMode != .foreground else {
-                throw failure
-            }
-            let dialog = Self.foregroundContinuationDialog(for: failure)
-            guard systemContext.currentMode.canContinueInForeground else {
+        try await Self.executeWithContinuation(
+            route: route,
+            isForeground: systemContext.currentMode == .foreground,
+            canContinueInForeground: systemContext.currentMode.canContinueInForeground,
+            requestForegroundContinuation: { dialog in
+                try await continueInForeground(dialog, alwaysConfirm: false)
+            },
+            throwNeedsForeground: { dialog in
                 throw needsToContinueInForegroundError(dialog, alwaysConfirm: false)
+            },
+            runRoute: { route, expectedAccountID, expectedIdentityGeneration in
+                try await HappyClawIntentRouter.run(
+                    route,
+                    send: true,
+                    expectedAccountID: expectedAccountID,
+                    expectedIdentityGeneration: expectedIdentityGeneration
+                )
             }
-            try await continueInForeground(dialog, alwaysConfirm: false)
-            try await HappyClawIntentRouter.run(route, send: true)
-            return .result()
-        }
+        )
+        return .result()
     }
 
     static func foregroundContinuationDialog(for failure: HappyClawIntentRouter.IntentFailure) -> IntentDialog {

@@ -4,6 +4,7 @@ import HappyClawCore
 import HappyClawFeatures
 import HappyClawFeatureSupport
 import HappyClawKit
+import HappyClawSession
 import Testing
 @testable import HappyClaw
 
@@ -282,6 +283,263 @@ struct HappyClawAppIntents27Tests {
         #expect(locked.actionableCount == 0)
         #expect(locked.totalCount == 0)
         #expect(locked.topItems.isEmpty)
+
+        _ = fixture.environment.closeCurrentSession(reason: .signOut())
+    }
+
+    // MARK: - Spotlight Invalidation & In-Flight Reindex Fence
+
+    private final class SpotlightRecorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _events: [String] = []
+        private var writeStarted = false
+        private var releaseRequested = false
+        private var writeStartedContinuation: CheckedContinuation<Void, Never>?
+        private var releaseWriteContinuation: CheckedContinuation<Void, Never>?
+        private var shouldSuspendNextWrite = false
+
+        var events: [String] {
+            lock.withLock { _events }
+        }
+
+        func armSuspendNextWrite() {
+            lock.withLock {
+                shouldSuspendNextWrite = true
+                writeStarted = false
+                releaseRequested = false
+            }
+        }
+
+        func record(_ event: String) {
+            lock.withLock { _events.append(event) }
+        }
+
+        func waitUntilWriteStarts() async {
+            await withCheckedContinuation { continuation in
+                let alreadyStarted: Bool = lock.withLock {
+                    if writeStarted {
+                        return true
+                    }
+                    writeStartedContinuation = continuation
+                    return false
+                }
+                if alreadyStarted {
+                    continuation.resume()
+                }
+            }
+        }
+
+        func releaseSuspendedWrite() {
+            let cont: CheckedContinuation<Void, Never>? = lock.withLock {
+                releaseRequested = true
+                let c = releaseWriteContinuation
+                releaseWriteContinuation = nil
+                return c
+            }
+            cont?.resume()
+        }
+
+        func performWorkspaceWrite(count: Int) async {
+            let shouldSuspend: Bool = lock.withLock {
+                _events.append("indexWorkspaces:\(count)")
+                let flag = shouldSuspendNextWrite
+                shouldSuspendNextWrite = false
+                return flag
+            }
+            guard shouldSuspend else { return }
+            let started: CheckedContinuation<Void, Never>? = lock.withLock {
+                writeStarted = true
+                let c = writeStartedContinuation
+                writeStartedContinuation = nil
+                return c
+            }
+            started?.resume()
+            await withCheckedContinuation { continuation in
+                let alreadyReleased: Bool = lock.withLock {
+                    if releaseRequested {
+                        return true
+                    }
+                    releaseWriteContinuation = continuation
+                    return false
+                }
+                if alreadyReleased {
+                    continuation.resume()
+                }
+            }
+        }
+    }
+
+    @Test("Spotlight 索引在锁屏/登出/切换账号时清空，且在途写入不会覆盖已失效状态")
+    func spotlightIndexInvalidatesOnSecurityTransitionsAndPreventsStaleInFlightWrite() async throws {
+        let fixture = try makeIsolatedFixture()
+        defer { fixture.defaults.removePersistentDomain(forName: fixture.suiteName) }
+
+        let recorder = SpotlightRecorder()
+        let coordinator = HCSpotlightEntityIndexCoordinator(
+            driver: .init(
+                indexWorkspaces: { entities in
+                    await recorder.performWorkspaceWrite(count: entities.count)
+                },
+                indexSessions: { entities in
+                    recorder.record("indexSessions:\(entities.count)")
+                },
+                deleteAll: {
+                    recorder.record("deleteAll")
+                }
+            )
+        )
+
+        // 1. Signed-out reindex must fail closed and purge stale Spotlight entries.
+        try await coordinator.reindexWorkspaces(in: fixture.environment, appLock: fixture.appLock)
+        #expect(recorder.events == ["deleteAll"])
+
+        // 2. Connected unlocked session (App Lock disabled) indexes normally.
+        _ = fixture.environment.enterDemoSession()
+        try await coordinator.reindexWorkspaces(in: fixture.environment, appLock: fixture.appLock)
+        #expect(recorder.events.count == 2)
+        #expect(recorder.events[1].hasPrefix("indexWorkspaces:"))
+
+        // 3. In-flight reindex suspended while account signs out/invalidates must end with deleteAll,
+        //    and a queued stale reindex behind it must be skipped without writing.
+        recorder.armSuspendNextWrite()
+        let inFlight = Task { @MainActor in
+            try await coordinator.reindexWorkspaces(in: fixture.environment, appLock: fixture.appLock)
+        }
+        await recorder.waitUntilWriteStarts()
+
+        let queuedReindex = Task { @MainActor in
+            try await coordinator.reindexSessions(in: fixture.environment, appLock: fixture.appLock)
+        }
+        let genBeforeClose = HCSpotlightIndexBridge.invalidationGeneration
+        _ = fixture.environment.closeCurrentSession(reason: .signOut())
+        #expect(HCSpotlightIndexBridge.invalidationGeneration > genBeforeClose)
+        coordinator.invalidate()
+
+        recorder.releaseSuspendedWrite()
+        try await inFlight.value
+        try await queuedReindex.value
+        await coordinator.drainPendingOperations()
+
+        #expect(recorder.events.last == "deleteAll")
+        #expect(!recorder.events.contains(where: { $0.hasPrefix("indexSessions:") }))
+
+        // 4. Enabling App Lock blocks persistent Spotlight indexing and purges existing entries.
+        _ = fixture.environment.enterDemoSession()
+        let enabled = await fixture.appLock.setEnabled(true)
+        try #require(enabled)
+        let eventsBeforeLockedReindex = recorder.events.count
+        try await coordinator.reindexSessions(in: fixture.environment, appLock: fixture.appLock)
+        #expect(recorder.events.count == eventsBeforeLockedReindex + 1)
+        #expect(recorder.events.last == "deleteAll")
+
+        // 5. Account switch via replaceSession advances Spotlight invalidation bridge generation.
+        let genBeforeSwitch = HCSpotlightIndexBridge.invalidationGeneration
+        _ = fixture.environment.replaceSession(reason: .switchAccount)
+        #expect(HCSpotlightIndexBridge.invalidationGeneration > genBeforeSwitch)
+
+        _ = fixture.environment.closeCurrentSession(reason: .signOut())
+    }
+
+    // MARK: - Foreground Continuation Account Binding & Single-Shot Send Safety
+
+    @Test("StartHappyClawTask 前台续跑锁定原账号身份且绝不自动重放已启动的发送")
+    func startHappyClawTaskPinsAccountIdentityAndNeverReplaysMidFlightFailure() async throws {
+        let fixture = try makeIsolatedFixture()
+        defer { fixture.defaults.removePersistentDomain(forName: fixture.suiteName) }
+
+        // 1. Signed-out environment fails closed immediately without foreground auto-replay.
+        #expect(
+            StartHappyClawTask.evaluatePreflight(
+                isForeground: false,
+                environment: fixture.environment,
+                appLock: fixture.appLock
+            ) == .failImmediately(.unavailable)
+        )
+
+        // 2. Locked background session pins Account A across continueInForeground;
+        //    switching to Account B during continuation must reject instead of dispatching to B.
+        let accountA = fixture.environment.enterDemoSession()
+        let expectedID = accountA.id
+        let expectedGen = accountA.identityGeneration
+        let enabled = await fixture.appLock.setEnabled(true)
+        try #require(enabled)
+        fixture.appLock.lockIfEnabled()
+
+        var continuationCount = 0
+        var runAttempts = 0
+        var observedAccountID: AccountSessionID?
+        var observedIdentityGen: UUID?
+
+        let route = HCSystemRoute.newTask(workspace: "HappyClaw Home", prompt: "测试任务", newSession: true)
+        do {
+            try await StartHappyClawTask.executeWithContinuation(
+                route: route,
+                isForeground: false,
+                canContinueInForeground: true,
+                environment: fixture.environment,
+                appLock: fixture.appLock,
+                requestForegroundContinuation: { _ in
+                    continuationCount += 1
+                    await fixture.appLock.unlock()
+                    // User switches from Account A to Account B before continuation resumes.
+                    _ = fixture.environment.enterDemoSession()
+                },
+                throwNeedsForeground: { _ in
+                    throw HappyClawIntentRouter.IntentFailure.appLocked
+                },
+                runRoute: { route, accountID, identityGen in
+                    runAttempts += 1
+                    observedAccountID = accountID
+                    observedIdentityGen = identityGen
+                    try await HappyClawIntentRouter.run(
+                        route,
+                        send: true,
+                        appLock: fixture.appLock,
+                        environment: fixture.environment,
+                        expectedAccountID: accountID,
+                        expectedIdentityGeneration: identityGen
+                    )
+                }
+            )
+            Issue.record("Expected cross-account foreground continuation to be rejected")
+        } catch let failure as HappyClawIntentRouter.IntentFailure {
+            #expect(failure == .unavailable)
+        }
+        #expect(continuationCount == 1)
+        #expect(runAttempts == 1)
+        #expect(observedAccountID == expectedID)
+        #expect(observedIdentityGen == expectedGen)
+
+        // 3. Connected background session that fails mid-flight MUST NOT trigger continueInForeground
+        //    or replay a second send attempt.
+        for simulatedFailure in [HappyClawIntentRouter.IntentFailure.unavailable, .appLocked] {
+            var midFlightContinuations = 0
+            var midFlightRuns = 0
+            do {
+                try await StartHappyClawTask.executeWithContinuation(
+                    route: route,
+                    isForeground: false,
+                    canContinueInForeground: true,
+                    environment: fixture.environment,
+                    appLock: fixture.appLock,
+                    requestForegroundContinuation: { _ in
+                        midFlightContinuations += 1
+                    },
+                    throwNeedsForeground: { _ in
+                        throw HappyClawIntentRouter.IntentFailure.appLocked
+                    },
+                    runRoute: { _, _, _ in
+                        midFlightRuns += 1
+                        throw simulatedFailure
+                    }
+                )
+                Issue.record("Expected mid-flight failure \(simulatedFailure) to propagate")
+            } catch let failure as HappyClawIntentRouter.IntentFailure {
+                #expect(failure == simulatedFailure)
+            }
+            #expect(midFlightContinuations == 0)
+            #expect(midFlightRuns == 1)
+        }
 
         _ = fixture.environment.closeCurrentSession(reason: .signOut())
     }

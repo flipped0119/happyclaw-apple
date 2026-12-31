@@ -47,6 +47,12 @@ struct HappyClawMacApp: App {
     init() {
         HCCrashDiagnosticsCenter.shared.install()
         HCDiagnosticsLog.installSharedKitSink()
+        HCSpotlightIndexBridge.registerInvalidator {
+            HCSpotlightEntityIndexCoordinator.shared.invalidate()
+        }
+        if AppLockCoordinator.shared.effectiveIsLocked || AppLockCoordinator.shared.isEnabled {
+            HCSpotlightEntityIndexCoordinator.shared.invalidate()
+        }
         let appEnv = AppEnvironment()
         _environment = State(initialValue: appEnv)
         HappyClawShortcuts.updateAppShortcutParameters()
