@@ -26,12 +26,20 @@ struct CompactChromeScrollAndModelNameTests {
         let hostedSheet = CompactFloatingChromeInputs(preferenceEnabled: true, isCompactWidth: true, isHostedSheet: true)
         #expect(!hostedSheet.isEligible)
 
-        // Launch-scoped classic chrome override disables compact chrome without touching stored preference.
+        // Launch-scoped classic chrome override disables compact chrome only in DEBUG builds
+        // without touching stored preference; release builds always honor storedPreference.
         #expect(HCCompactFloatingChromeLaunchOverride.isPreferenceEnabled(storedPreference: true, arguments: ["--demo"]))
+        #if DEBUG
         #expect(!HCCompactFloatingChromeLaunchOverride.isPreferenceEnabled(
             storedPreference: true,
             arguments: ["--demo", HCCompactFloatingChromeLaunchOverride.classicChromeLaunchArgument]
         ))
+        #else
+        #expect(HCCompactFloatingChromeLaunchOverride.isPreferenceEnabled(
+            storedPreference: true,
+            arguments: ["--demo", HCCompactFloatingChromeLaunchOverride.classicChromeLaunchArgument]
+        ))
+        #endif
         #expect(!HCCompactFloatingChromeLaunchOverride.isPreferenceEnabled(storedPreference: false, arguments: ["--demo"]))
     }
 
@@ -125,6 +133,15 @@ struct CompactChromeScrollAndModelNameTests {
         #expect(CompactContextRingTone.progress(usedPercent: 1) == 0.04)
         #expect(CompactContextRingTone.progress(usedPercent: 50) == 0.50)
         #expect(CompactContextRingTone.progress(usedPercent: 120) == 1.0)
+
+        // Safe Double -> Int clamping must reject NaN/infinite values and clamp out-of-range inputs before Int conversion.
+        #expect(CompactContextRingTone.clampedPercentage(nil) == nil)
+        #expect(CompactContextRingTone.clampedPercentage(.nan) == nil)
+        #expect(CompactContextRingTone.clampedPercentage(.infinity) == nil)
+        #expect(CompactContextRingTone.clampedPercentage(-.infinity) == nil)
+        #expect(CompactContextRingTone.clampedPercentage(-12.4) == 0)
+        #expect(CompactContextRingTone.clampedPercentage(42.6) == 43)
+        #expect(CompactContextRingTone.clampedPercentage(1e30) == 100)
     }
 
     @Test func appearancePreferencesBackwardCompatibleCompactFloatingChromeDefault() throws {

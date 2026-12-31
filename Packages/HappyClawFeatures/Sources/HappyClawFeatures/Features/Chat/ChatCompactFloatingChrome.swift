@@ -206,7 +206,7 @@ struct ChatCompactTopCapsule: View {
     }
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 0) {
             Button {
                 HCHaptics.light()
                 dismiss()
@@ -214,7 +214,7 @@ struct ChatCompactTopCapsule: View {
                 Image(systemName: "chevron.backward")
                     .hcScaledFont(size: 16, weight: .semibold)
                     .foregroundStyle(palette.textPrimary)
-                    .frame(width: 36, height: 36)
+                    .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -230,8 +230,7 @@ struct ChatCompactTopCapsule: View {
             )
             .accessibilityIdentifier("compact-floating-more")
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 4)
+        .padding(.horizontal, 2)
         .frame(minHeight: HCComposerHitTarget.minimum)
         .hcLiquidGlass(in: Capsule(), interactive: false)
         .overlay(Capsule().strokeBorder(strokeColor, lineWidth: 0.75))
@@ -264,7 +263,7 @@ private struct ChatCompactContextRingButton: View {
 
     var body: some View {
         let usage = scene.activeContextUsage
-        let usedPercent = usage?.percentage.map { min(100, max(0, Int($0.rounded()))) }
+        let usedPercent = CompactContextRingTone.clampedPercentage(usage?.percentage)
         let isConnected = store.wsConnected
         let isRunning = scene.isActiveSessionRunning
 
@@ -311,6 +310,7 @@ private struct ChatCompactContextRingButton: View {
             }
             .dynamicTypeSize(...DynamicTypeSize.xxLarge)
             .frame(width: 34, height: 34)
+            .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -391,7 +391,7 @@ struct ChatCompactBottomCluster: View {
 
                 // Pure floating pill: strictly Attachment `+` menu and Compose expand icon.
                 // Voice and phone controls are strictly excluded (FLP-463).
-                HStack(spacing: 4) {
+                HStack(spacing: 0) {
                     Menu {
                         if scene.selectedWorkspace != nil {
                             Button {
@@ -427,7 +427,7 @@ struct ChatCompactBottomCluster: View {
                         Image(systemName: "plus")
                             .hcScaledFont(size: 18, weight: .medium)
                             .foregroundStyle(palette.textPrimary)
-                            .frame(width: 38, height: 36)
+                            .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
                             .contentShape(Circle())
                     }
                     .hcQuietMenu()
@@ -442,11 +442,12 @@ struct ChatCompactBottomCluster: View {
                             Image(systemName: "square.and.pencil")
                                 .hcScaledFont(size: 16, weight: .semibold)
                                 .foregroundStyle(isRunning ? palette.accent : palette.textPrimary)
-                                .frame(width: 38, height: 36)
+                                .frame(width: 36, height: 36)
                                 .background(
                                     Circle()
                                         .fill(isRunning ? palette.accent.opacity(palette.isDark ? 0.22 : 0.14) : Color.clear)
                                 )
+                                .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
                                 .contentShape(Circle())
 
                             if queuedCount > 0 {
@@ -457,7 +458,7 @@ struct ChatCompactBottomCluster: View {
                                     .padding(.horizontal, 4)
                                     .frame(minWidth: 16, minHeight: 16)
                                     .background(palette.accent, in: Capsule())
-                                    .offset(x: 2, y: -2)
+                                    .offset(x: -2, y: 2)
                                     .allowsHitTesting(false)
                             }
                         }
@@ -466,8 +467,7 @@ struct ChatCompactBottomCluster: View {
                     .accessibilityLabel(isRunning ? "展开输入框追问或插队" : "展开输入框撰写消息")
                     .accessibilityIdentifier("compact-floating-compose")
                 }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 4)
+                .padding(.horizontal, 2)
                 .frame(minHeight: HCComposerHitTarget.minimum)
                 .hcLiquidGlass(in: Capsule(), interactive: false)
                 .overlay(Capsule().strokeBorder(strokeColor, lineWidth: 0.75))

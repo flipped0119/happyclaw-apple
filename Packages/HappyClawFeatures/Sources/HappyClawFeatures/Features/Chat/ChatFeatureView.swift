@@ -455,10 +455,10 @@ struct ChatMoreActionsMenu: View {
             Divider()
 
             Button(action: onOpenInspector) {
-                if let usage = scene.activeContextUsage, let pct = usage.percentage {
+                if let pct = CompactContextRingTone.clampedPercentage(scene.activeContextUsage?.percentage) {
                     Label {
                         Text("会话详情")
-                        Text("上下文已用 \(Int(pct.rounded()))%")
+                        Text("上下文已用 \(pct)%")
                     } icon: {
                         Image(systemName: "info.circle")
                     }
@@ -534,7 +534,7 @@ struct ChatMoreActionsMenu: View {
                 Image(systemName: "ellipsis")
                     .hcScaledFont(size: 16, weight: .semibold)
                     .foregroundStyle(palette.textPrimary)
-                    .frame(width: 34, height: 34)
+                    .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
                     .contentShape(Circle())
             } else {
                 Image(systemName: "ellipsis.circle")

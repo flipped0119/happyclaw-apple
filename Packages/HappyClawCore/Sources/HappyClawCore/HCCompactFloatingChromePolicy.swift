@@ -17,6 +17,13 @@ public enum CompactContextRingTone: Equatable, Sendable {
         return .normal
     }
 
+    /// Safely clamps an optional floating-point percentage to `0...100` before `Int` conversion,
+    /// returning `nil` for `nil`, `NaN`, or infinite values so malformed server payloads never trap.
+    public static func clampedPercentage(_ raw: Double?) -> Int? {
+        guard let raw, raw.isFinite else { return nil }
+        return Int(min(100.0, max(0.0, raw)).rounded())
+    }
+
     /// Clamped 0…1 sweep for the circular progress arc; any positive usage draws a minimal visible arc.
     public static func progress(usedPercent: Int) -> Double {
         let clamped = min(100, max(0, usedPercent))

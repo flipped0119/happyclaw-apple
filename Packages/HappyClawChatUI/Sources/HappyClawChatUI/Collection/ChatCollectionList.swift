@@ -439,6 +439,9 @@ public struct ChatCollectionCallbacks {
     public var onUserVerticalDrag: ((CGFloat, Bool) -> Void)? = nil
     /// Reports when the `loadOlder` sentinel row moves off screen so upward paging quota resets.
     public var loadOlderDidDisappear: (() -> Void)? = nil
+    /// Reports when distance from the newest edge crosses `HCChatScrollRecoveryPolicy.streamingGlanceThreshold`
+    /// even if the coarse bottom bucket did not change.
+    public var streamingGlanceThresholdCrossed: (() -> Void)? = nil
 
     public init(
         scrollPhaseChanged: @escaping (HCChatScrollPolicy.ScrollPhaseKind, HCChatScrollPolicy.ScrollPhaseKind) -> Void,
@@ -449,7 +452,8 @@ public struct ChatCollectionCallbacks {
         resignComposerOnTap: @escaping () -> Bool,
         collectionViewDidAttach: ((ChatMessageCollectionView) -> Void)? = nil,
         onUserVerticalDrag: ((CGFloat, Bool) -> Void)? = nil,
-        loadOlderDidDisappear: (() -> Void)? = nil
+        loadOlderDidDisappear: (() -> Void)? = nil,
+        streamingGlanceThresholdCrossed: (() -> Void)? = nil
     ) {
         self.scrollPhaseChanged = scrollPhaseChanged
         self.bucketChanged = bucketChanged
@@ -460,6 +464,7 @@ public struct ChatCollectionCallbacks {
         self.collectionViewDidAttach = collectionViewDidAttach
         self.onUserVerticalDrag = onUserVerticalDrag
         self.loadOlderDidDisappear = loadOlderDidDisappear
+        self.streamingGlanceThresholdCrossed = streamingGlanceThresholdCrossed
     }
 
     public static let inert = ChatCollectionCallbacks(
@@ -471,7 +476,8 @@ public struct ChatCollectionCallbacks {
         resignComposerOnTap: { false },
         collectionViewDidAttach: nil,
         onUserVerticalDrag: nil,
-        loadOlderDidDisappear: nil
+        loadOlderDidDisappear: nil,
+        streamingGlanceThresholdCrossed: nil
     )
 }
 

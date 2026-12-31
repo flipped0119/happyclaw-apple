@@ -59,6 +59,9 @@ public final class CollectionChatViewportAdapter: ChatListViewportAdapter {
     public var reduceMotion: () -> Bool = { false }
     /// The latest command that arrived before the surface could scroll.
     public private(set) var pendingCommand: Command?
+    /// Bounded retry driver for pending `.directGap` restoration when UIKit does not fire another
+    /// layout pass on its own.
+    private var directGapRetryTask: Task<Void, Never>?
     /// The part of a split reply holding the current search hit: centred jumps to that message
     /// land on the part instead of the whole reply. Cleared by the next jump anywhere else.
     public private(set) var focusedPart: (messageId: String, part: Int)?
@@ -103,6 +106,7 @@ public final class CollectionChatViewportAdapter: ChatListViewportAdapter {
     /// into the rebuilt surface; the controller lands again right away.
     @discardableResult
     public func rebuildSurface() -> Bool {
+        cancelDirectGapRetry()
         pendingCommand = nil
         focusedPart = nil
         surface?.reloadAll()
@@ -112,8 +116,14 @@ public final class CollectionChatViewportAdapter: ChatListViewportAdapter {
     /// Called after every layout pass of the surface: runs a command that was waiting for it.
     public func surfaceDidLayout() {
         guard let command = pendingCommand, let surface, surface.geometry.isMeasured else { return }
+        cancelDirectGapRetry()
         pendingCommand = nil
         execute(command, on: surface)
+    }
+
+    public var hasPendingRestore: Bool {
+        if case .directGap = pendingCommand { return true }
+        return false
     }
 
     // MARK: Measurements
@@ -127,12 +137,34 @@ public final class CollectionChatViewportAdapter: ChatListViewportAdapter {
     public func isAnchorAligned(_ messageId: String) -> Bool { rowTracker()?.isAnchorAligned(messageId) ?? false }
     public func topVisibleId(in messages: [ChatMessage]) -> String? { rowTracker()?.topVisibleId(in: messages) }
     public func cancelPendingCommands() {
+        cancelDirectGapRetry()
         pendingCommand = nil
     }
 
     public func resetMeasurements() {
+        cancelDirectGapRetry()
         pendingCommand = nil
         focusedPart = nil
+    }
+
+    private func cancelDirectGapRetry() {
+        directGapRetryTask?.cancel()
+        directGapRetryTask = nil
+    }
+
+    private func scheduleDirectGapRetry() {
+        cancelDirectGapRetry()
+        directGapRetryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(32))
+            guard let self, !Task.isCancelled else { return }
+            self.directGapRetryTask = nil
+            guard case .directGap = self.pendingCommand, let surface = self.surface else { return }
+            surface.layoutNow()
+            // If `layoutNow()` did not trigger `surfaceDidLayout()`, drive one bounded retry pass here.
+            if case .directGap = self.pendingCommand {
+                self.surfaceDidLayout()
+            }
+        }
     }
 
     private var measuredGeometry: ChatCollectionGeometry? {
@@ -209,12 +241,14 @@ public final class CollectionChatViewportAdapter: ChatListViewportAdapter {
             }
             if remainingRetries > 0 {
                 // Content height is still unmeasured after rebuild: wait for the next layout pass
+                // (with a bounded main-actor retry driver in case no further layout pass arrives)
                 // instead of clamping back to the bottom.
                 pendingCommand = .directGap(
                     savedGap: savedGap,
                     fallbackAnchorID: fallbackAnchorID,
                     remainingLayoutRetries: remainingRetries - 1
                 )
+                scheduleDirectGapRetry()
                 return
             }
             if let fallbackAnchorID {

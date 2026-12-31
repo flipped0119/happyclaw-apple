@@ -221,19 +221,22 @@ public final class ChatScrollController {
         case .placementRequested:
             placementRequested()
         case .streamDeltaArrived:
+            disengageStreamingGlanceIfBeyondThreshold()
             // Assigning an unchanged value still notifies observers: once per streamed batch.
             if !hasUnseenBottomContent, environment.isStreaming(), !followLatch.isFollowing {
                 hasUnseenBottomContent = true
             }
         case let .streamingChanged(streaming):
+            let wasGlancing = isHoldingStreamingGlance || isUserPositionedGlance
             if streaming {
                 wasStreaming = true
                 clearSuppressNextTailAnimation()
             } else {
                 if wasStreaming { armSuppressNextTailAnimation() }
                 wasStreaming = false
+                isUserPositionedGlance = false
             }
-            guard followLatch.isFollowing, !isUserScrolling, !isHoldingStreamingGlance else { return }
+            guard followLatch.isFollowing, !isUserScrolling, !wasGlancing else { return }
             // Clear an exhausted re-pin budget when the stream ends and land flush, so a long
             // reply cannot finish parked slightly short of the bottom. Only skip when already flush
             // on stream END (on stream START SwiftUI may not have reported the new live row yet).
@@ -354,13 +357,13 @@ public final class ChatScrollController {
                 isWithinReArmOfBottom
                     || (distance.map { $0 <= HCChatScrollPolicy.followReArmThreshold } ?? false)
             )
-            // Preserve streaming glance protection when the user glanced up slightly (< 100pt)
-            // without snapping back to bottom.
-            if !isStranded, let distance,
+            // Preserve streaming glance protection strictly while streaming when the user glanced
+            // slightly above the newest edge (`5pt < distance < 100pt`) without snapping to bottom.
+            if environment.isStreaming(), !isStranded, let distance,
                distance > HCChatScrollRecoveryPolicy.rebuildSnapTolerance,
                distance < HCChatScrollRecoveryPolicy.streamingGlanceThreshold {
                 isUserPositionedGlance = true
-            } else if atBottom {
+            } else if atBottom || !environment.isStreaming() {
                 isUserPositionedGlance = false
             }
             followLatch = HCChatScrollPolicy.resolveFollow(current: followLatch, event: .userScrollEnd(isAtBottom: atBottom))
@@ -402,6 +405,30 @@ public final class ChatScrollController {
         )
     }
 
+    /// True while layout passes must refrain from bottom-pinning an intentionally glanced reader
+    /// (both within `< 100pt` and on the exact frame content crosses `>= 100pt` before async
+    /// geometry reporting disengages `followLatch`).
+    public var suppressesBottomPinForGlance: Bool {
+        guard environment.isStreaming(),
+              followLatch.isFollowing,
+              isUserPositionedGlance,
+              !isProgrammaticJump,
+              let distance = adapter?.distanceFromBottom else { return false }
+        return distance > HCChatScrollRecoveryPolicy.rebuildSnapTolerance
+    }
+
+    /// Disengages `followLatch` once a streaming glance drifts past `streamingGlanceThreshold`
+    /// (`>= 100pt`), even when no coarse bottom bucket boundary was crossed (e.g. `90pt -> 110pt`).
+    public func disengageStreamingGlanceIfBeyondThreshold() {
+        guard isUserPositionedGlance,
+              !isUserScrolling,
+              let distance = adapter?.distanceFromBottom,
+              distance >= HCChatScrollRecoveryPolicy.streamingGlanceThreshold else { return }
+        isUserPositionedGlance = false
+        followLatch = HCChatScrollPolicy.resolveFollow(current: followLatch, event: .userScrollBegin)
+        setNearBottom(false)
+    }
+
     public func bucketChanged(_ bucket: HCChatScrollPolicy.BottomBucket) {
         if !bucket.isStranded, adapter?.hasVisibleRows == true {
             arbitrator.markViewportVisible()
@@ -423,7 +450,7 @@ public final class ChatScrollController {
                     isUserInteracting: true
                 )
             )
-        } else if bucket.isWithinReArm, !placement.isRestoringAnchor {
+        } else if bucket.isWithinReArm, !placement.isRestoringAnchor, adapter?.hasPendingRestore != true {
             next = HCChatScrollPolicy.resolveFollow(current: followLatch, event: .reset)
         } else {
             next = followLatch
@@ -433,12 +460,8 @@ public final class ChatScrollController {
 
         // If a reader who intentionally glanced slightly above bottom falls past the glance band
         // while content grows, disengage following instead of yanking them back to the newest edge.
-        if isUserPositionedGlance, !isUserScrolling, !bucket.isWithinReArm,
-           let distance = adapter?.distanceFromBottom,
-           distance >= HCChatScrollRecoveryPolicy.streamingGlanceThreshold {
-            isUserPositionedGlance = false
-            followLatch = HCChatScrollPolicy.resolveFollow(current: followLatch, event: .userScrollBegin)
-            setNearBottom(false)
+        if !bucket.isWithinReArm {
+            disengageStreamingGlanceIfBeyondThreshold()
         }
 
         // Late `LazyVStack` row measurement can push the bottom below a following viewport.

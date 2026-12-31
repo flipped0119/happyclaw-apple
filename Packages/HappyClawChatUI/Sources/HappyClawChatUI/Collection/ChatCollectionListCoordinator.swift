@@ -30,6 +30,7 @@ public final class ChatCollectionListCoordinator: NSObject, UICollectionViewDele
     private var phase: HCChatScrollPolicy.ScrollPhaseKind = .idle
     private var reportedBucket: HCChatScrollPolicy.BottomBucket?
     private var reportedUnderTopBar: Bool?
+    private var reportedBeyondStreamingGlance = false
     private var geometryReportScheduled = false
     /// Rows were inserted or removed since accessibility last re-read the list.
     private var needsAccessibilityRefresh = false
@@ -365,6 +366,13 @@ public final class ChatCollectionListCoordinator: NSObject, UICollectionViewDele
         if underTopBar != reportedUnderTopBar {
             reportedUnderTopBar = underTopBar
             callbacks.contentUnderTopBarChanged(underTopBar)
+        }
+        let beyondStreamingGlance = geometry.distanceFromBottom >= HCChatScrollRecoveryPolicy.streamingGlanceThreshold
+        if beyondStreamingGlance != reportedBeyondStreamingGlance {
+            reportedBeyondStreamingGlance = beyondStreamingGlance
+            if beyondStreamingGlance {
+                callbacks.streamingGlanceThresholdCrossed?()
+            }
         }
         // Skip an off-bottom bucket only when the collection view ALREADY has a pending layout pass
         // that will synchronously pin the bottom; never swallow an off-bottom state once layout settled

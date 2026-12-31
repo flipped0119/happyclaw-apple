@@ -156,7 +156,7 @@ extension ChatFeatureView {
             },
             contentUnderTopBarChanged: { isContentUnderTopBar = $0 },
             loadOlderBecameVisible: { collectionLoadOlderBecameVisible() },
-            isFollowingBottom: { scroll.followLatch.isFollowing && !scroll.isUserScrolling && !rowPin.isSettling && !scroll.isHoldingStreamingGlance },
+            isFollowingBottom: { scroll.followLatch.isFollowing && !scroll.isUserScrolling && !rowPin.isSettling && !scroll.suppressesBottomPinForGlance },
             resignComposerOnTap: {
                 guard HCComposerFocusPolicy.resignsOnConversationTap(
                     composerFocused: isComposerFocused,
@@ -176,6 +176,9 @@ extension ChatFeatureView {
             },
             loadOlderDidDisappear: {
                 scroll.olderPagingBudget.oldestEdgeCleared()
+            },
+            streamingGlanceThresholdCrossed: {
+                scroll.disengageStreamingGlanceIfBeyondThreshold()
             }
         )
     }

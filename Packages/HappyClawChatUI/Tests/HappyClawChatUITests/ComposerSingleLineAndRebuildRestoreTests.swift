@@ -91,6 +91,12 @@ struct ComposerSingleLineAndRebuildRestoreTests {
         // Must NOT clamp to bottom (0) while rebuilt height is not yet ready!
         #expect(surface.appliedOffsets.isEmpty)
         #expect(adapter.pendingCommand != nil)
+        #expect(adapter.hasPendingRestore)
+        #expect(!controller.followLatch.isFollowing)
+
+        // An intermediate short-height layout reporting `isWithinReArm == true` must NOT re-arm
+        // followLatch while the pending `.directGap` restore is still waiting for full height.
+        controller.bucketChanged(HCChatScrollPolicy.BottomBucket(isWithinReArm: true, isFarFromBottom: false, isStranded: false))
         #expect(!controller.followLatch.isFollowing)
 
         // Once rebuilt layout measures full height (1600pt -> maxOffsetY = 900),
@@ -99,6 +105,7 @@ struct ComposerSingleLineAndRebuildRestoreTests {
         adapter.surfaceDidLayout()
         #expect(surface.appliedOffsets == [640])
         #expect(adapter.pendingCommand == nil)
+        #expect(!adapter.hasPendingRestore)
     }
 
     @MainActor
@@ -221,19 +228,23 @@ struct ComposerSingleLineAndRebuildRestoreTests {
         #expect(controller.isUserPositionedGlance)
         #expect(controller.isHoldingStreamingGlance)
 
-        // 2. Streamed content grows by 20pt (distance becomes 30pt -> leaves 14pt re-arm bucket).
+        // 2. Streamed content grows incrementally to 90pt (past 80pt isFarFromBottom bucket, still < 100pt).
         //    Controller must NOT trigger repinToBottom() or yank back to the newest edge.
-        surface.geometry.contentHeight = 1_620
-        controller.bucketChanged(HCChatScrollPolicy.BottomBucket(isWithinReArm: false, isFarFromBottom: false, isStranded: false))
-        #expect(!controller.isRepinning)
-        #expect(surface.appliedOffsets.isEmpty)
-
-        // 3. Streamed content grows another 90pt (distance becomes 120pt -> past 100pt glance band).
-        //    Controller disengages followLatch instead of snapping back to bottom.
-        surface.geometry.contentHeight = 1_710
+        surface.geometry.contentHeight = 1_680
         controller.bucketChanged(HCChatScrollPolicy.BottomBucket(isWithinReArm: false, isFarFromBottom: true, isStranded: false))
         #expect(!controller.isRepinning)
+        #expect(controller.followLatch.isFollowing)
+        #expect(controller.suppressesBottomPinForGlance)
+        #expect(surface.appliedOffsets.isEmpty)
+
+        // 3. Streamed content grows from 90pt to 110pt WITHOUT a bucket transition (already isFarFromBottom).
+        //    Layout-frame suppression stays active until threshold crossing / stream delta disengages followLatch.
+        surface.geometry.contentHeight = 1_700
+        #expect(controller.suppressesBottomPinForGlance)
+        controller.disengageStreamingGlanceIfBeyondThreshold()
+        #expect(!controller.isRepinning)
         #expect(!controller.followLatch.isFollowing)
+        #expect(!controller.isUserPositionedGlance)
         #expect(surface.appliedOffsets.isEmpty)
     }
 
