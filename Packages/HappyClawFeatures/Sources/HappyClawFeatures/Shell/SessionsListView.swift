@@ -262,7 +262,12 @@ struct SessionsListContentView: View {
         let style = sidebarStyle
         let list = List {
             #if canImport(UIKit)
-            if !feedModel.isSearching { cardControls }
+            if isSidebarColumn && !feedModel.isSearchActive {
+                UnifiedSidebarNavigationSection {
+                    scene.openInbox()
+                }
+            }
+            if !feedModel.isSearchActive { cardControls }
             #endif
             if showWorkspaceDirectoryMode {
                 workspaceDirectorySections
@@ -306,25 +311,27 @@ struct SessionsListContentView: View {
 
     var body: some View {
         @Bindable var bindableFeed = feedModel
+        @Bindable var bindableScene = scene
 
-        let configuredList = sidebarList
-        .hcListDensity()
-        .onChange(of: activeWorkItemWorkspace) { previous, jid in
-            guard let jid else { return }
-            workItemGroupExpandedByWorkspace[jid] = HCWorkItemSidebarGroupPolicy.expansionAfterSelectionChange(
-                userExpanded: workItemGroupExpandedByWorkspace[jid], previouslyActive: previous == jid, containsActive: true
-            )
-        }
-        .searchable(text: $bindableFeed.query, prompt: SessionsListContentView.searchPrompt)
+        let configuredList = applyingSidebarSearch(to: sidebarList
+            .hcListDensity()
+            .onChange(of: activeWorkItemWorkspace) { previous, jid in
+                guard let jid else { return }
+                workItemGroupExpandedByWorkspace[jid] = HCWorkItemSidebarGroupPolicy.expansionAfterSelectionChange(
+                    userExpanded: workItemGroupExpandedByWorkspace[jid], previouslyActive: previous == jid, containsActive: true
+                )
+            }
+        )
         #if canImport(UIKit)
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .navigationTitle(showWorkspaceDirectoryMode ? "工作区" : feedModel.scopeTitle)
-        // Sidebar column: the title has its own row (`scopeHeader`), not the narrow bar.
-        .toolbar(removing: showsScopeHeader ? .title : nil)
-        .hcSafeAreaBar(edge: .top, spacing: 0) {
-            // Hidden while searching: results span every scope and the field needs the room.
-            if showsScopeHeader && !feedModel.isSearching { scopeHeader }
+        // Sidebar column: the title/scope switcher lives cleanly inline above the list, not squeezed in the top bar.
+        .toolbar(removing: isSidebarColumn ? .title : nil)
+        .onChange(of: scene.sidebarSearchPresented, initial: true) { _, presented in
+            if feedModel.isSearchPresented != presented {
+                feedModel.isSearchPresented = presented
+            }
         }
         .refreshable {
             await store.refreshWorkspaces()
@@ -467,12 +474,37 @@ struct SessionsListContentView: View {
         .openWebRoute(on: $settingsWorkspace) { HCWebRoute.workspaceSettings(folder: $0.folder) }
     }
 
+    @ViewBuilder
+    private func applyingSidebarSearch<V: View>(to view: V) -> some View {
+        @Bindable var bindableFeed = feedModel
+        @Bindable var bindableScene = scene
+        if isSidebarColumn {
+            view.searchable(
+                text: $bindableFeed.query,
+                isPresented: $bindableScene.sidebarSearchPresented,
+                placement: .sidebar,
+                prompt: SessionsListContentView.searchPrompt
+            )
+        } else {
+            view.searchable(
+                text: $bindableFeed.query,
+                prompt: SessionsListContentView.searchPrompt
+            )
+        }
+    }
+
     // MARK: - Minimal Time-Sectioned Conversation Feed (#121 Plan A v2)
 
     private var cardControls: some View {
         Section {
-            SessionListModeToggleBar(grouped: showWorkspaceDirectoryMode, palette: palette) {
-                showWorkspaceDirectoryMode = $0
+            HStack(spacing: 8) {
+                SessionListModeToggleBar(grouped: showWorkspaceDirectoryMode, palette: palette) {
+                    showWorkspaceDirectoryMode = $0
+                }
+                if isSidebarColumn {
+                    scopeTitleMenu(toolbarLayout, style: .compactPill)
+                        .padding(.trailing, 12)
+                }
             }
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)

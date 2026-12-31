@@ -7,6 +7,19 @@ import HappyClawKit
 import HappyClawSession
 import HappyClawFeatureSupport
 
+/// Push destination inside the regular-width chat detail `NavigationStack` so secondary details
+/// (e.g. Work Item details opened from Chat) push cleanly instead of popping a small modal sheet.
+public enum HCRegularChatDetailRoute: Hashable, Sendable {
+    case workItem(id: String)
+}
+
+/// Push destination inside `AutomationsFeatureView`'s `NavigationStack` so resizing across
+/// compact and regular widths keeps the active Automation or Work Item detail intact.
+public enum HCAutomationDetailRoute: Hashable, Sendable {
+    case automation(id: String)
+    case workItem(id: String)
+}
+
 /// Presentation payload for the per-session unified Background Tasks & Log Tail Sheet.
 public struct BackgroundTasksSheetRequest: Identifiable, Equatable, Sendable {
     public let id: UUID
@@ -80,9 +93,18 @@ public final class SceneSession: Identifiable {
     }
     public var inspectorPresented = false
     public var chatInboxPresented = false
+    /// Native large Settings Sheet presented over the regular-width unified split shell so opening
+    /// Settings never unmounts the active chat transcript, scroll position, or composer draft.
+    public var settingsSheetPresented = false
+    /// Bound to the unified sidebar's `.searchable(isPresented:)` so collapsed rail Search can
+    /// expand the sidebar and focus search directly without layout jumps on first keystroke.
+    public var sidebarSearchPresented = false
     /// Work-item ID presented as a detail sheet (e.g. APNs approval fallback or deep link).
     public var presentedWorkItemDetailID: String?
+    /// Secondary detail stack pushed inside regular-width Chat detail (e.g. Work Item details).
+    public var chatDetailPath: [HCRegularChatDetailRoute] = []
     public var platformPath: [PlatformDestination] = []
+    public var platformDetailPath: [PlatformDestination] = []
     public var selectedPlatformDestination: PlatformDestination? = .appearance
     public var commandPalettePresented = false
     public var commandPaletteSearchOnly = false
@@ -102,9 +124,11 @@ public final class SceneSession: Identifiable {
     public var profileBindingWorkspaceJid: String?
     public var imBindingTarget: HCImBindingTarget?
     public var expandedWorkspaces: Set<String> = []
-    /// Selections inside the 智能体 / 自动化 sections. The regular-width section shell mounts only
-    /// the selected section (#300), so they live here instead of in the views to survive a switch.
+    /// Selections and navigation stacks inside the 智能体 / 自动化 sections so switching sections
+    /// or resizing between compact and regular widths never pops back to the root list.
     public var agentsSelectedProfileId: String?
+    public var agentsCompactPath: [String] = []
+    public var automationsPath: [HCAutomationDetailRoute] = []
     public var automationsSegment = 0
     public var automationsWorkItemFilter: WorkItemFilter = .all
     public var automationsWorkspaceJid: String?
@@ -449,11 +473,17 @@ public final class SceneSession: Identifiable {
         selectedTab = .chat
         inspectorPresented = false
         chatInboxPresented = false
+        settingsSheetPresented = false
+        sidebarSearchPresented = false
         backgroundTasksSheet = nil
         presentedWorkItemDetailID = nil
+        chatDetailPath = []
         platformPath = []
+        platformDetailPath = []
         selectedPlatformDestination = .appearance
         agentsSelectedProfileId = nil
+        agentsCompactPath = []
+        automationsPath = []
         automationsSegment = 0
         automationsWorkItemFilter = .all
         automationsWorkspaceJid = nil
@@ -496,9 +526,18 @@ public final class SceneSession: Identifiable {
         contextResetTarget = nil
         inspectorPresented = false
         chatInboxPresented = false
+        settingsSheetPresented = false
+        sidebarSearchPresented = false
         presentedWorkItemDetailID = nil
         showWorkspaceFilesSheet = false
         backgroundTasksSheet = nil
+    }
+
+    public func pushRegularChatWorkItemDetail(id: String) {
+        let route = HCRegularChatDetailRoute.workItem(id: id)
+        if chatDetailPath.last != route {
+            chatDetailPath.append(route)
+        }
     }
 
     public func requestScrollToBottom() {

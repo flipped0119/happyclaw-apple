@@ -5,33 +5,42 @@ import HappyClawDesignTokens
 import HappyClawKit
 import HappyClawFeatureSupport
 
-#if os(iOS)
+#if canImport(UIKit)
 import UIKit
 #endif
 
 /// Adaptive Agent Profiles manager:
-/// - Compact width (iPhone / folded iPhone Duo 5.4"): single-column `NavigationStack`
-/// - Regular width (iPad / unfolded iPhone Duo 7.6" / macOS): native two-column `NavigationSplitView`
+/// - Compact width or embedded inside the unified regular split shell: single-column `NavigationStack`
+///   bound to `scene.agentsCompactPath` (synced with `scene.agentsSelectedProfileId`) with `720 pt`
+///   centered readable margins so there is never a nested `NavigationSplitView` and resizing preserves
+///   the active profile detail.
+/// - Standalone regular width: two-column `NavigationSplitView`.
 struct AgentsFeatureView: View {
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
-    #if os(iOS)
+    #if canImport(UIKit)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var searchText = ""
-    /// Kept in `SceneSession` so switching sections keeps the selection (#300).
+    var embeddedInUnifiedSplit: Bool = false
+
+    /// Kept in `SceneSession` so switching sections or resizing keeps the selection.
     private var selectedProfileId: String? {
         get { scene.agentsSelectedProfileId }
         nonmutating set { scene.agentsSelectedProfileId = newValue }
     }
 
     private var isRegularWidth: Bool {
-        #if os(iOS)
+        #if canImport(UIKit)
         horizontalSizeClass == .regular
         #else
         true
         #endif
+    }
+
+    private var usesSingleStack: Bool {
+        !isRegularWidth || embeddedInUnifiedSplit
     }
 
     private var account: AccountSession? {
@@ -56,9 +65,27 @@ struct AgentsFeatureView: View {
         @Bindable var bindableScene = scene
 
         Group {
-            if !isRegularWidth {
-                NavigationStack {
+            if usesSingleStack {
+                NavigationStack(path: $bindableScene.agentsCompactPath) {
                     agentListContent(isSplitView: false, selection: $bindableScene.agentsSelectedProfileId)
+                        .hcReadableDetailMargins()
+                        .navigationDestination(for: String.self) { profileId in
+                            if let profile = account?.agentProfiles.first(where: { $0.id == profileId })
+                                ?? filteredProfiles.first(where: { $0.id == profileId }) {
+                                AgentProfileDetailView(profile: profile)
+                            } else {
+                                ContentUnavailableView(
+                                    "未找到该智能体",
+                                    systemImage: "sparkles",
+                                    description: Text("该智能体可能已被删除或尚未加载完成。")
+                                )
+                            }
+                        }
+                }
+                .onChange(of: scene.agentsCompactPath) { _, path in
+                    if let last = path.last, scene.agentsSelectedProfileId != last {
+                        scene.agentsSelectedProfileId = last
+                    }
                 }
             } else {
                 NavigationSplitView {
@@ -84,12 +111,16 @@ struct AgentsFeatureView: View {
             let requestedAccount = account
             await requestedAccount?.loadAgentProfiles()
             guard !Task.isCancelled, account === requestedAccount else { return }
-            // Also when the remembered agent was deleted since (the id now outlives the view).
+            let availableIds = (requestedAccount?.agentProfiles ?? []).map(\.id)
             let resolved = HCShellChromePolicy.resolvedAgentSelection(
                 remembered: selectedProfileId,
-                available: (requestedAccount?.agentProfiles ?? []).map(\.id)
+                available: availableIds
             )
             if resolved != selectedProfileId { selectedProfileId = resolved }
+            if !scene.agentsCompactPath.isEmpty {
+                let valid = scene.agentsCompactPath.filter { availableIds.contains($0) }
+                if valid != scene.agentsCompactPath { scene.agentsCompactPath = valid }
+            }
         }
     }
 
@@ -171,9 +202,7 @@ struct AgentsFeatureView: View {
                             .padding(.vertical, 2)
                             .tag(profile.id)
                     } else {
-                        NavigationLink {
-                            AgentProfileDetailView(profile: profile)
-                        } label: {
+                        NavigationLink(value: profile.id) {
                             agentRow(profile)
                         }
                     }
@@ -297,8 +326,9 @@ struct AgentProfileDetailView: View {
             promptSection("AGENTS · 执行工作流", content: profile.agentsPrompt)
             promptSection("TOOLS · 能力与工具策略", content: profile.toolsPrompt)
         }
+        .hcReadableDetailMargins()
         .navigationTitle(profile.name)
-        #if os(iOS)
+        #if canImport(UIKit)
         .navigationBarTitleDisplayMode(.inline)
         #endif
     }

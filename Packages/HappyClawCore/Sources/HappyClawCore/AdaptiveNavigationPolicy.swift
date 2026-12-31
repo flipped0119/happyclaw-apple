@@ -37,16 +37,42 @@ public enum HCAdaptiveNavigationPolicy: Equatable, Sendable {
     public static func transitionPlatformState(
         toRegular: Bool,
         compactPath: [PlatformDestination],
-        splitSelection: PlatformDestination?
-    ) -> (compactPath: [PlatformDestination], splitSelection: PlatformDestination?) {
+        splitSelection: PlatformDestination?,
+        detailPath: [PlatformDestination] = []
+    ) -> (compactPath: [PlatformDestination], splitSelection: PlatformDestination?, detailPath: [PlatformDestination]) {
         if toRegular {
-            let resolved = compactPath.last ?? splitSelection ?? .appearance
-            return (compactPath: [], splitSelection: resolved)
-        } else {
-            if compactPath.isEmpty, let splitSelection, splitSelection != .appearance {
-                return (compactPath: [splitSelection], splitSelection: splitSelection)
+            if let root = compactPath.first {
+                return (compactPath: [], splitSelection: root, detailPath: Array(compactPath.dropFirst()))
             }
-            return (compactPath: compactPath, splitSelection: splitSelection)
+            return (compactPath: [], splitSelection: splitSelection ?? .appearance, detailPath: detailPath)
+        } else {
+            if compactPath.isEmpty {
+                if !detailPath.isEmpty {
+                    let root = splitSelection ?? .appearance
+                    return (compactPath: [root] + detailPath, splitSelection: root, detailPath: [])
+                }
+                if let splitSelection, splitSelection != .appearance {
+                    return (compactPath: [splitSelection], splitSelection: splitSelection, detailPath: [])
+                }
+            }
+            return (compactPath: compactPath, splitSelection: splitSelection, detailPath: [])
+        }
+    }
+
+    /// Preserves the active Agent profile route across compact ⇄ regular window resizing.
+    public static func transitionAgentSelection(
+        toRegular: Bool,
+        compactPath: [String],
+        selectedProfileId: String?
+    ) -> (compactPath: [String], selectedProfileId: String?) {
+        if toRegular {
+            let resolved = compactPath.last ?? selectedProfileId
+            return (compactPath: compactPath, selectedProfileId: resolved)
+        } else {
+            if compactPath.isEmpty, let selectedProfileId {
+                return (compactPath: [selectedProfileId], selectedProfileId: selectedProfileId)
+            }
+            return (compactPath: compactPath, selectedProfileId: compactPath.last ?? selectedProfileId)
         }
     }
 

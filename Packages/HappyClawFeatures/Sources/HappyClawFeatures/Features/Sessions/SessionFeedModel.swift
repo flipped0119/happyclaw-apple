@@ -212,8 +212,17 @@ public final class SessionFeedModel {
         )
     }
 
+    /// True while the sidebar search UI is focused/presented even before the first character is typed.
+    public var isSearchPresented: Bool = false
+
     public var isSearching: Bool {
         !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// True as soon as search is focused or has non-empty query text, preventing header/controls
+    /// from jumping abruptly when the user types the first character.
+    public var isSearchActive: Bool {
+        isSearchPresented || isSearching
     }
 
     /// Pinned conversations get their own leading section in one workspace's list, and in the

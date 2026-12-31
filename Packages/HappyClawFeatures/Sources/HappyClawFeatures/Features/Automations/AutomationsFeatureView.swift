@@ -59,7 +59,7 @@ struct AutomationsFeatureView: View {
             query: searchText,
             workspaceNamesByJid: wsNames
         )
-        NavigationStack {
+        NavigationStack(path: $bindableScene.automationsPath) {
             List {
                 AutomationErrorRows(messages: [automations?.overviewError, automations?.actionError].compactMap { $0 })
                 DomainLoadErrorRow(keys: [PlatformDomainKey.workItems])
@@ -100,9 +100,9 @@ struct AutomationsFeatureView: View {
                     } else {
                         Section("计划任务") {
                             ForEach(filteredAutomations) { item in
-                                NavigationLink {
-                                    if let activeAccount { AutomationDetailView(original: item, account: activeAccount) }
-                                } label: { automationRow(item, account: activeAccount) }
+                                NavigationLink(value: HCAutomationDetailRoute.automation(id: item.id)) {
+                                    automationRow(item, account: activeAccount)
+                                }
                             }
                         }
                     }
@@ -131,9 +131,7 @@ struct AutomationsFeatureView: View {
                         ForEach(digest.sections) { section in
                             Section(workItemsDigestSectionTitle(section: section, workspaceNamesByJid: wsNames)) {
                                 ForEach(section.items) { item in
-                                    NavigationLink {
-                                        WorkItemDetailView(original: item)
-                                    } label: {
+                                    NavigationLink(value: HCAutomationDetailRoute.workItem(id: item.id)) {
                                         WorkflowTaskCard(
                                             item: item,
                                             resolvedWorkspaceName: item.workspaceName ?? item.workspaceJid.flatMap { wsNames[$0] },
@@ -148,9 +146,7 @@ struct AutomationsFeatureView: View {
                     } else {
                         Section(workItemsSectionTitle(count: filteredWorkItems.count, workspaceNamesByJid: wsNames)) {
                             ForEach(filteredWorkItems) { item in
-                                NavigationLink {
-                                    WorkItemDetailView(original: item)
-                                } label: {
+                                NavigationLink(value: HCAutomationDetailRoute.workItem(id: item.id)) {
                                     WorkflowTaskCard(
                                         item: item,
                                         resolvedWorkspaceName: item.workspaceName ?? item.workspaceJid.flatMap { wsNames[$0] },
@@ -165,6 +161,25 @@ struct AutomationsFeatureView: View {
                 }
             }
             .hcGroupedListStyle()
+            .hcReadableDetailMargins()
+            .navigationDestination(for: HCAutomationDetailRoute.self) { route in
+                switch route {
+                case let .automation(id):
+                    if let activeAccount,
+                       let item = activeAccount.automationsStore.items.first(where: { $0.id == id }) {
+                        AutomationDetailView(original: item, account: activeAccount)
+                    } else {
+                        ContentUnavailableView("未找到该自动化", systemImage: "bolt.badge.clock")
+                    }
+                case let .workItem(id):
+                    if let item = activeAccount?.workItemsStore.detailsByID[id]
+                        ?? activeAccount?.workItemsStore.item(id: id) {
+                        WorkItemDetailView(original: item)
+                    } else {
+                        ContentUnavailableView("未找到该工作项", systemImage: "checklist")
+                    }
+                }
+            }
             .searchable(text: $searchText, prompt: segment == 0 ? "搜索自动化名称或指令" : "搜索工作项标题、摘要或工作区")
             .navigationTitle("自动化")
             .toolbar {
@@ -380,6 +395,7 @@ struct AutomationDetailView: View {
                 Button("刷新运行记录", systemImage: "arrow.clockwise") { Task { await account?.loadAutomationRuns(id: item.id) } }.frame(minHeight: 44)
             }
         }
+        .hcReadableDetailMargins()
         .navigationTitle(item.name)
         .task(id: item.id) { await account?.loadAutomationRuns(id: item.id) }
         .refreshable { await account?.loadAutomationRuns(id: item.id) }

@@ -102,6 +102,7 @@ struct WorkItemDetailView: View {
                 }.disabled(account?.workItemsStore.busyItemIDs.contains(item.id) ?? true)
             }
         }
+        .hcReadableDetailMargins()
         .navigationTitle(item.title)
         .task(id: item.id) { await account?.loadWorkItem(id: item.id) }
         .refreshable { await account?.loadWorkItem(id: item.id) }

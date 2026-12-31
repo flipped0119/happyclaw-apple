@@ -1,0 +1,317 @@
+import SwiftUI
+import HappyClawCore
+import HappyClawDesignSystem
+import HappyClawDesignTokens
+import HappyClawKit
+
+/// Quantized root shell geometry metrics derived from a single `.onGeometryChange` pass so
+/// Stage Manager / split-screen resizing never triggers per-pixel root view redraws.
+struct ShellLayoutMetrics: Equatable, Sendable {
+    let posture: HCDuoWindowPosture
+    let wideWindowConflict: Bool
+    let sidebarWidth: HCShellChromePolicy.ColumnWidth
+    /// True when a regular window is narrower than `inspectorSidebarProtectionWidthThreshold` (1100pt),
+    /// signaling that opening the trailing Inspector must collapse the leading sidebar.
+    let protectsInspectorSpace: Bool
+
+    static func initial(isiPadOnMac: Bool) -> Self {
+        ShellLayoutMetrics(
+            posture: .compact,
+            wideWindowConflict: false,
+            sidebarWidth: HCShellChromePolicy.sidebarColumnWidth(isiPadOnMac: isiPadOnMac),
+            protectsInspectorSpace: false
+        )
+    }
+
+    static func resolve(
+        size: CGSize,
+        isRegularWidth: Bool,
+        isiPadOnMac: Bool,
+        previous: Self?
+    ) -> Self {
+        let posture = HCDuoAdaptiveLayoutPolicy.quantizedPosture(
+            size: size,
+            isRegularWidth: isRegularWidth,
+            previous: previous?.posture
+        )
+        let conflict = isRegularWidth && HCDuoAdaptiveLayoutPolicy.wideWindowConflict(
+            size: size,
+            previous: previous?.wideWindowConflict ?? false
+        )
+        let sidebarWidth = HCShellChromePolicy.sidebarColumnWidth(
+            isiPadOnMac: isiPadOnMac,
+            containerWidth: size.width
+        )
+        let protectsInspector = isRegularWidth
+            && size.width.isFinite
+            && size.width > 0
+            && size.width < HCDuoAdaptiveLayoutPolicy.inspectorSidebarProtectionWidthThreshold
+        return ShellLayoutMetrics(
+            posture: posture,
+            wideWindowConflict: conflict,
+            sidebarWidth: sidebarWidth,
+            protectsInspectorSpace: protectsInspector
+        )
+    }
+}
+
+/// The single unified `NavigationSplitView` shell for ALL regular-width UIKit windows
+/// (iPad full screen / portrait / landscape / split view / Stage Manager + unfolded iPhone Duo).
+///
+/// - Left sidebar: unified conversation list + lightweight top section rows + bottom `[Avatar · 设置]` row.
+/// - Mutually exclusive 56pt `CollapsedLeadingSectionRail` when `chatSplitVisibility == .detailOnly`.
+/// - Right detail: Chat (with trailing Inspector & detail push stack), Agents, or Automations.
+/// - Settings opens as a native large Sheet (`.hcLargeContentSheetSizing()`) over the live detail
+///   so closing Settings returns immediately with zero scroll or composer draft loss.
+struct UnifiedRegularSplitShell: View {
+    @Environment(AppStore.self) private var store
+    @Environment(SceneSession.self) private var scene
+    @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    let layoutMetrics: ShellLayoutMetrics
+
+    @State private var preferredCompactColumn: NavigationSplitViewColumn = .detail
+    @State private var lastDetailSection: AppTab = .chat
+    @State private var sectionHistory: HCSectionKeepAlivePolicy?
+    /// Launch arguments apply once per process.
+    @MainActor private static var didApplyLaunchArgs = false
+
+    private var activeRoute: HCAdaptiveNavigationPolicy.ChatRouteKey? {
+        guard let ws = scene.selectedWorkspaceJid, let sid = scene.selectedSessionId else { return nil }
+        return .init(workspaceJid: ws, sessionId: sid)
+    }
+
+    private var splitContext: HCDuoAdaptiveLayoutPolicy.SplitContext {
+        .init(posture: layoutMetrics.posture, selection: activeRoute)
+    }
+
+    private var activeDetailSection: AppTab {
+        HCShellChromePolicy.regularDetailSection(for: scene.selectedTab, lastDetailSection: lastDetailSection)
+    }
+
+    private var showsCollapsedRail: Bool {
+        HCShellChromePolicy.showsCollapsedLeadingRail(
+            isRegularWidth: true,
+            splitVisibility: scene.chatSplitVisibility,
+            hasConfiguredVisibility: scene.hasConfiguredChatSplitVisibility
+        )
+    }
+
+    var body: some View {
+        @Bindable var bindableScene = scene
+        let policy = HCSectionKeepAlivePolicy(selected: activeDetailSection, previous: sectionHistory)
+
+        HStack(spacing: 0) {
+            if showsCollapsedRail {
+                CollapsedLeadingSectionRail(
+                    activeSection: activeDetailSection,
+                    onExpandSidebar: { expandSidebar() },
+                    onSelectSection: { selectDetailSection($0) },
+                    onOpenInbox: { scene.openInbox() },
+                    onNewSession: { openNewSessionSheet() },
+                    onSearch: { expandSidebarAndSearch() },
+                    onOpenSettings: { scene.settingsSheetPresented = true }
+                )
+                .transition(.move(edge: .leading).combined(with: .opacity))
+            }
+
+            NavigationSplitView(
+                columnVisibility: $bindableScene.chatSplitVisibility,
+                preferredCompactColumn: $preferredCompactColumn
+            ) {
+                WorkspaceSessionSidebarView(
+                    preferredCompactColumn: $preferredCompactColumn,
+                    onOpenCompactSession: nil
+                )
+                .hcSafeAreaBar(edge: .bottom, spacing: 0) {
+                    UnifiedSidebarFooterRow {
+                        scene.settingsSheetPresented = true
+                    }
+                }
+                .navigationSplitViewColumnWidth(
+                    min: layoutMetrics.sidebarWidth.min,
+                    ideal: layoutMetrics.sidebarWidth.ideal,
+                    max: layoutMetrics.sidebarWidth.max
+                )
+            } detail: {
+                detailColumn
+                    #if canImport(UIKit)
+                    // Avoid showing a duplicate system sidebar toggle beside the mutually exclusive
+                    // 56pt collapsed leading rail, which owns its own Expand Sidebar button.
+                    .toolbar(removing: showsCollapsedRail ? .sidebarToggle : nil)
+                    #endif
+            }
+            .navigationSplitViewStyle(.balanced)
+        }
+        .animation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion), value: showsCollapsedRail)
+        .trackSectionHistory(policy, history: $sectionHistory)
+        .sheet(isPresented: $bindableScene.settingsSheetPresented) {
+            PlatformHubView(
+                isEmbeddedInSheet: true,
+                onDismissSheet: { scene.settingsSheetPresented = false }
+            )
+            .hcLargeContentSheetSizing()
+        }
+        .sheet(isPresented: $bindableScene.chatInboxPresented) {
+            NavigationStack {
+                PendingInboxView()
+                    .hcReadableDetailMargins()
+                    .toolbar {
+                        HCSheetClose(id: "chat-inbox-close", doneOnMac: true) {
+                            scene.chatInboxPresented = false
+                        }
+                    }
+            }
+            .hcLargeContentSheetSizing()
+        }
+        .onAppear {
+            scene.seedSelectionSynchronouslyIfPossible()
+            reconcileSelectedTabForRegular(scene.selectedTab)
+            enforceInspectorSidebarProtectionIfNeeded()
+        }
+        .onChange(of: scene.selectedTab) { _, newTab in
+            reconcileSelectedTabForRegular(newTab)
+        }
+        .onChange(of: scene.activeSessionKey) { _, _ in
+            if !scene.chatDetailPath.isEmpty {
+                scene.chatDetailPath = []
+            }
+        }
+        .onChange(of: scene.inspectorPresented) { _, _ in
+            enforceInspectorSidebarProtectionIfNeeded()
+        }
+        .onChange(of: layoutMetrics.protectsInspectorSpace) { _, _ in
+            enforceInspectorSidebarProtectionIfNeeded()
+        }
+        .onChange(of: splitContext, initial: true) { old, new in
+            if let update = HCDuoAdaptiveLayoutPolicy.splitVisibilityUpdate(
+                from: old,
+                to: new,
+                hasConfiguredVisibility: scene.hasConfiguredChatSplitVisibility
+            ) {
+                let firstSeed = !scene.hasConfiguredChatSplitVisibility
+                scene.hasConfiguredChatSplitVisibility = true
+                if firstSeed || scene.chatSplitVisibility != update {
+                    scene.chatSplitVisibility = update
+                }
+            }
+            enforceInspectorSidebarProtectionIfNeeded()
+        }
+        .task {
+            guard !Self.didApplyLaunchArgs else { return }
+            Self.didApplyLaunchArgs = true
+            let args = ProcessInfo.processInfo.arguments
+            if args.contains("--open-inspector") {
+                scene.inspectorPresented = true
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var detailColumn: some View {
+        @Bindable var bindableScene = scene
+        switch activeDetailSection {
+        case .chat, .workspaces, .platform:
+            NavigationStack(path: $bindableScene.chatDetailPath) {
+                ChatFeatureView()
+                    .navigationDestination(for: HCRegularChatDetailRoute.self) { route in
+                        switch route {
+                        case let .workItem(id):
+                            RegularChatWorkItemDetailHost(workItemID: id)
+                        }
+                    }
+            }
+            .inspector(isPresented: $bindableScene.inspectorPresented) {
+                if scene.inspectorPresented {
+                    SessionInspectorView()
+                        .inspectorColumnWidth(min: 260, ideal: 300, max: 360)
+                }
+            }
+        case .agents:
+            AgentsFeatureView(embeddedInUnifiedSplit: true)
+        case .automations:
+            AutomationsFeatureView()
+        }
+    }
+
+    private func selectDetailSection(_ tab: AppTab) {
+        let normalized = HCShellChromePolicy.section(for: tab)
+        if normalized == .platform {
+            scene.settingsSheetPresented = true
+            return
+        }
+        lastDetailSection = normalized
+        scene.selectedTab = normalized
+    }
+
+    private func reconcileSelectedTabForRegular(_ tab: AppTab) {
+        let normalized = HCShellChromePolicy.section(for: tab)
+        if normalized == .platform {
+            if !scene.settingsSheetPresented {
+                scene.settingsSheetPresented = true
+            }
+            // Restore underlying detail tab so Chat stays mounted and ready when Settings closes.
+            if scene.selectedTab != lastDetailSection {
+                scene.selectedTab = lastDetailSection
+            }
+        } else {
+            lastDetailSection = normalized
+            if scene.settingsSheetPresented {
+                scene.settingsSheetPresented = false
+            }
+        }
+    }
+
+    private func expandSidebar() {
+        scene.hasConfiguredChatSplitVisibility = true
+        scene.chatSplitVisibility = .all
+    }
+
+    private func expandSidebarAndSearch() {
+        scene.hasConfiguredChatSplitVisibility = true
+        scene.chatSplitVisibility = .all
+        scene.sidebarSearchPresented = true
+    }
+
+    private func openNewSessionSheet() {
+        if let wsJid = scene.selectedWorkspaceJid ?? store.workspaces.first?.jid {
+            scene.selectedTab = .chat
+            scene.newSessionWorkspaceJid = wsJid
+        }
+    }
+
+    /// Codex Resizability P1 #1: when container width is below 1100pt and the Inspector opens,
+    /// auto-collapse the leading sidebar so the chat main column never gets squeezed under 400pt.
+    private func enforceInspectorSidebarProtectionIfNeeded() {
+        guard layoutMetrics.protectsInspectorSpace,
+              scene.inspectorPresented,
+              scene.chatSplitVisibility != .detailOnly else { return }
+        scene.hasConfiguredChatSplitVisibility = true
+        scene.chatSplitVisibility = .detailOnly
+    }
+}
+
+/// Pushed Work Item detail host for regular-width Chat detail stacks (avoids small centered sheets).
+private struct RegularChatWorkItemDetailHost: View {
+    @Environment(SceneSession.self) private var scene
+    let workItemID: String
+
+    var body: some View {
+        let workItemsStore = scene.accountSession?.workItemsStore
+        let item = workItemsStore?.detailsByID[workItemID] ?? workItemsStore?.item(id: workItemID)
+        Group {
+            if let item {
+                WorkItemDetailView(original: item) {
+                    scene.chatDetailPath = []
+                }
+            } else {
+                ProgressView("正在加载工作项详情…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .task(id: workItemID) {
+            await scene.accountSession?.loadWorkItem(id: workItemID)
+        }
+    }
+}

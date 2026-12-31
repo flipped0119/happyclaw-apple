@@ -3,19 +3,21 @@ import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
 
-/// 「设置」标签页：紧凑宽度使用单列导航，常规宽度使用分栏导航。
+/// 「设置」标签页：紧凑宽度使用单列导航，常规宽度使用分栏导航（regular 窗口中以内嵌大尺寸 Sheet 呈现）。
 struct PlatformHubView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
-    #if os(iOS)
+    #if canImport(UIKit)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
     @State private var searchText = ""
+    var isEmbeddedInSheet: Bool = false
+    var onDismissSheet: (() -> Void)? = nil
 
     private var isRegularWidth: Bool {
-        #if os(iOS)
+        #if canImport(UIKit)
         horizontalSizeClass == .regular
         #else
         true
@@ -29,6 +31,11 @@ struct PlatformHubView: View {
             if !isRegularWidth {
                 NavigationStack(path: $bindableScene.platformPath) {
                     hubCompactList
+                        .toolbar {
+                            if isEmbeddedInSheet, let onDismissSheet {
+                                HCSheetClose(id: "settings-sheet-close", doneOnMac: true, action: onDismissSheet)
+                            }
+                        }
                         .navigationDestination(for: PlatformDestination.self) { destination in
                             destinationView(for: destination)
                                 #if canImport(UIKit)
@@ -39,10 +46,20 @@ struct PlatformHubView: View {
             } else {
                 NavigationSplitView {
                     hubSplitList(selection: $bindableScene.selectedPlatformDestination)
+                        .toolbar {
+                            if isEmbeddedInSheet, let onDismissSheet {
+                                HCSheetClose(id: "settings-sheet-close", doneOnMac: true, action: onDismissSheet)
+                            }
+                        }
                         .navigationSplitViewColumnWidth(min: 270, ideal: 310, max: 380)
                 } detail: {
-                    NavigationStack {
+                    NavigationStack(path: $bindableScene.platformDetailPath) {
                         destinationView(for: scene.selectedPlatformDestination ?? .appearance)
+                            .toolbar {
+                                if isEmbeddedInSheet, let onDismissSheet {
+                                    HCSheetClose(id: "settings-sheet-detail-close", doneOnMac: true, action: onDismissSheet)
+                                }
+                            }
                             .navigationDestination(for: PlatformDestination.self) { destination in
                                 destinationView(for: destination)
                             }
@@ -55,15 +72,17 @@ struct PlatformHubView: View {
             await store.loadPlatformOverviewIfNeeded()
             await store.refreshInbox()
         }
-        #if os(iOS)
+        #if canImport(UIKit)
         .onChange(of: horizontalSizeClass) { _, newSizeClass in
             let next = HCAdaptiveNavigationPolicy.transitionPlatformState(
                 toRegular: newSizeClass == .regular,
                 compactPath: scene.platformPath,
-                splitSelection: scene.selectedPlatformDestination
+                splitSelection: scene.selectedPlatformDestination,
+                detailPath: scene.platformDetailPath
             )
             scene.platformPath = next.compactPath
             scene.selectedPlatformDestination = next.splitSelection
+            scene.platformDetailPath = next.detailPath
         }
         #endif
     }
@@ -249,6 +268,7 @@ struct PlatformHubView: View {
 
     private func destinationView(for destination: PlatformDestination) -> some View {
         PlatformDestinationRouterView(destination: destination)
+            .hcReadableDetailMargins()
     }
 }
 
