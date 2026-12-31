@@ -152,86 +152,29 @@ struct ChatFeatureView: View {
 
     var body: some View {
         @Bindable var bindableScene = scene
-        chatContentVStack
+        let baseContent = chatContentVStack
             .navigationTitle(scene.selectedSession?.name ?? "HappyClaw")
         #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(horizontalSizeClass == .compact ? .hidden : .automatic, for: .tabBar)
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
-            isHardwareOrSoftwareKeyboardShown = HCKeyboardFramePolicy.coversComposer(note)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            isHardwareOrSoftwareKeyboardShown = false
-        }
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                Button {
-                    scene.showQuickSwitcher = true
-                } label: {
-                    VStack(spacing: 1) {
-                        HStack(spacing: 4) {
-                            Text(scene.selectedSession?.name ?? "新对话")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(palette.textPrimary)
-                                .lineLimit(1)
-                            Image(systemName: "chevron.down")
-                                .hcFont(.micro, weight: .semibold)
-                                .foregroundStyle(palette.textMuted)
-                        }
-                        ChatConnectionSubtitle(workspaceName: scene.selectedWorkspace?.name ?? "HappyClaw")
-                    }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("切换工作区与会话")
-                .accessibilityValue(store.wsConnected ? "已连接" : "重连中")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(horizontalSizeClass == .compact ? .hidden : .automatic, for: .tabBar)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+                isHardwareOrSoftwareKeyboardShown = HCKeyboardFramePolicy.coversComposer(note)
             }
-        }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                isHardwareOrSoftwareKeyboardShown = false
+            }
         #else
-        // macOS: the window draws the title itself (session name, then workspace and
-        // connection state); clicking it opens the same actions as iOS's title button.
-        .navigationSubtitle(HCMacWindowTitlePolicy.subtitle(
-            workspaceName: scene.selectedWorkspace?.name,
-            connected: store.wsConnected
-        ))
-        .toolbarTitleMenu { macTitleMenu }
+            // macOS: the window draws the title itself (session name, then workspace and
+            // connection state); clicking it opens the same actions as iOS's title button.
+            .navigationSubtitle(HCMacWindowTitlePolicy.subtitle(
+                workspaceName: scene.selectedWorkspace?.name,
+                connected: store.wsConnected
+            ))
+            .toolbarTitleMenu { macTitleMenu }
         #endif
+
         // Mac: plain toolbar glyphs like Mail and NetNewsWire, not one large glass capsule.
-        .hcToolbar(plainGlyphsOnMac: true) {
-            ToolbarItemGroup(placement: .primaryAction) {
-                if scene.selectedWorkspace != nil {
-                    Button {
-                        HCHaptics.light()
-                        scene.showWorkspaceFilesSheet = true
-                    } label: {
-                        Label("文件", systemImage: "folder")
-                            .foregroundStyle(palette.textPrimary)
-                    }
-                    .help("工作区文件与 Git 变更")
-                    .accessibilityLabel("工作区文件与 Git 变更").accessibilityIdentifier("chat-files-button")
-                }
-
-                // 检查器的一键入口：原来只能从「更多」菜单里点，菜单收起动画结束后才开始呈现，
-                // 体感就是「点了没反应」。菜单里的入口保留。
-                if scene.activeSessionKey != nil {
-                    inspectorToolbarButton()
-                }
-
-                ChatMoreActionsMenu(
-                    onToggleSearch: {
-                        HCHaptics.light()
-                        withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                            isSearchBarVisible.toggle()
-                            if isSearchBarVisible {
-                                isSearchFieldFocused = true
-                            } else {
-                                inChatSearchQuery = ""
-                            }
-                        }
-                    },
-                    onOpenInspector: { openInspectorFromMenu() }
-                )
-            }
-        }
+        applyingChatToolbar(to: baseContent)
         .task { await store.loadChatSkillsIfNeeded() }
         #if canImport(UIKit) && canImport(SafariServices)
         .sheet(item: $bindableScene.presentedWebPage) { page in
@@ -270,6 +213,131 @@ struct ChatFeatureView: View {
                 .presentationDragIndicator(.visible)
                 .hcAdaptiveSheetFrame(minWidth: 460, idealWidth: 520, minHeight: 440, idealHeight: 560)
         }
+    }
+
+    /// Hoists `#available` out of `@ToolbarContentBuilder` to avoid Xcode 27.2 Release `-O`
+    /// `ToolbarContentBuilder.buildLimitedAvailability` link failures (see `ChatTraceStyle.swift`).
+    @ViewBuilder
+    private func applyingChatToolbar<V: View>(to view: V) -> some View {
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, macOS 27.0, *) {
+            view
+                .hcToolbar(plainGlyphsOnMac: true) { chatToolbar27 }
+                .hcToolbarMinimizeOnScrollDown()
+        } else {
+            view.hcToolbar(plainGlyphsOnMac: true) { chatToolbarLegacy }
+        }
+        #else
+        view.hcToolbar(plainGlyphsOnMac: true) { chatToolbarLegacy }
+        #endif
+    }
+
+    #if compiler(>=6.4)
+    @available(iOS 27.0, macOS 27.0, *)
+    @ToolbarContentBuilder
+    private var chatToolbar27: some ToolbarContent {
+        #if canImport(UIKit)
+        ToolbarItem(placement: .principal) {
+            chatPrincipalTitleButton
+        }
+        .contentMarginsRemoved()
+        .visibilityPriority(.high)
+        #endif
+
+        if scene.selectedWorkspace != nil || scene.activeSessionKey != nil {
+            ToolbarItemGroup(placement: .primaryAction) {
+                if scene.selectedWorkspace != nil {
+                    chatFilesToolbarButton
+                }
+                // 检查器的一键入口：原来只能从「更多」菜单里点，菜单收起动画结束后才开始呈现，
+                // 体感就是「点了没反应」。菜单里的入口保留。
+                if scene.activeSessionKey != nil {
+                    inspectorToolbarButton()
+                }
+            }
+            .visibilityPriority(.high)
+        }
+
+        ToolbarItem(placement: .primaryAction) {
+            chatMoreActionsToolbarMenu
+        }
+        .visibilityPriority(.low)
+    }
+    #endif
+
+    @ToolbarContentBuilder
+    private var chatToolbarLegacy: some ToolbarContent {
+        #if canImport(UIKit)
+        ToolbarItem(placement: .principal) {
+            chatPrincipalTitleButton
+        }
+        #endif
+
+        ToolbarItemGroup(placement: .primaryAction) {
+            if scene.selectedWorkspace != nil {
+                chatFilesToolbarButton
+            }
+            // 检查器的一键入口：原来只能从「更多」菜单里点，菜单收起动画结束后才开始呈现，
+            // 体感就是「点了没反应」。菜单里的入口保留。
+            if scene.activeSessionKey != nil {
+                inspectorToolbarButton()
+            }
+            chatMoreActionsToolbarMenu
+        }
+    }
+
+    #if canImport(UIKit)
+    private var chatPrincipalTitleButton: some View {
+        Button {
+            scene.showQuickSwitcher = true
+        } label: {
+            VStack(spacing: 1) {
+                HStack(spacing: 4) {
+                    Text(scene.selectedSession?.name ?? "新对话")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .hcFont(.micro, weight: .semibold)
+                        .foregroundStyle(palette.textMuted)
+                }
+                ChatConnectionSubtitle(workspaceName: scene.selectedWorkspace?.name ?? "HappyClaw")
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("切换工作区与会话")
+        .accessibilityValue(store.wsConnected ? "已连接" : "重连中")
+    }
+    #endif
+
+    private var chatFilesToolbarButton: some View {
+        Button {
+            HCHaptics.light()
+            scene.showWorkspaceFilesSheet = true
+        } label: {
+            Label("文件", systemImage: "folder")
+                .foregroundStyle(palette.textPrimary)
+        }
+        .help("工作区文件与 Git 变更")
+        .accessibilityLabel("工作区文件与 Git 变更")
+        .accessibilityIdentifier("chat-files-button")
+    }
+
+    private var chatMoreActionsToolbarMenu: some View {
+        ChatMoreActionsMenu(
+            onToggleSearch: {
+                HCHaptics.light()
+                withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                    isSearchBarVisible.toggle()
+                    if isSearchBarVisible {
+                        isSearchFieldFocused = true
+                    } else {
+                        inChatSearchQuery = ""
+                    }
+                }
+            },
+            onOpenInspector: { openInspectorFromMenu() }
+        )
     }
 
     /// Keeps the viewport adapters and `ChatScrollController` synchronized when the user

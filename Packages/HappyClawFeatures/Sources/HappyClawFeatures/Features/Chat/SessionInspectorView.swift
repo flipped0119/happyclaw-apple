@@ -43,14 +43,13 @@ struct SessionInspectorView: View {
 
     @State private var previewTarget: WorkspaceReviewTarget?
     @State private var deleteTarget: WorkspaceReviewTarget?
-    @State private var showDeleteFile = false
-    @State private var showNewDirectory = false
+    @State private var lastDeleteErrorTargetId: String?
     @State private var newDirectoryName = ""
     @State private var directoryTarget: WorkspaceReviewTarget?
+    @State private var lastDirectoryErrorTargetId: String?
     @State private var showModelPicker = false
     @State private var showFileImporter = false
     @State private var fileSearchText = ""
-    @State private var showResetContextConfirm = false
     @State private var resetContextTarget: String?
 
     private var showsDismissButton: Bool {
@@ -231,11 +230,17 @@ struct SessionInspectorView: View {
                         }
                     }
                     Button("新建目录", systemImage: "folder.badge.plus") {
+                        newDirectoryName = ""
                         directoryTarget = scene.reviewTarget(path: currentSubpath)
-                        newDirectoryName = ""; showNewDirectory = true
                     }.frame(minHeight: 44)
-                    if let directoryTarget, let error = store.domainErrors[directoryTarget.id] { Text(error).foregroundStyle(.red) }
-                    if let deleteTarget, let error = store.domainErrors[deleteTarget.id] { Text(error).foregroundStyle(.red) }
+                    if let errorId = directoryTarget?.id ?? lastDirectoryErrorTargetId,
+                       let error = store.domainErrors[errorId] {
+                        Text(error).foregroundStyle(.red)
+                    }
+                    if let errorId = deleteTarget?.id ?? lastDeleteErrorTargetId,
+                       let error = store.domainErrors[errorId] {
+                        Text(error).foregroundStyle(.red)
+                    }
                     if let error = store.chatError { Text(error).foregroundStyle(.red) }
                 }
 
@@ -244,7 +249,6 @@ struct SessionInspectorView: View {
                     Button(role: .destructive) {
                         guard let key = scene.activeSessionKey else { return }
                         resetContextTarget = key
-                        showResetContextConfirm = true
                     } label: {
                         Label("重置当前会话上下文", systemImage: "arrow.counterclockwise")
                     }
@@ -268,32 +272,30 @@ struct SessionInspectorView: View {
             // 筛选只作用于当前目录：换目录后清空，免得旧关键字把新目录筛空。
             .onChange(of: currentSubpath) { _, _ in fileSearchText = "" }
             .sheet(item: $previewTarget) { WorkspaceFilePreview(target: $0) }
-            .alert("新建目录", isPresented: $showNewDirectory) {
+            .hcAlert("新建目录", item: $directoryTarget) { target in
                 TextField("目录名", text: $newDirectoryName)
                 Button("创建") {
-                    guard let directoryTarget else { return }
                     let name = newDirectoryName
-                    Task { _ = await store.createReviewDirectory(directoryTarget, name: name) }
+                    lastDirectoryErrorTargetId = target.id
+                    Task { _ = await store.createReviewDirectory(target, name: name) }
                 }
-                Button("取消", role: .cancel) { }
+                Button("取消", role: .cancel) {}
             }
-            .confirmationDialog("删除此文件或目录？", isPresented: $showDeleteFile, titleVisibility: .visible) {
+            .hcConfirmationDialog("删除此文件或目录？", item: $deleteTarget, titleVisibility: .visible) { target in
                 Button("删除", role: .destructive) {
-                    guard let target = deleteTarget else { return }
+                    lastDeleteErrorTargetId = target.id
                     Task { _ = await store.deleteReviewFile(target) }
                 }
-                Button("取消", role: .cancel) { deleteTarget = nil }
-            } message: { Text("将删除 \(deleteTarget?.path ?? "") 及目录中的内容，此操作不可撤销。") }
-            .confirmationDialog("清空当前会话上下文？", isPresented: $showResetContextConfirm, titleVisibility: .visible) {
+                Button("取消", role: .cancel) {}
+            } message: { target in
+                Text("将删除 \(target.path) 及目录中的内容，此操作不可撤销。")
+            }
+            .hcConfirmationDialog("清空当前会话上下文？", item: $resetContextTarget, titleVisibility: .visible) { target in
                 Button("删除当前会话消息并清空上下文", role: .destructive) {
-                    let target = resetContextTarget
-                    resetContextTarget = nil
-                    if let target {
-                        Task { await scene.clearActiveHistory(sessionKey: target) }
-                    }
+                    Task { await scene.clearActiveHistory(sessionKey: target) }
                 }
-                Button("取消", role: .cancel) { resetContextTarget = nil }
-            } message: {
+                Button("取消", role: .cancel) {}
+            } message: { _ in
                 Text("会删除当前会话消息并清空模型上下文。工作区文件和持久记忆会保留。")
             }
             .sheet(isPresented: $showModelPicker) {
@@ -386,7 +388,6 @@ struct SessionInspectorView: View {
         .contextMenu {
             Button("删除", systemImage: "trash", role: .destructive) {
                 deleteTarget = scene.reviewTarget(path: file.path)
-                showDeleteFile = true
             }
             if !file.isDirectory {
                 Button {
