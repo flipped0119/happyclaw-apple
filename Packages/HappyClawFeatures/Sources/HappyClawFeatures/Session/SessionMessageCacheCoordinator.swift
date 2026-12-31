@@ -138,6 +138,7 @@ enum SessionMessageCacheCoordinator {
             sinceAppliedSeq: startAppliedSeq,
             sinceLiveWriteSeq: startLiveWriteSeq
         ) else { return }
+        store.sharedData.threadLedger.markFullCacheHydrated(sessionKey)
         if holdsOnlyOurTail, let currentMessages, seeded == currentMessages {
             return
         }
@@ -189,9 +190,11 @@ enum SessionMessageCacheCoordinator {
         store.messageCachePersistTasks[sessionKey]?.cancel()
         store.messageCachePersistTasks[sessionKey] = nil
         SessionCacheMemoryManager.clearPersistPending(sessionKey, in: store.sharedData)
-        // If rows were already evicted from memory (`nil`), never treat the absence as an empty
-        // conversation and wipe valid disk cache files.
-        guard let source = store.messagesBySessionKey[sessionKey] else { return }
+        // If rows were already evicted from memory (`nil`) or only contain post-eviction live deltas
+        // before full hydration / server fetch settles, never overwrite complete disk history.
+        guard !store.sharedData.threadLedger.isAwaitingFullHistoryAfterEviction(for: sessionKey),
+              let source = store.messagesBySessionKey[sessionKey]
+        else { return }
         let snapshot = SessionMessageDiskCachePolicy.persistableMessages(
             from: source,
             limit: SessionMessageDiskCachePolicy.fullSnapshotLimit
@@ -209,7 +212,9 @@ enum SessionMessageCacheCoordinator {
     /// the first change after a quiet period writes after `delay`, later ones join the pending write,
     /// which snapshots the latest messages when it fires. Backgrounding and leaving the chat flush it.
     static func schedulePersistCachedMessages(for sessionKey: String, delay: Duration = .milliseconds(450), store: AppStore) {
-        guard store.persistsSessionState, store.enableMessageDiskCache else { return }
+        guard store.persistsSessionState, store.enableMessageDiskCache,
+              !store.sharedData.threadLedger.isAwaitingFullHistoryAfterEviction(for: sessionKey)
+        else { return }
         if let pending = store.messageCachePersistTasks[sessionKey], !pending.isCancelled { return }
         let wait = MessageCacheWritePolicy.wait(
             since: store.lastMessageCachePersistAt[sessionKey], now: .now, delay: delay

@@ -65,6 +65,7 @@ public struct ThreadStateLedger: Sendable {
         var entryFence: Date?
         var hasAuthoritativeFetch: Bool = false
         var wasCleared: Bool = false
+        var evictedIncompleteHistory: Bool = false
     }
 
     /// Shared by session selection and resume. Only accepted full pages restart the delta window.
@@ -255,6 +256,7 @@ public struct ThreadStateLedger: Sendable {
         state.syntheticPreRunPersistedIdsById.removeAll()
         state.hasAuthoritativeFetch = true
         state.wasCleared = true
+        state.evictedIncompleteHistory = false
         state.entryFence = now
         sessions[sessionKey] = state
         unsettledPriorRunIdsBySessionKey.removeValue(forKey: sessionKey)
@@ -284,13 +286,24 @@ public struct ThreadStateLedger: Sendable {
     /// tombstones, path-dropped deletions, and cleared-session protection intact.
     public mutating func markMemoryEvicted(_ sessionKey: String) {
         lastFullPageAtBySessionKey[sessionKey] = nil
-        guard var state = sessions[sessionKey] else { return }
+        var state = sessions[sessionKey] ?? SessionState()
         state.fetchSeq &+= 1; state.appliedSeq = state.fetchSeq; state.liveWriteSeq &+= 1
         state.liveWrites.removeAll()
         if !state.wasCleared {
             state.hasAuthoritativeFetch = false
+            state.evictedIncompleteHistory = true
         }
         sessions[sessionKey] = state
+    }
+
+    public mutating func markFullCacheHydrated(_ sessionKey: String) {
+        guard var state = sessions[sessionKey] else { return }
+        state.evictedIncompleteHistory = false
+        sessions[sessionKey] = state
+    }
+
+    public func isAwaitingFullHistoryAfterEviction(for sessionKey: String) -> Bool {
+        sessions[sessionKey]?.evictedIncompleteHistory == true
     }
 
     public mutating func reset() {
@@ -378,6 +391,7 @@ public struct ThreadStateLedger: Sendable {
             state.appliedSeq = ticket.seq
         }
         state.hasAuthoritativeFetch = true
+        state.evictedIncompleteHistory = false
 
         let dedupedSnapshot = Self.deduped(snapshot.filter { state.tombstones[$0.id] == nil })
         state.wasCleared = dedupedSnapshot.isEmpty

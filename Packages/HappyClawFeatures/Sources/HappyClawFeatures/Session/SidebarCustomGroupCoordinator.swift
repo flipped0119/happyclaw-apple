@@ -132,8 +132,16 @@ public enum SidebarCustomGroupCoordinator {
         session: SessionInfo,
         prefs: WorkspaceSidebarPrefsStore?
     ) -> HCSidebarDeleteEligibility {
+        deleteEligibility(workspaceJid: workspaceJid, sessionId: session.id, prefs: prefs)
+    }
+
+    public static func deleteEligibility(
+        workspaceJid: String,
+        sessionId: String,
+        prefs: WorkspaceSidebarPrefsStore?
+    ) -> HCSidebarDeleteEligibility {
         guard let prefs else { return .allowed }
-        let runtimeKey = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: session.id)
+        let runtimeKey = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
         let isArchived = prefs.isSessionArchived(runtimeKey) || prefs.isArchived(workspaceJid)
         return HCSidebarSessionRemovalPolicy.eligibility(
             isArchived: isArchived,

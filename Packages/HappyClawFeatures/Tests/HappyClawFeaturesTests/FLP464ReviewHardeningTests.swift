@@ -351,4 +351,77 @@ struct FLP464ReviewHardeningTests {
         #expect(prefs.customGroupId(forSessionKey: runtimeKey) == nil)
         #expect(prefs.customGroups.map(\.id) == [groupB.id])
     }
+
+    @Test("Post-eviction live delta message does not overwrite full on-disk history cache")
+    func postEvictionDeltaDoesNotOverwriteFullDiskCache() throws {
+        let suiteName = "io.happyclaw.flp464.evict-disk.\(UUID().uuidString)"
+        let defaults = try #require(TestDefaults.suite(named: suiteName))
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hc-flp464-evict-disk-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: cacheDir)
+        }
+        let store = AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            stateCacheDirectory: cacheDir,
+            autoRestore: false,
+            enableWebSocket: false
+        )
+        store.activateOwnershipNamespace("https://example.test::alice")
+        let key = "ws:disk#agent:s1"
+        let fullHistory = (1...5).map { idx in
+            ChatMessage(id: "m-\(idx)", chatJid: key, sender: "u", senderName: "U", content: "msg-\(idx)", timestamp: "2026-12-31T10:00:0\(idx)Z", isFromMe: true)
+        }
+        store.messagesBySessionKey[key] = fullHistory
+        SessionMessageCacheCoordinator.persistCachedMessages(for: key, store: store)
+        HCStateCache.flush()
+
+        // Evict from memory (sets `evictedIncompleteHistory = true`).
+        _ = SessionCacheMemoryManager.purgeRefetchableCaches(in: store.sharedData)
+        #expect(store.messagesBySessionKey[key] == nil)
+        #expect(store.sharedData.threadLedger.isAwaitingFullHistoryAfterEviction(for: key))
+
+        // A single live WS delta arrives while evicted; persisting must NOT clobber the 5-message disk cache.
+        let delta = ChatMessage(id: "m-6", chatJid: key, sender: "assistant", senderName: "Bot", content: "delta", timestamp: "2026-12-31T10:01:00Z", isFromMe: true)
+        store.sharedData.threadLedger.markLiveWrite(delta, for: key)
+        store.messagesBySessionKey[key] = [delta]
+        SessionMessageCacheCoordinator.persistCachedMessages(for: key, store: store)
+        HCStateCache.flush()
+
+        let cacheKey = SessionMessageCacheCoordinator.sessionMessagesCacheKey(for: key, store: store)
+        let persisted = HCStateCache.load(cacheKey, as: [ChatMessage].self, in: store.stateCacheDirectory)
+        #expect(persisted?.map(\.id) == ["m-1", "m-2", "m-3", "m-4", "m-5"])
+        SessionCacheMemoryManager.reset(for: store.sharedData)
+    }
+
+    @Test("AppStore.deleteSession enforces custom-group delete protection across all entry points")
+    func storeDeleteSessionBlocksUnarchivedCustomGroupedSession() async throws {
+        let ctx = try makeIsolatedContext()
+        defer {
+            _ = ctx.account.close(reason: .signOut())
+            ctx.defaults.removePersistentDomain(forName: ctx.suiteName)
+        }
+        let ws = try #require(ctx.store.workspaces.first)
+        let session = SessionInfo(
+            id: "s-protected-delete",
+            name: "Protected Delete",
+            createdAt: "2026-12-31T10:00:00Z",
+            lastActiveAt: "2026-12-31T10:05:00Z"
+        )
+        ctx.store.sessionsByWorkspace[ws.jid] = [session]
+        let prefs = ctx.account.workspaceSidebarPrefs
+        let group = try #require(prefs.createCustomGroup(named: "受保护组"))
+        let runtimeKey = SessionAddress.runtimeJid(workspaceJid: ws.jid, sessionId: session.id)
+        prefs.assignSession(runtimeKey, toGroup: group.id)
+
+        // Direct store.deleteSession must refuse to delete and preserve group metadata.
+        await ctx.store.deleteSession(workspaceJid: ws.jid, sessionId: session.id)
+        #expect(ctx.store.sessionsByWorkspace[ws.jid]?.contains(where: { $0.id == session.id }) == true)
+        #expect(prefs.customGroupId(forSessionKey: runtimeKey) == group.id)
+        #expect(ctx.store.platformToast?.contains("受保护组") == true)
+    }
 }

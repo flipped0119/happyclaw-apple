@@ -617,6 +617,7 @@ extension AppStore {
     public func deleteSession(workspaceJid: String, sessionId: String) async {
         let scope = taskScope
         guard AppLockActionGate.allows(self), let client = apiClient else { return }
+        if case let .protectedInCustomGroup(groupName) = SidebarCustomGroupCoordinator.deleteEligibility(workspaceJid: workspaceJid, sessionId: sessionId, prefs: accountSession?.workspaceSidebarPrefs) { showToast(HCSidebarSessionRemovalPolicy.protectionMessage(groupName: groupName)); return }
         do {
             try await client.deleteSession(workspaceJid: workspaceJid, sessionId: sessionId)
             guard scope.isActive, AppLockActionGate.allows(self) else { return }
