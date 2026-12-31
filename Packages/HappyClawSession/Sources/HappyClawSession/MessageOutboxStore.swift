@@ -13,11 +13,20 @@ public struct OutboxLoadReport: Sendable {
     public let items: [PendingOutgoingMessage]
     public let quarantinedManifest: Bool
     public let skippedCorruptedCount: Int
+    /// IDs of restored items classified as `.unconfirmed` by `HCOutboxRecoveryPolicy`
+    /// (already dispatched before crash/kill without server confirmation; held from blind auto-retry).
+    public let unconfirmedIds: Set<String>
 
-    public init(items: [PendingOutgoingMessage], quarantinedManifest: Bool, skippedCorruptedCount: Int) {
+    public init(
+        items: [PendingOutgoingMessage],
+        quarantinedManifest: Bool,
+        skippedCorruptedCount: Int,
+        unconfirmedIds: Set<String> = []
+    ) {
         self.items = items
         self.quarantinedManifest = quarantinedManifest
         self.skippedCorruptedCount = skippedCorruptedCount
+        self.unconfirmedIds = unconfirmedIds
     }
 
     public var hadCorruption: Bool {
@@ -379,6 +388,7 @@ public enum HCMessageOutboxStore {
             }
 
             var loaded: [PendingOutgoingMessage] = []
+            var unconfirmedIds: Set<String> = []
             var referencedFiles: Set<String> = []
             var needsRewrite = false
             var skippedCorruptedCount = 0
@@ -419,20 +429,16 @@ public enum HCMessageOutboxStore {
                 }
 
                 let withinDedupWindow = now.timeIntervalSince(entry.createdAt) < serverDedupWindow
-                let canAutoRetry: Bool
-                let restoredError: String?
-                if !withinDedupWindow {
-                    canAutoRetry = false
-                    restoredError = "已超过 24 小时自动重发窗口，请确认历史记录后手动重试或删除。"
-                } else if entry.chunkFinishInFlight == true {
-                    canAutoRetry = false
-                    restoredError = "上次附件上传完成时应用中断，请确认历史记录后手动重试或删除。"
-                } else if entry.wasSending && entry.canAutoRetry {
-                    canAutoRetry = true
-                    restoredError = "上次发送中断，正在确认并重发（已保留原消息编号避免重复）。"
-                } else {
-                    canAutoRetry = entry.canAutoRetry
-                    restoredError = entry.error
+                let recovery = HCOutboxRecoveryPolicy.evaluate(
+                    wasSending: entry.wasSending,
+                    hasDispatched: entry.hasDispatched ?? false,
+                    chunkFinishInFlight: entry.chunkFinishInFlight ?? false,
+                    previousCanAutoRetry: entry.canAutoRetry,
+                    previousError: entry.error,
+                    withinDedupWindow: withinDedupWindow
+                )
+                if recovery.state == .unconfirmed {
+                    unconfirmedIds.insert(entry.id)
                 }
 
                 loaded.append(
@@ -445,10 +451,10 @@ public enum HCMessageOutboxStore {
                         mode: entry.mode,
                         timestamp: entry.timestamp,
                         createdAt: entry.createdAt,
-                        error: restoredError,
+                        error: recovery.restoredError,
                         isSending: false,
                         autoRetryCount: 0,
-                        canAutoRetry: canAutoRetry,
+                        canAutoRetry: recovery.canAutoRetry,
                         isWaitingAutoRetry: false,
                         hasDispatched: entry.hasDispatched ?? false,
                         quotedReply: entry.quotedReply?.asChatMessage(),
@@ -465,6 +471,8 @@ public enum HCMessageOutboxStore {
             if loaded.count > maxEntriesPerIdentity {
                 loaded.sort { ($0.createdAt, $0.timestamp, $0.id) < ($1.createdAt, $1.timestamp, $1.id) }
                 loaded = Array(loaded.suffix(maxEntriesPerIdentity))
+                let survivingIds = Set(loaded.map(\.id))
+                unconfirmedIds.formIntersection(survivingIds)
                 referencedFiles = Set(loaded.flatMap { $0.persistedAttachmentRefs.map(\.fileKey) })
                 needsRewrite = true
             }
@@ -491,7 +499,8 @@ public enum HCMessageOutboxStore {
             return OutboxLoadReport(
                 items: loaded,
                 quarantinedManifest: false,
-                skippedCorruptedCount: skippedCorruptedCount
+                skippedCorruptedCount: skippedCorruptedCount,
+                unconfirmedIds: unconfirmedIds
             )
         }
     }

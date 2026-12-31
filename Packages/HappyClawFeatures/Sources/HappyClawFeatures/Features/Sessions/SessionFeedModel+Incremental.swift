@@ -149,11 +149,23 @@ extension SessionFeedModel {
     ) {
         let showTag = showsWorkspaceTag
         let pinnedSection = showsPinnedSection
+        let groupPrefs = activeCustomGroupPrefs
+        let projectsCustomOrArchive = groupPrefs != nil
+            && (!(groupPrefs?.customGroups.isEmpty ?? true) || !(groupPrefs?.archivedSessionKeys.isEmpty ?? true))
+            && statusFilter == .all
+            && !isSearching
+            && scope != .pinned
+        func isExcludedFromAutomationFold(_ row: SessionFeed.Row) -> Bool {
+            guard projectsCustomOrArchive, let groupPrefs else { return false }
+            let key = SessionAddress.runtimeJid(workspaceJid: row.workspaceJid, sessionId: row.session.id)
+            if groupPrefs.isSessionArchived(key) { return true }
+            return !row.session.isPinned && groupPrefs.customGroupId(forSessionKey: key) != nil
+        }
         var sections = renderedSections
         var mutated = false
         var dirtyAutomationBuckets: Set<SessionFeedGrouping.Bucket> = []
 
-        for row in cachedPrefixRows where !row.takesOwnLine {
+        for row in cachedPrefixRows where !row.takesOwnLine && !isExcludedFromAutomationFold(row) {
             let key = SessionAddress.runtimeJid(workspaceJid: row.workspaceJid, sessionId: row.session.id)
             if changedRuntimeKeys.contains(key) {
                 dirtyAutomationBuckets.insert(bucketForRow(row, pinnedSection: pinnedSection, boundaries: boundaries))
@@ -173,7 +185,9 @@ extension SessionFeedModel {
                             boundaries: boundaries,
                             calendar: calendar,
                             worker: existing.worker,
-                            hasWorkItemFold: existing.hasWorkItemFold
+                            hasWorkItemFold: existing.hasWorkItemFold,
+                            customGroup: groupPrefs?.customGroup(forSessionKey: existing.runtimeKey),
+                            isArchived: groupPrefs?.isSessionArchived(existing.runtimeKey) == true
                         )
                         if updated != existing {
                             sections[sIdx].entries[eIdx] = .row(updated)
@@ -183,7 +197,9 @@ extension SessionFeedModel {
                 case .automationGroup(let existing):
                     if dirtyAutomationBuckets.contains(existing.bucket) {
                         let bucketRuns = cachedPrefixRows.filter {
-                            !$0.takesOwnLine && bucketForRow($0, pinnedSection: pinnedSection, boundaries: boundaries) == existing.bucket
+                            !$0.takesOwnLine
+                                && !isExcludedFromAutomationFold($0)
+                                && bucketForRow($0, pinnedSection: pinnedSection, boundaries: boundaries) == existing.bucket
                         }
                         let group = SessionFeedGrouping.AutomationGroup(bucket: existing.bucket, rows: bucketRuns)
                         let updated = makeAutomationGroupViewState(group: group, isExpanded: existing.isExpanded, liveInput: liveInput)

@@ -82,4 +82,124 @@ public enum HCDuoAdaptiveLayoutPolicy: Equatable, Sendable {
               (next.posture == .tallRegular && previous.selection != next.selection) else { return nil }
         return preferredSplitColumnVisibility(posture: next.posture, hasActiveSession: next.selection != nil)
     }
+
+    // MARK: - Regular / Unfolded Duo Draggable Split Divider & Optional Trailing Action Rail
+
+    public static let draggableSidebarWidthRange: ClosedRange<CGFloat> = 220 ... 340
+    public static let sidebarCollapseThreshold: CGFloat = 180
+    public static let collapsedIconRailWidth: CGFloat = 56
+    public static let trailingActionRailWidth: CGFloat = 48
+
+    public enum SidebarDragOutcome: Equatable, Sendable {
+        case resize(CGFloat)
+        case collapse
+    }
+
+    public struct SidebarDragEvaluation: Equatable, Sendable {
+        public let previewWidth: CGFloat
+        public let showsCollapseIndicator: Bool
+        public let commitOutcome: SidebarDragOutcome
+
+        public init(previewWidth: CGFloat, showsCollapseIndicator: Bool, commitOutcome: SidebarDragOutcome) {
+            self.previewWidth = previewWidth
+            self.showsCollapseIndicator = showsCollapseIndicator
+            self.commitOutcome = commitOutcome
+        }
+    }
+
+    public static func clampedDraggableSidebarWidth(_ width: CGFloat) -> CGFloat {
+        guard width.isFinite else { return draggableSidebarWidthRange.lowerBound }
+        return min(max(width, draggableSidebarWidthRange.lowerBound), draggableSidebarWidthRange.upperBound)
+    }
+
+    public static func resolvedDraggableSidebarWidth(savedWidth: Double?, fallback: CGFloat) -> CGFloat {
+        if let savedWidth, savedWidth.isFinite {
+            return clampedDraggableSidebarWidth(CGFloat(savedWidth))
+        }
+        return clampedDraggableSidebarWidth(fallback)
+    }
+
+    /// Evaluates an interactive divider drag gesture starting from `startWidth`.
+    /// Widths in `220...340pt` resize and persist; dragging below `180pt` displays the `×` collapse
+    /// indicator and collapses the sidebar into the narrow icon rail on release.
+    public static func evaluateSidebarDrag(
+        startWidth: CGFloat,
+        translationWidth: CGFloat
+    ) -> SidebarDragEvaluation {
+        let base = startWidth.isFinite ? startWidth : draggableSidebarWidthRange.lowerBound
+        let delta = translationWidth.isFinite ? translationWidth : 0
+        let raw = base + delta
+        if raw < sidebarCollapseThreshold {
+            let preview = max(120, min(raw, sidebarCollapseThreshold))
+            return SidebarDragEvaluation(
+                previewWidth: preview,
+                showsCollapseIndicator: true,
+                commitOutcome: .collapse
+            )
+        }
+        let clamped = clampedDraggableSidebarWidth(raw)
+        return SidebarDragEvaluation(
+            previewWidth: clamped,
+            showsCollapseIndicator: false,
+            commitOutcome: .resize(clamped)
+        )
+    }
+
+    /// Trailing thumb action rail activates strictly on unfolded landscape iPhone Duo when opted in.
+    /// Folded Duo cover display (`.compact`), portrait Duo (`.tallRegular`), ordinary iPhone (`.compact`),
+    /// iPad (`toolbarVerticalEdge == nil`), and macOS (`isMac == true`) always return `nil`.
+    public static func trailingActionRailEdge(
+        enabledInPreferences: Bool,
+        posture: HCDuoWindowPosture,
+        toolbarVerticalEdge: HorizontalEdge?,
+        isMac: Bool
+    ) -> HorizontalEdge? {
+        guard enabledInPreferences,
+              !isMac,
+              posture == .wideRegular,
+              let toolbarVerticalEdge
+        else {
+            return nil
+        }
+        return toolbarVerticalEdge
+    }
+
+    public static func showsTrailingActionRail(
+        enabledInPreferences: Bool,
+        posture: HCDuoWindowPosture,
+        toolbarVerticalEdge: HorizontalEdge?,
+        isMac: Bool
+    ) -> Bool {
+        trailingActionRailEdge(
+            enabledInPreferences: enabledInPreferences,
+            posture: posture,
+            toolbarVerticalEdge: toolbarVerticalEdge,
+            isMac: isMac
+        ) != nil
+    }
+
+    /// When the trailing thumb action rail is shown, it owns Settings (`.platform`), so sidebar
+    /// navigation bars omit `.platform` to stay single-owner while keeping Chat, Agents, and
+    /// Automations 1-tap reachable.
+    public static func omitsPlatformTabFromSidebarChrome(showsTrailingActionRail: Bool) -> Bool {
+        showsTrailingActionRail
+    }
+
+    /// Keeps New Chat, Search, and Settings single-owner: omitted from the sidebar bar and
+    /// collapsed leading icon rail whenever the trailing thumb action rail owns them.
+    public static func omitsDuplicatedSidebarActions(showsTrailingActionRail: Bool) -> Bool {
+        showsTrailingActionRail
+    }
+
+    /// Resolves the target workspace for creating a new conversation from the collapsed or trailing
+    /// action rail, matching `SessionFeedModel.activeTargetWorkspace` so an explicit sidebar scope
+    /// always takes precedence over the detail column's open workspace.
+    public static func resolvedRailNewSessionWorkspaceJid(
+        feedTargetWorkspaceJid: String?,
+        sceneSelectedWorkspaceJid: String?,
+        storeSelectedWorkspaceJid: String?,
+        firstWorkspaceJid: String?
+    ) -> String? {
+        feedTargetWorkspaceJid ?? sceneSelectedWorkspaceJid ?? storeSelectedWorkspaceJid ?? firstWorkspaceJid
+    }
 }

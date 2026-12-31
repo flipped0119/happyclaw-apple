@@ -77,6 +77,10 @@ extension View {
 extension EnvironmentValues {
     /// Whether the enclosing keep-alive section in `HCSectionStack` is currently visible.
     @Entry var hcIsSectionActive = true
+    /// Whether the conversation sidebar is currently revealed (used to defer closed-sidebar list syncs).
+    @Entry var hcIsSidebarVisible = true
+    /// Whether the unfolded Duo landscape trailing thumb action rail currently owns New Chat / Search / Settings.
+    @Entry var hcDuoTrailingActionRailShown = false
 }
 
 struct HCSectionStack<Content: View>: View {
@@ -169,10 +173,11 @@ struct HCSectionBar: View {
     @Environment(AppStore.self) private var store
     @Environment(\.hcPalette) private var palette
     var showsTitles = false
+    var omitsPlatform = false
 
     var body: some View {
         HStack(spacing: 4) {
-            ForEach(HCShellChromePolicy.sectionTabs) { tab in
+            ForEach(HCShellChromePolicy.sectionTabs(omitsPlatformForTrailingRail: omitsPlatform)) { tab in
                 sectionButton(tab)
             }
         }

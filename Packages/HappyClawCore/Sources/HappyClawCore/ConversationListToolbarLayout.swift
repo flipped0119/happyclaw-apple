@@ -44,14 +44,14 @@ public struct HCConversationListToolbarLayout: Equatable, Sendable {
     /// The 更多 button carries the pending-inbox badge because the inbox sits in its menu.
     public let badgesOverflowButton: Bool
 
-    public init(pendingInboxCount: Int, isSidebarColumn: Bool = false) {
+    public init(pendingInboxCount: Int, isSidebarColumn: Bool = false, omitsNewSession: Bool = false) {
         scopeTitlePlacement = isSidebarColumn ? .sidebarHeader : .principal
         // The sidebar bar shares ~300pt with the split view's toggle; a fourth trailing button
         // sends new conversation into the system overflow ("•••"), so the inbox stays in 更多
         // there and badges it (the section bar's 设置 also shows the count).
         let inboxInBar = pendingInboxCount > 0 && !isSidebarColumn
         badgesOverflowButton = pendingInboxCount > 0 && isSidebarColumn
-        barItems = (inboxInBar ? [.action(.inbox)] : []) + [.action(.newSession)]
+        barItems = (inboxInBar ? [.action(.inbox)] : []) + (omitsNewSession ? [] : [.action(.newSession)])
         menuSections = [
             (inboxInBar ? [] : [.inbox]) + [.commandPalette, .workspaceFiles, .layoutToggle],
             [.newWorkspace],

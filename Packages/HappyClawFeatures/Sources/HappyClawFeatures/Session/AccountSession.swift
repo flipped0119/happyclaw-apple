@@ -126,6 +126,11 @@ public final class AccountSession: Identifiable {
         let coordinator = store.resume.coordinator
         self.mountedSyncCoordinator = coordinator
         self.syncCoordinator = coordinator
+        coordinator.onForegroundHousekeeping = { [weak self] in
+            guard let self, !self.isClosed, self.taskScope.isActive else { return }
+            guard case .connected = self.store.connectionState, self.apiClient != nil else { return }
+            await self.refreshVoiceTranscriptionStatus()
+        }
 
         store.bind(to: self)
         store.sharedData.socketInstalled = { [weak self] in
@@ -181,9 +186,8 @@ public final class AccountSession: Identifiable {
     }
 
     func scheduleVoiceTranscriptionProbe() {
-        taskScope.spawnKeyed("voice.status") { [weak self] in
-            await self?.refreshVoiceTranscriptionStatus()
-        }
+        guard !isClosed, taskScope.isActive else { return }
+        _ = mountedSyncCoordinator.triggerForegroundHousekeeping(isInitial: true)
     }
 
     func seedVoiceTranscriptionStatus(_ status: AudioTranscribeStatus) {

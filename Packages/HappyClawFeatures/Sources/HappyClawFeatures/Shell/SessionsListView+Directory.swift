@@ -224,7 +224,15 @@ extension SessionsListContentView {
             },
             onTogglePinSession: { workspaceJid, session in
                 HCHaptics.medium()
-                Task { await store.togglePinSession(workspaceJid: workspaceJid, session: session) }
+                let prefs = workspaceSidebarPrefs
+                Task {
+                    await SidebarCustomGroupCoordinator.togglePinSession(
+                        workspaceJid: workspaceJid,
+                        session: session,
+                        store: store,
+                        prefs: prefs
+                    )
+                }
             },
             onRenameSession: { workspaceJid, session in
                 sessionRenameDraft = session.name
@@ -234,7 +242,7 @@ extension SessionsListContentView {
                 scene.imBindingTarget = .session(workspaceJid: workspaceJid, sessionId: session.id, sessionName: session.name)
             },
             onDeleteSession: { workspaceJid, session in
-                sessionPendingDelete = (workspaceJid, session)
+                requestDeleteSession(workspaceJid: workspaceJid, session: session)
             }
         )
     }
@@ -560,15 +568,32 @@ extension SessionsListContentView {
                 Divider()
             }
             Button(session.isPinned ? "取消置顶" : "置顶") {
-                Task { await store.togglePinSession(workspaceJid: workspace.jid, session: session) }
+                let prefs = workspaceSidebarPrefs
+                Task {
+                    await SidebarCustomGroupCoordinator.togglePinSession(
+                        workspaceJid: workspace.jid,
+                        session: session,
+                        store: store,
+                        prefs: prefs
+                    )
+                }
             }
             Button("重命名") { sessionRenameDraft = session.name; sessionPendingRename = (workspace.jid, session) }
+            if let prefs = workspaceSidebarPrefs {
+                let runtimeKey = SessionAddress.runtimeJid(workspaceJid: workspace.jid, sessionId: session.id)
+                let isArchived = prefs.isSessionArchived(runtimeKey)
+                Button(isArchived ? "取消归档" : "归档") {
+                    HCHaptics.selection()
+                    prefs.setSessionArchived(!isArchived, for: runtimeKey)
+                    store.showToast(isArchived ? "已取消归档「\(session.name)」" : "已归档会话「\(session.name)」")
+                }
+            }
             if workspace.readOnly != true, session.isImBindable {
                 Button("飞书 / IM 绑定") {
                     scene.imBindingTarget = .session(workspaceJid: workspace.jid, sessionId: session.id, sessionName: session.name)
                 }
             }
-            Button("删除", role: .destructive) { sessionPendingDelete = (workspace.jid, session) }
+            Button("删除", role: .destructive) { requestDeleteSession(workspaceJid: workspace.jid, session: session) }
         } label: {
             Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
         }

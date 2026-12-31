@@ -7,6 +7,38 @@ public enum HCCacheBounds {
     public static let turnTraces = 400
     public static let fileListings = 64
     public static let autocompleteRoots = 32
+    /// Maximum number of hot session message lists retained in memory simultaneously.
+    public static let messageSessions = 24
+    /// Target size after an LRU trim pass on hot session message lists.
+    public static let messageSessionsTrimTarget = 18
+
+    /// Moves `key` to the most-recently-used end of `order`.
+    public static func touchLRU<K: Hashable>(_ key: K, in order: [K]) -> [K] {
+        var next = order.filter { $0 != key }
+        next.append(key)
+        return next
+    }
+
+    /// Returns keys to evict from a bounded LRU cache so at most `target` remain,
+    /// preserving any protected key (visible, streaming, or pending-outbox sessions).
+    public static func lruEvictions<K: Hashable>(
+        _ keys: some Collection<K>,
+        accessOrder: [K],
+        limit: Int,
+        target: Int,
+        isProtected: (K) -> Bool
+    ) -> [K] {
+        guard keys.count > limit else { return [] }
+        return evictions(keys, insertionOrder: accessOrder, target: max(0, target), isProtected: isProtected)
+    }
+
+    /// Returns all non-protected keys to release under memory pressure.
+    public static func memoryWarningEvictions<K: Hashable>(
+        _ keys: some Collection<K>,
+        isProtected: (K) -> Bool
+    ) -> [K] {
+        keys.filter { !isProtected($0) }
+    }
 
     /// Keys to drop from `keys` so that at most `target` remain, never choosing a protected key.
     /// Candidates are taken oldest first along `insertionOrder` (keys missing from it, which should

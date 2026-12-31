@@ -8,15 +8,9 @@ extension HCSharedAppData {
         lifecycleObservers = HCAppLifecycleObservers { [weak self] in self?.purgeRefetchableCaches() }
     }
 
-    /// 只丢能按需重取的：文件列表、不可见会话的 @ 补全根目录与回合轨迹。
-    /// 消息不丢：它们带分页和未发送状态，重取会改变用户正在看的内容。
+    /// 内存告警时丢弃可重取缓存与非活跃、无待发消息的会话热缓存；可见/流式/有待发消息的会话不丢。
     func purgeRefetchableCaches() {
-        let visible = resume.sceneRegistry?.visibleSessionKeys ?? []
-        if !fileListingCache.isEmpty { fileListingCache = [:] }
-        let completions = autocompleteRootFilesBySessionKey.filter { visible.contains($0.key) }
-        if completions.count != autocompleteRootFilesBySessionKey.count { autocompleteRootFilesBySessionKey = completions }
-        let traces = turnTracesByKey.filter { HCCacheBounds.isTraceKey($0.key, visibleIn: visible) }
-        if traces.count != turnTracesByKey.count { turnTracesByKey = traces }
+        _ = SessionCacheMemoryManager.purgeRefetchableCaches(in: self)
     }
 
     private var visibleSessionKeysForTrim: Set<String> { resume.sceneRegistry?.visibleSessionKeys ?? [] }

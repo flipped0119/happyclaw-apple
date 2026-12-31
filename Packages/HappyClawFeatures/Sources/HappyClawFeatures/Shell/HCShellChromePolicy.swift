@@ -34,12 +34,22 @@ enum HCShellChromePolicy: Equatable, Sendable {
         navigation(isRegularWidth: isRegularWidth) == .sectionShell
     }
 
-    static func showsSidebarSectionBar(usesSectionShell: Bool, hidesChatTabBar: Bool) -> Bool {
+    static func showsSidebarSectionBar(
+        usesSectionShell: Bool,
+        hidesChatTabBar: Bool
+    ) -> Bool {
         usesSectionShell || hidesChatTabBar
     }
 
     /// Sections offered by the section switcher, in tab order.
     static let sectionTabs: [AppTab] = [.chat, .agents, .automations, .platform]
+
+    /// Sections rendered in sidebar chrome. When the Duo trailing action rail owns Settings
+    /// (`.platform`), omit `.platform` from the sidebar footer / collapsed rail while keeping
+    /// Chat, Agents, and Automations 1-tap reachable.
+    static func sectionTabs(omitsPlatformForTrailingRail: Bool) -> [AppTab] {
+        omitsPlatformForTrailingRail ? sectionTabs.filter { $0 != .platform } : sectionTabs
+    }
 
     /// Section showing a tab; the legacy workspaces tab lives inside chat.
     static func section(for tab: AppTab) -> AppTab {

@@ -35,16 +35,24 @@ public enum HCStateCache {
         generationLock.withLock { clearGenerations[key, default: 0] &+= 1 }
     }
 
-    private static func fileURL(for key: String, directory: URL? = nil) -> URL? {
+    private static func fileURL(for key: String, suffix: String = ".json", directory: URL? = nil) -> URL? {
         guard let base = resolvedDirectory(directory) else {
             return nil
         }
         let safe = String(key.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "_" })
-        return base.appendingPathComponent("\(safe).json", isDirectory: false)
+        return base.appendingPathComponent("\(safe)\(suffix)", isDirectory: false)
     }
 
     public static func load<T: Decodable>(_ key: String, as type: T.Type = T.self, in directory: URL? = nil) -> T? {
-        guard let url = fileURL(for: key, directory: directory) else { return nil }
+        loadFile(key, suffix: ".json", as: type, in: directory)
+    }
+
+    public static func loadTail<T: Decodable>(_ key: String, as type: T.Type = T.self, in directory: URL? = nil) -> T? {
+        loadFile(key, suffix: ".tail.json", as: type, in: directory)
+    }
+
+    private static func loadFile<T: Decodable>(_ key: String, suffix: String, as type: T.Type, in directory: URL?) -> T? {
+        guard let url = fileURL(for: key, suffix: suffix, directory: directory) else { return nil }
         return HCPerf.measure(.messageCacheRead) {
             // Read on `writeQueue.sync` so every load observes all prior `saveIfChanged`/`remove` calls (read-after-write consistency).
             let data: Data? = writeQueue.sync {
@@ -68,7 +76,25 @@ public enum HCStateCache {
         as type: T.Type = T.self,
         in directory: URL? = nil
     ) async -> T? {
-        guard let url = fileURL(for: key, directory: directory) else {
+        await loadFileAsync(for: key, suffix: ".json", as: type, in: directory)
+    }
+
+    /// Reads the lightweight `<key>.tail.json` fast-open snapshot off `@MainActor` on the serial cache queue.
+    public static func loadTailAsync<T: Decodable & Sendable>(
+        _ key: String,
+        as type: T.Type = T.self,
+        in directory: URL? = nil
+    ) async -> T? {
+        await loadFileAsync(for: key, suffix: ".tail.json", as: type, in: directory)
+    }
+
+    private static func loadFileAsync<T: Decodable & Sendable>(
+        for key: String,
+        suffix: String,
+        as type: T.Type,
+        in directory: URL?
+    ) async -> T? {
+        guard let url = fileURL(for: key, suffix: suffix, directory: directory) else {
             return nil
         }
         return await withCheckedContinuation { continuation in
@@ -85,8 +111,17 @@ public enum HCStateCache {
     }
 
     public static func saveIfChanged<T: Encodable & Sendable>(_ key: String, value: T, in directory: URL? = nil) {
+        saveFileIfChanged(key, suffix: ".json", value: value, in: directory)
+    }
+
+    /// Persists a lightweight tail slice to `<key>.tail.json` for fast first-screen hydration.
+    public static func saveTailIfChanged<T: Encodable & Sendable>(_ key: String, value: T, in directory: URL? = nil) {
+        saveFileIfChanged(key, suffix: ".tail.json", value: value, in: directory)
+    }
+
+    private static func saveFileIfChanged<T: Encodable & Sendable>(_ key: String, suffix: String, value: T, in directory: URL?) {
         guard let dir = resolvedDirectory(directory),
-              let url = fileURL(for: key, directory: dir)
+              let url = fileURL(for: key, suffix: suffix, directory: dir)
         else {
             return
         }
@@ -129,7 +164,8 @@ public enum HCStateCache {
 
     public static func remove(_ key: String, in directory: URL? = nil) {
         guard let dir = resolvedDirectory(directory),
-              let url = fileURL(for: key, directory: dir)
+              let url = fileURL(for: key, suffix: ".json", directory: dir),
+              let tailURL = fileURL(for: key, suffix: ".tail.json", directory: dir)
         else { return }
         let expectedGeneration = currentGeneration(for: dir)
         writeQueue.async {
@@ -137,6 +173,78 @@ public enum HCStateCache {
                 return
             }
             try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: tailURL)
+        }
+    }
+
+    /// Atomically transforms `<key>.json` and re-derives `<key>.tail.json` on `writeQueue`,
+    /// preserving read-after-write ordering with `saveIfChanged`, `loadAsync`, `remove`, and `clearAll`.
+    /// Removes both files when the transformed array is empty or when an existing full snapshot
+    /// cannot be decoded/re-encoded (fail-closed so deleted entries cannot be resurrected).
+    public static func updateSnapshots<T: Codable & Sendable>(
+        _ key: String,
+        as type: [T].Type = [T].self,
+        in directory: URL? = nil,
+        transform: @escaping @Sendable ([T]) -> [T],
+        tailSlice: @escaping @Sendable ([T]) -> [T]
+    ) {
+        guard let dir = resolvedDirectory(directory),
+              let url = fileURL(for: key, suffix: ".json", directory: dir),
+              let tailURL = fileURL(for: key, suffix: ".tail.json", directory: dir)
+        else { return }
+        let expectedGeneration = currentGeneration(for: dir)
+        writeQueue.async {
+            guard currentGeneration(for: dir) == expectedGeneration else { return }
+            let fullExists = FileManager.default.fileExists(atPath: url.path)
+            let tailExists = FileManager.default.fileExists(atPath: tailURL.path)
+            guard fullExists || tailExists else { return }
+
+            if fullExists {
+                guard let data = try? Data(contentsOf: url),
+                      let decoded = try? JSONDecoder().decode([T].self, from: data)
+                else {
+                    try? FileManager.default.removeItem(at: url)
+                    try? FileManager.default.removeItem(at: tailURL)
+                    return
+                }
+                let updated = transform(decoded)
+                guard !updated.isEmpty else {
+                    try? FileManager.default.removeItem(at: url)
+                    try? FileManager.default.removeItem(at: tailURL)
+                    return
+                }
+                let tail = tailSlice(updated)
+                guard let updatedData = try? encoder.encode(updated),
+                      let tailData = try? encoder.encode(tail)
+                else {
+                    try? FileManager.default.removeItem(at: url)
+                    try? FileManager.default.removeItem(at: tailURL)
+                    return
+                }
+                guard currentGeneration(for: dir) == expectedGeneration else { return }
+                writeBytesIfChanged(updatedData, to: url)
+                if tail.isEmpty {
+                    try? FileManager.default.removeItem(at: tailURL)
+                } else {
+                    writeBytesIfChanged(tailData, to: tailURL)
+                }
+            } else if tailExists {
+                guard let data = try? Data(contentsOf: tailURL),
+                      let decoded = try? JSONDecoder().decode([T].self, from: data)
+                else {
+                    try? FileManager.default.removeItem(at: tailURL)
+                    return
+                }
+                let updatedTail = transform(decoded)
+                guard !updatedTail.isEmpty,
+                      let tailData = try? encoder.encode(updatedTail)
+                else {
+                    try? FileManager.default.removeItem(at: tailURL)
+                    return
+                }
+                guard currentGeneration(for: dir) == expectedGeneration else { return }
+                writeBytesIfChanged(tailData, to: tailURL)
+            }
         }
     }
 

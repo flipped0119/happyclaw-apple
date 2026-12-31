@@ -64,6 +64,8 @@ public struct ThreadStateLedger: Sendable {
         var activeFollowUpActions: [UUID: (messageId: String, invalidated: Bool)] = [:]
         var entryFence: Date?
         var hasAuthoritativeFetch: Bool = false
+        var wasCleared: Bool = false
+        var evictedIncompleteHistory: Bool = false
     }
 
     /// Shared by session selection and resume. Only accepted full pages restart the delta window.
@@ -191,6 +193,7 @@ public struct ThreadStateLedger: Sendable {
     public mutating func markLiveWrite(id: String, sendKey: String? = nil, for sessionKey: String, at now: Date = Date()) {
         var state = sessions[sessionKey] ?? SessionState()
         state.liveWriteSeq &+= 1
+        state.wasCleared = false
         state.liveWrites[id] = maxDate(state.liveWrites[id], now)
         state.pathDropped[id] = nil
         if let sendKey, !sendKey.isEmpty, sendKey != id {
@@ -252,6 +255,8 @@ public struct ThreadStateLedger: Sendable {
         state.syntheticOriginUserById.removeAll()
         state.syntheticPreRunPersistedIdsById.removeAll()
         state.hasAuthoritativeFetch = true
+        state.wasCleared = true
+        state.evictedIncompleteHistory = false
         state.entryFence = now
         sessions[sessionKey] = state
         unsettledPriorRunIdsBySessionKey.removeValue(forKey: sessionKey)
@@ -275,6 +280,36 @@ public struct ThreadStateLedger: Sendable {
             state.syntheticPreRunPersistedIdsById[syntheticId] = persistedIds
         }
         sessions[sessionKey] = state
+    }
+
+    /// Invalidates delta baseline and live-write flags on LRU/memory-warning eviction while keeping
+    /// tombstones, path-dropped deletions, and cleared-session protection intact.
+    public mutating func markMemoryEvicted(_ sessionKey: String) {
+        lastFullPageAtBySessionKey[sessionKey] = nil
+        var state = sessions[sessionKey] ?? SessionState()
+        state.fetchSeq &+= 1; state.appliedSeq = state.fetchSeq; state.liveWriteSeq &+= 1
+        state.liveWrites.removeAll()
+        if !state.wasCleared {
+            state.hasAuthoritativeFetch = false
+            state.evictedIncompleteHistory = true
+        }
+        sessions[sessionKey] = state
+    }
+
+    public mutating func markTailCacheHydrated(_ sessionKey: String) {
+        var state = sessions[sessionKey] ?? SessionState()
+        state.evictedIncompleteHistory = true
+        sessions[sessionKey] = state
+    }
+
+    public mutating func markFullCacheHydrated(_ sessionKey: String) {
+        guard var state = sessions[sessionKey] else { return }
+        state.evictedIncompleteHistory = false
+        sessions[sessionKey] = state
+    }
+
+    public func isAwaitingFullHistoryAfterEviction(for sessionKey: String) -> Bool {
+        sessions[sessionKey]?.evictedIncompleteHistory == true
     }
 
     public mutating func reset() {
@@ -319,7 +354,8 @@ public struct ThreadStateLedger: Sendable {
             sinceAppliedSeq: sinceAppliedSeq,
             sinceLiveWriteSeq: sinceLiveWriteSeq
         ) else { return nil }
-        let filtered = cached.filter { !isTombstoned($0.id, for: sessionKey) }
+        let dropped = sessions[sessionKey]?.pathDropped
+        let filtered = cached.filter { !isTombstoned($0.id, for: sessionKey) && dropped?[$0.id] == nil }
         return filtered.isEmpty ? nil : filtered
     }
 
@@ -361,8 +397,10 @@ public struct ThreadStateLedger: Sendable {
             state.appliedSeq = ticket.seq
         }
         state.hasAuthoritativeFetch = true
+        state.evictedIncompleteHistory = false
 
         let dedupedSnapshot = Self.deduped(snapshot.filter { state.tombstones[$0.id] == nil })
+        state.wasCleared = dedupedSnapshot.isEmpty
 
         guard let prev, !prev.isEmpty else {
             sessions[sessionKey] = state

@@ -57,6 +57,7 @@ struct MacTelegramShellView: View {
     @State private var workspacePendingRename: WorkspaceGroup?
     @State private var workspaceRenameDraft = ""
     @State private var sessionPendingDelete: (workspaceJid: String, session: SessionInfo)?
+    @State private var sessionProtectedFromDelete: (workspaceJid: String, session: SessionInfo, groupName: String)?
     @State private var sessionPendingRename: (workspaceJid: String, session: SessionInfo)?
     @State private var sessionRenameDraft = ""
 
@@ -183,12 +184,55 @@ struct MacTelegramShellView: View {
             Button("删除会话", role: .destructive) {
                 if let target = sessionPendingDelete {
                     sessionPendingDelete = nil
-                    Task { await store.deleteSession(workspaceJid: target.workspaceJid, sessionId: target.session.id) }
+                    let latest = store.sessionsByWorkspace[target.workspaceJid]?.first { $0.id == target.session.id } ?? target.session
+                    switch SidebarCustomGroupCoordinator.deleteEligibility(
+                        workspaceJid: target.workspaceJid,
+                        session: latest,
+                        prefs: scene.accountSession?.workspaceSidebarPrefs
+                    ) {
+                    case .allowed:
+                        Task { await store.deleteSession(workspaceJid: target.workspaceJid, sessionId: target.session.id) }
+                    case let .protectedInCustomGroup(groupName):
+                        sessionProtectedFromDelete = (target.workspaceJid, latest, groupName)
+                    }
                 }
             }
             Button("取消", role: .cancel) { sessionPendingDelete = nil }
         } message: {
             Text("该会话的对话记录将被删除，不会影响工作区文件与持久记忆。")
+        }
+        .alert(
+            "无法删除会话",
+            isPresented: Binding(
+                get: { sessionProtectedFromDelete != nil },
+                set: { if !$0 { sessionProtectedFromDelete = nil } }
+            )
+        ) {
+            Button("移出分组") {
+                guard let target = sessionProtectedFromDelete,
+                      let prefs = scene.accountSession?.workspaceSidebarPrefs else { return }
+                sessionProtectedFromDelete = nil
+                Task {
+                    await SidebarCustomGroupCoordinator.moveSessionToGroup(
+                        workspaceJid: target.workspaceJid,
+                        session: target.session,
+                        groupId: nil,
+                        store: store,
+                        prefs: prefs
+                    )
+                }
+            }
+            Button("归档会话") {
+                guard let target = sessionProtectedFromDelete,
+                      let prefs = scene.accountSession?.workspaceSidebarPrefs else { return }
+                sessionProtectedFromDelete = nil
+                let key = SessionAddress.runtimeJid(workspaceJid: target.workspaceJid, sessionId: target.session.id)
+                prefs.setSessionArchived(true, for: key)
+                store.showToast("已归档会话「\(target.session.name)」")
+            }
+            Button("取消", role: .cancel) { sessionProtectedFromDelete = nil }
+        } message: {
+            Text(HCSidebarSessionRemovalPolicy.protectionMessage(groupName: sessionProtectedFromDelete?.groupName ?? ""))
         }
         .alert(
             "重命名会话",
@@ -254,7 +298,7 @@ struct MacTelegramShellView: View {
                         sessionPendingRename = (workspaceJid, session)
                     },
                     onDeleteSession: { workspaceJid, session in
-                        sessionPendingDelete = (workspaceJid, session)
+                        requestDeleteSession(workspaceJid: workspaceJid, session: session)
                     }
                 )
             }
@@ -340,10 +384,23 @@ struct MacTelegramShellView: View {
             }
             Divider()
             Button(role: .destructive) {
-                sessionPendingDelete = (workspace.jid, session)
+                requestDeleteSession(workspaceJid: workspace.jid, session: session)
             } label: {
                 Label("删除会话", systemImage: "trash")
             }
+        }
+    }
+
+    private func requestDeleteSession(workspaceJid: String, session: SessionInfo) {
+        switch SidebarCustomGroupCoordinator.deleteEligibility(
+            workspaceJid: workspaceJid,
+            session: session,
+            prefs: scene.accountSession?.workspaceSidebarPrefs
+        ) {
+        case .allowed:
+            sessionPendingDelete = (workspaceJid, session)
+        case let .protectedInCustomGroup(groupName):
+            sessionProtectedFromDelete = (workspaceJid, session, groupName)
         }
     }
 
