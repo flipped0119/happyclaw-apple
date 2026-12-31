@@ -76,15 +76,9 @@ struct WorkspaceMermaidPreviewView: View {
 
     private var shareFileName: String {
         let base = ((title as NSString).lastPathComponent as NSString).deletingPathExtension
-        let cleaned = base
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "/", with: "-")
-            .replacingOccurrences(of: ":", with: "-")
-            .filter { !$0.isNewline && $0 != "\0" }
-        if !cleaned.isEmpty, cleaned != ".", cleaned != ".." { return cleaned }
         let key = HCMermaidParser.stableKey(for: source, prefix: "mermaid")
             .replacingOccurrences(of: ":", with: "-")
-        return "HappyClaw-\(key)"
+        return HCTransferableFilename.sanitize(base, fallback: "HappyClaw-\(key)")
     }
 
     var body: some View {

@@ -16,13 +16,14 @@ private struct SessionInspectorExportRow: View {
         let messages = scene.activeMessages
         if !messages.isEmpty {
             let title = scene.selectedSession?.name ?? "HappyClaw 对话"
+            let export = HCConversationMarkdownExport(
+                title: title,
+                workspaceName: scene.selectedWorkspace?.name ?? "HappyClaw",
+                messages: messages
+            )
             ShareLink(
-                item: HCConversationMarkdownExport(
-                    title: title,
-                    workspaceName: scene.selectedWorkspace?.name ?? "HappyClaw",
-                    messages: messages
-                ),
-                preview: SharePreview("\(title).txt")
+                item: export,
+                preview: SharePreview(export.exportFilename)
             ) {
                 Label("导出完整会话为文本", systemImage: "square.and.arrow.up")
             }
