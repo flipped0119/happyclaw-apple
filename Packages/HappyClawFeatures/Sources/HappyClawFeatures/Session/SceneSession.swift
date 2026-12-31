@@ -143,7 +143,8 @@ public final class SceneSession: Identifiable {
     public var chatSplitVisibility: NavigationSplitViewVisibility = .automatic
     /// Explicit seed flag because SwiftUI's `NavigationSplitViewVisibility.automatic` compares
     /// equal to `.detailOnly` on iOS and cannot distinguish an unseeded scene from a hidden sidebar.
-    @ObservationIgnored var hasConfiguredChatSplitVisibility = false
+    /// Observed so `UnifiedRegularSplitShell` refreshes `showsCollapsedRail` on first seed.
+    var hasConfiguredChatSplitVisibility = false
 
     // MARK: - Window-Local Composer & Loading State
 

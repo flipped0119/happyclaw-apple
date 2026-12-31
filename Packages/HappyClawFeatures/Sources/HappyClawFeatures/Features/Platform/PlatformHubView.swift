@@ -46,18 +46,18 @@ struct PlatformHubView: View {
             } else {
                 NavigationSplitView {
                     hubSplitList(selection: $bindableScene.selectedPlatformDestination)
-                        .toolbar {
-                            if isEmbeddedInSheet, let onDismissSheet {
-                                HCSheetClose(id: "settings-sheet-close", doneOnMac: true, action: onDismissSheet)
-                            }
-                        }
                         .navigationSplitViewColumnWidth(min: 270, ideal: 310, max: 380)
                 } detail: {
                     NavigationStack(path: $bindableScene.platformDetailPath) {
                         destinationView(for: scene.selectedPlatformDestination ?? .appearance)
                             .toolbar {
                                 if isEmbeddedInSheet, let onDismissSheet {
-                                    HCSheetClose(id: "settings-sheet-detail-close", doneOnMac: true, action: onDismissSheet)
+                                    HCSheetClose(
+                                        id: "settings-sheet-close",
+                                        doneOnMac: true,
+                                        placement: .confirmationAction,
+                                        action: onDismissSheet
+                                    )
                                 }
                             }
                             .navigationDestination(for: PlatformDestination.self) { destination in

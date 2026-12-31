@@ -476,12 +476,24 @@ struct SessionsListContentView: View {
         @Bindable var bindableFeed = feedModel
         @Bindable var bindableScene = scene
         if isSidebarColumn {
+            #if canImport(UIKit)
+            // Keep the sidebar search field pinned in the top navigation bar drawer on both iPad
+            // and unfolded iPhone Duo so iOS 26+ iPhone bottom-search placement never collides with
+            // `UnifiedSidebarFooterRow` pinned to `.hcSafeAreaBar(edge: .bottom)`.
+            view.searchable(
+                text: $bindableFeed.query,
+                isPresented: $bindableScene.sidebarSearchPresented,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: SessionsListContentView.searchPrompt
+            )
+            #else
             view.searchable(
                 text: $bindableFeed.query,
                 isPresented: $bindableScene.sidebarSearchPresented,
                 placement: .sidebar,
                 prompt: SessionsListContentView.searchPrompt
             )
+            #endif
         } else {
             view.searchable(
                 text: $bindableFeed.query,

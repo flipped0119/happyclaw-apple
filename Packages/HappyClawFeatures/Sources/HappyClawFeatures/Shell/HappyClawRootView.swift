@@ -168,22 +168,36 @@ private struct MainShellView: View {
     @State private var layoutMetrics = ShellLayoutMetrics.initial(isiPadOnMac: HCiPadOnMacChromePolicy.isActive)
     #if canImport(UIKit)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var measuredWindowSize: CGSize = .zero
 
     // Single quantized geometry observer (replaces 3 separate `.onGeometryChange` modifiers):
-    // ignores the keyboard on the measuring layer so focusing the composer never shifts posture.
+    // ignores the keyboard on the measuring layer so focusing the composer never shifts posture,
+    // and recomputes when either window size or `horizontalSizeClass` changes across Duo fold/unfold.
     private var windowObserver: some View {
         let regular = horizontalSizeClass == .regular
         let isiPadOnMac = HCiPadOnMacChromePolicy.isActive
-        let previous = layoutMetrics
         return Color.clear
-            .onGeometryChange(for: ShellLayoutMetrics.self) { proxy in
-                ShellLayoutMetrics.resolve(
-                    size: proxy.size,
+            .onGeometryChange(for: CGSize.self) { proxy in
+                proxy.size
+            } action: { nextSize in
+                measuredWindowSize = nextSize
+                let next = ShellLayoutMetrics.resolve(
+                    size: nextSize,
                     isRegularWidth: regular,
                     isiPadOnMac: isiPadOnMac,
-                    previous: previous
+                    previous: layoutMetrics
                 )
-            } action: { next in
+                if layoutMetrics != next {
+                    layoutMetrics = next
+                }
+            }
+            .onChange(of: regular) { _, nowRegular in
+                let next = ShellLayoutMetrics.resolve(
+                    size: measuredWindowSize,
+                    isRegularWidth: nowRegular,
+                    isiPadOnMac: isiPadOnMac,
+                    previous: layoutMetrics
+                )
                 if layoutMetrics != next {
                     layoutMetrics = next
                 }

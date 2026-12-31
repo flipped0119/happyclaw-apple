@@ -7,7 +7,7 @@ import HappyClawKit
 /// Shared compact circular account avatar drawn from `HCAccountAvatarContent` (emoji or initial on
 /// account color), reused by the unified sidebar footer row and the collapsed 56pt icon rail.
 struct UnifiedSidebarAccountAvatar: View {
-    let user: UserInfo?
+    let user: UserPublic?
     let palette: HappyClawPalette
     var size: CGFloat = 30
 

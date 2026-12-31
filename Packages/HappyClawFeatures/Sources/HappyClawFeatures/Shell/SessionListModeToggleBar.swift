@@ -7,12 +7,13 @@ struct SessionListModeToggleBar: View {
     let onSelect: (Bool) -> Void
 
     var body: some View {
-        HStack(spacing: 20) {
+        HStack(spacing: 14) {
             mode("最近对话", directory: false)
             mode("按工作区", directory: true)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 12)
+        .padding(.leading, 12)
+        .padding(.trailing, 4)
     }
 
     private func mode(_ title: LocalizedStringKey, directory: Bool) -> some View {
@@ -24,6 +25,8 @@ struct SessionListModeToggleBar: View {
         } label: {
             Text(title)
                 .font(.subheadline.weight(selected ? .semibold : .regular))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(selected ? palette.textPrimary : palette.textSecondary)
                 .frame(minHeight: 44)
                 .overlay(alignment: .bottom) {

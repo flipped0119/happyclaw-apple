@@ -266,14 +266,17 @@ struct ResizabilityAndDuoExtremeTests {
     @Test("HCReadableDetailMarginsPolicy centers 720pt content on wide containers without double insets")
     func readableDetailMarginsCalculation() {
         #expect(HCReadableDetailMarginsPolicy.maxContentWidth == 720)
-        // Wide regular detail (1024pt): (1024 - 720) / 2 = 152pt on each side.
+        // Wide regular detail (1024pt): (1024 - 720) / 2 = 152pt on each side (132pt extra beyond 20pt grouped inset).
         #expect(HCReadableDetailMarginsPolicy.horizontalMargin(containerWidth: 1024) == 152)
         #expect(HCReadableDetailMarginsPolicy.resolvedContentMargin(containerWidth: 1024, isRegularWidth: true) == 152)
-        // Narrow regular detail (740pt <= 720 + 2*20): returns nil to preserve native grouped inset without double-stacking.
+        #expect(HCReadableDetailMarginsPolicy.resolvedExtraSafeAreaPadding(containerWidth: 1024, isRegularWidth: true) == 132)
+        // Narrow regular detail (740pt <= 720 + 2*20): returns nil / 0 to preserve native grouped inset without double-stacking.
         #expect(HCReadableDetailMarginsPolicy.horizontalMargin(containerWidth: 740) == 20)
         #expect(HCReadableDetailMarginsPolicy.resolvedContentMargin(containerWidth: 740, isRegularWidth: true) == nil)
-        // Compact width always returns nil.
+        #expect(HCReadableDetailMarginsPolicy.resolvedExtraSafeAreaPadding(containerWidth: 740, isRegularWidth: true) == 0)
+        // Compact width always returns nil / 0.
         #expect(HCReadableDetailMarginsPolicy.resolvedContentMargin(containerWidth: 1024, isRegularWidth: false) == nil)
+        #expect(HCReadableDetailMarginsPolicy.resolvedExtraSafeAreaPadding(containerWidth: 1024, isRegularWidth: false) == 0)
     }
 
     @MainActor

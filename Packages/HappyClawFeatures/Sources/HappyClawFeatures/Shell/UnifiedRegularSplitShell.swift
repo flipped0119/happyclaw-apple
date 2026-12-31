@@ -133,13 +133,13 @@ struct UnifiedRegularSplitShell: View {
                     ideal: layoutMetrics.sidebarWidth.ideal,
                     max: layoutMetrics.sidebarWidth.max
                 )
+                #if canImport(UIKit)
+                // SwiftUI attaches `.sidebarToggle` to the sidebar column; removing it while the
+                // mutually exclusive 56pt collapsed rail is shown eliminates the duplicate button.
+                .toolbar(removing: showsCollapsedRail ? .sidebarToggle : nil)
+                #endif
             } detail: {
                 detailColumn
-                    #if canImport(UIKit)
-                    // Avoid showing a duplicate system sidebar toggle beside the mutually exclusive
-                    // 56pt collapsed leading rail, which owns its own Expand Sidebar button.
-                    .toolbar(removing: showsCollapsedRail ? .sidebarToggle : nil)
-                    #endif
             }
             .navigationSplitViewStyle(.balanced)
         }

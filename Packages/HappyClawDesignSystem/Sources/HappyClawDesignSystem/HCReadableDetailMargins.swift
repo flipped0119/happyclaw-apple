@@ -45,6 +45,26 @@ public enum HCReadableDetailMarginsPolicy: Equatable, Sendable {
         guard centered > minMargin else { return nil }
         return centered
     }
+
+    /// Additional symmetric horizontal safe-area padding beyond the system `.insetGrouped`
+    /// default margin (`minMargin`), used on UIKit so `List`/`Form` cards center symmetrically
+    /// inside `maxContentWidth` while keeping scroll indicators flush against the trailing edge.
+    public static func resolvedExtraSafeAreaPadding(
+        containerWidth: CGFloat,
+        isRegularWidth: Bool,
+        maxContentWidth: CGFloat = maxContentWidth,
+        minMargin: CGFloat = defaultMinMargin
+    ) -> CGFloat {
+        guard let margin = resolvedContentMargin(
+            containerWidth: containerWidth,
+            isRegularWidth: isRegularWidth,
+            maxContentWidth: maxContentWidth,
+            minMargin: minMargin
+        ) else {
+            return 0
+        }
+        return max(0, margin - minMargin)
+    }
 }
 
 /// Applies `720 pt` centered readable content margins to a `Form` or `List` on wide regular
@@ -75,6 +95,26 @@ public struct HCReadableDetailMarginsModifier: ViewModifier {
     }
 
     public func body(content: Content) -> some View {
+        #if canImport(UIKit)
+        let extraPadding = HCReadableDetailMarginsPolicy.resolvedExtraSafeAreaPadding(
+            containerWidth: CGFloat(measuredWidthPoints),
+            isRegularWidth: isRegularWidth,
+            maxContentWidth: maxContentWidth,
+            minMargin: minMargin
+        )
+        content
+            .safeAreaPadding(.horizontal, extraPadding)
+            .contentMargins(.horizontal, 0, for: .scrollIndicators)
+            .onGeometryChange(for: Int.self) { proxy in
+                let width = proxy.size.width
+                guard width.isFinite, width > 0 else { return 0 }
+                return Int(width.rounded())
+            } action: { next in
+                if measuredWidthPoints != next {
+                    measuredWidthPoints = next
+                }
+            }
+        #else
         let margin = HCReadableDetailMarginsPolicy.resolvedContentMargin(
             containerWidth: CGFloat(measuredWidthPoints),
             isRegularWidth: isRegularWidth,
@@ -92,6 +132,7 @@ public struct HCReadableDetailMarginsModifier: ViewModifier {
                     measuredWidthPoints = next
                 }
             }
+        #endif
     }
 }
 
