@@ -201,6 +201,60 @@ public final class HCKaTeXRenderer {
     /// Current configured limits (exposed for deterministic unit tests).
     public var memoryCacheCountLimit: Int { memoryCache.countLimit }
     public var memoryCacheTotalCostLimit: Int { memoryCache.totalCostLimit }
+    /// Monotonic cache epoch incremented on every `clearAllCaches` call to fence multi-formula batches.
+    public var currentCacheEpoch: UInt64 { cacheEpoch }
+
+    /// Renders a batch of formulas fenced to the `cacheEpoch` active at batch start.
+    /// If account teardown (`clearAllCaches`) runs between formulas, remaining formulas are skipped
+    /// immediately so stale-account TeX can never recreate the WebKit page or repopulate disk caches.
+    /// Returns the number of items present in `memoryCache` when the batch finishes under the same epoch,
+    /// or `nil` if the batch was fenced by teardown or cancelled.
+    public func prewarmBatch(
+        _ items: [(latex: String, fontSize: CGFloat)],
+        isDisplay: Bool = false,
+        isDark: Bool,
+        scale: CGFloat = defaultRenderScale
+    ) async -> Int? {
+        let batchEpoch = cacheEpoch
+        var cachedCount = 0
+        for item in items {
+            guard !Task.isCancelled, cacheEpoch == batchEpoch else { return nil }
+            if cachedFormula(
+                latex: item.latex,
+                isDisplay: isDisplay,
+                fontSize: item.fontSize,
+                isDark: isDark,
+                scale: scale
+            ) != nil {
+                cachedCount += 1
+                continue
+            }
+            if cachedFailure(
+                latex: item.latex,
+                isDisplay: isDisplay,
+                fontSize: item.fontSize,
+                isDark: isDark,
+                scale: scale
+            ) != nil {
+                continue
+            }
+            if (try? await render(
+                latex: item.latex,
+                isDisplay: isDisplay,
+                fontSize: item.fontSize,
+                isDark: isDark,
+                scale: scale,
+                cancellable: true
+            )) != nil {
+                guard !Task.isCancelled, cacheEpoch == batchEpoch else { return nil }
+                cachedCount += 1
+            } else {
+                guard !Task.isCancelled, cacheEpoch == batchEpoch else { return nil }
+            }
+        }
+        guard !Task.isCancelled, cacheEpoch == batchEpoch else { return nil }
+        return cachedCount
+    }
 
     /// Synchronous memory-cache lookup for first-frame rendering without placeholder flash.
     public func cachedFormula(

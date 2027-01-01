@@ -404,6 +404,50 @@ struct KaTeXMathRendererTests {
         #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(keyB).png").path))
     }
 
+    @Test("prewarmBatch stops immediately when account teardown occurs between formulas without recreating WebKit page or disk cache")
+    func katexPrewarmBatchStopsOnTeardownBetweenFormulas() async throws {
+        let dir = Self.makeTempCacheDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var pagesCreated = 0
+        var renderHistory: [String] = []
+        var rendererRef: HCKaTeXRenderer?
+        let renderer = HCKaTeXRenderer(
+            cacheDirectory: dir,
+            makePage: {
+                pagesCreated += 1
+                let page = MockKaTeXRenderPage()
+                page.onRender = { call in
+                    renderHistory.append(call.latex)
+                    // Simulate sign-out tearing down caches mid-first-formula before second formula runs.
+                    if call.latex == "a_1" {
+                        rendererRef?.clearAllCaches(clearDisk: true)
+                    } else {
+                        call.complete(.success(.init(rect: CGRect(x: 64, y: 64, width: 40, height: 22), line: .init(baseline: 80, top: 68, bottom: 84))))
+                    }
+                }
+                return page
+            },
+            observeMemoryWarnings: false
+        )
+        rendererRef = renderer
+
+        let result = await renderer.prewarmBatch(
+            [("a_1", 17), ("a_2", 17)],
+            isDisplay: false,
+            isDark: false,
+            scale: 2
+        )
+        await renderer.waitForPendingDiskWrites()
+
+        // Batch must abort with nil after teardown, never submit a_2, never create a 2nd page, and leave disk clean.
+        #expect(result == nil)
+        #expect(renderHistory == ["a_1"])
+        #expect(pagesCreated == 1)
+        #expect(renderer.cachedFormula(latex: "a_2", isDisplay: false, fontSize: 17, isDark: false, scale: 2) == nil)
+        #expect(!FileManager.default.fileExists(atPath: dir.path))
+    }
+
     // MARK: - 3. Coalescing, Cancellation, Timeout, Crash Recovery & Fallback
 
     @Test("Concurrent requests coalesce, streaming skips rendering, invalid LaTeX caches failure, and oversized input fails fast")

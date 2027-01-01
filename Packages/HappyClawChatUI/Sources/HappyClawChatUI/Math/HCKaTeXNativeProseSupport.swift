@@ -274,38 +274,14 @@ private struct HCNativeProseMathHost: View {
         }
         .task(id: fetchKey) {
             guard !fetchKey.requests.isEmpty else { return }
-            var cachedNow = 0
-            for req in fetchKey.requests {
-                guard !Task.isCancelled else { return }
-                if mathRenderer.cachedFormula(
-                    latex: req.latex,
-                    isDisplay: false,
-                    fontSize: req.fontSize,
-                    isDark: fetchKey.isDark,
-                    scale: fetchKey.scale
-                ) != nil {
-                    cachedNow += 1
-                    continue
-                }
-                if mathRenderer.cachedFailure(
-                    latex: req.latex,
-                    isDisplay: false,
-                    fontSize: req.fontSize,
-                    isDark: fetchKey.isDark,
-                    scale: fetchKey.scale
-                ) != nil {
-                    continue
-                }
-                if let _ = try? await mathRenderer.render(
-                    latex: req.latex,
-                    isDisplay: false,
-                    fontSize: req.fontSize,
-                    isDark: fetchKey.isDark,
-                    scale: fetchKey.scale,
-                    cancellable: true
-                ) {
-                    cachedNow += 1
-                }
+            let items = fetchKey.requests.map { ($0.latex, $0.fontSize) }
+            guard let cachedNow = await mathRenderer.prewarmBatch(
+                items,
+                isDisplay: false,
+                isDark: fetchKey.isDark,
+                scale: fetchKey.scale
+            ) else {
+                return
             }
             if cachedNow != displayedCachedCount, !Task.isCancelled {
                 mathRevision &+= 1

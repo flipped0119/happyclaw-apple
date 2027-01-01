@@ -268,38 +268,14 @@ public struct HCInlineMathProseText: View {
                 guard fetchKey.active else { return }
                 let formulas = Self.extractUniqueInlineLatex(from: fetchKey.raw)
                 guard !formulas.isEmpty else { return }
-                var cachedNow = 0
-                for latex in formulas {
-                    guard !Task.isCancelled else { return }
-                    if renderer.cachedFormula(
-                        latex: latex,
-                        isDisplay: false,
-                        fontSize: fetchKey.fontSize,
-                        isDark: fetchKey.isDark,
-                        scale: fetchKey.scale
-                    ) != nil {
-                        cachedNow += 1
-                        continue
-                    }
-                    if renderer.cachedFailure(
-                        latex: latex,
-                        isDisplay: false,
-                        fontSize: fetchKey.fontSize,
-                        isDark: fetchKey.isDark,
-                        scale: fetchKey.scale
-                    ) != nil {
-                        continue
-                    }
-                    if let _ = try? await renderer.render(
-                        latex: latex,
-                        isDisplay: false,
-                        fontSize: fetchKey.fontSize,
-                        isDark: fetchKey.isDark,
-                        scale: fetchKey.scale,
-                        cancellable: true
-                    ) {
-                        cachedNow += 1
-                    }
+                let items = formulas.map { ($0, fetchKey.fontSize) }
+                guard let cachedNow = await renderer.prewarmBatch(
+                    items,
+                    isDisplay: false,
+                    isDark: fetchKey.isDark,
+                    scale: fetchKey.scale
+                ) else {
+                    return
                 }
                 if cachedNow != displayedCachedCount, !Task.isCancelled {
                     loadedRevision &+= 1
