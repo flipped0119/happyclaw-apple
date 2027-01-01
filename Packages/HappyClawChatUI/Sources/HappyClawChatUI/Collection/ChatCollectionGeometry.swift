@@ -1,6 +1,22 @@
 import CoreGraphics
 import HappyClawCore
 
+/// Native iOS 26+ scroll-edge effect policy for `ChatCollectionList`.
+///
+/// Locks both top and bottom edges to explicit `.soft` (and `isHidden = false`) so scrolled prose
+/// dissolves progressively beneath floating Liquid Glass navigation bars / title capsules and the
+/// bottom composer dock instead of resolving `.automatic` into a hard-cut boundary inside `NavigationStack`.
+public enum ChatCollectionEdgeEffectPolicy: Equatable, Sendable {
+    public enum Style: Equatable, Sendable {
+        case soft
+    }
+
+    public static let topStyle: Style = .soft
+    public static let isTopHidden: Bool = false
+    public static let bottomStyle: Style = .soft
+    public static let isBottomHidden: Bool = false
+}
+
 /// Resolves the `contentInset.top` needed for `ChatCollectionList` so SwiftUI `.safeAreaBar(edge: .top)`
 /// combined with `.ignoresSafeArea(.container, edges: .top)` never zeroes out top safe-area clearance,
 /// while avoiding double-insetting whenever UIKit already propagated `safeAreaInsets.top`.

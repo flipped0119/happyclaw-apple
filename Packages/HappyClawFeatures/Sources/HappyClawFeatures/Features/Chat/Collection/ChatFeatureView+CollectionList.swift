@@ -18,7 +18,7 @@ extension ChatFeatureView {
                     collectionTopSafeAreaInset = topInset
                 }
             }
-            .hcBottomSoftScrollEdge()
+            .hcSoftScrollEdge()
             .hcTopScrollEdgeBlur(isContentUnderBar: isContentUnderTopBar)
             .overlay(alignment: .bottom) { HCFooterFog(color: palette.canvas) }
             // Row expand/collapse flags and row sheets live at list scope so a recycled row

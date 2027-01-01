@@ -39,13 +39,43 @@ struct MacDesktopLayoutPolicyTests {
     }
 
     @Test func chatTitleCapsuleBoundsAndVoiceOverLabel() {
-        #expect(ChatTitleCapsuleLayout.maxWidth(isRegularWidth: true, hasVerticalSystemToolbar: false) == 280)
-        #expect(ChatTitleCapsuleLayout.maxWidth(isRegularWidth: false, hasVerticalSystemToolbar: true) < ChatTitleCapsuleLayout.maxWidth(isRegularWidth: false, hasVerticalSystemToolbar: false))
+        // Regular width (iPad / unfolded Duo) and compact width with vertical system toolbar
+        // (folded Duo outer screen, where top bar has no leading/trailing controls) both expand to 320pt.
+        #expect(ChatTitleCapsuleLayout.maxWidth(isRegularWidth: true, hasVerticalSystemToolbar: false) == 320)
+        #expect(ChatTitleCapsuleLayout.maxWidth(isRegularWidth: true, hasVerticalSystemToolbar: true) == 320)
+        #expect(ChatTitleCapsuleLayout.maxWidth(isRegularWidth: false, hasVerticalSystemToolbar: true) == 320)
+        // Standard compact iPhone reserves room for leading back + trailing toolbar actions.
+        #expect(ChatTitleCapsuleLayout.maxWidth(isRegularWidth: false, hasVerticalSystemToolbar: false) == 220)
         let label = ChatTitleCapsuleLayout.accessibilityLabel(sessionName: "架构评审", workspaceName: "主工作区")
         #expect(label.contains("架构评审"))
         #expect(label.contains("主工作区"))
         let fallback = ChatTitleCapsuleLayout.accessibilityLabel(sessionName: nil, workspaceName: nil)
         #expect(fallback.contains("新对话"))
+    }
+
+    @Test func chatTitleCapsuleCappedWidthHugsShortTitlesAndCapsLongTitles() {
+        // Short title inside a wide 380pt Duo outer-screen toolbar stays tightly fitted (never stretched to 320pt).
+        #expect(ChatTitleCapsuleLayout.cappedProposedWidth(proposedWidth: 380, maxWidth: 320) == 320)
+        #expect(ChatTitleCapsuleLayout.resolvedWidth(fittedWidth: 96, proposedWidth: 380, maxWidth: 320) == 96)
+
+        // Long title inside a wide 380pt toolbar caps cleanly at 320pt.
+        #expect(ChatTitleCapsuleLayout.resolvedWidth(fittedWidth: 420, proposedWidth: 380, maxWidth: 320) == 320)
+
+        // Unspecified (nil) or infinite proposal still caps at maxWidth while hugging short labels.
+        #expect(ChatTitleCapsuleLayout.cappedProposedWidth(proposedWidth: nil, maxWidth: 320) == 320)
+        #expect(ChatTitleCapsuleLayout.cappedProposedWidth(proposedWidth: .infinity, maxWidth: 320) == 320)
+        #expect(ChatTitleCapsuleLayout.resolvedWidth(fittedWidth: 88, proposedWidth: nil, maxWidth: 320) == 88)
+        #expect(ChatTitleCapsuleLayout.resolvedWidth(fittedWidth: 360, proposedWidth: nil, maxWidth: 320) == 320)
+
+        // Narrow toolbar proposal (< maxWidth) clamps below maxWidth so the capsule never overflows.
+        #expect(ChatTitleCapsuleLayout.cappedProposedWidth(proposedWidth: 190, maxWidth: 320) == 190)
+        #expect(ChatTitleCapsuleLayout.resolvedWidth(fittedWidth: 240, proposedWidth: 190, maxWidth: 320) == 190)
+
+        // Degenerate non-finite or negative inputs clamp safely to zero.
+        #expect(ChatTitleCapsuleLayout.cappedProposedWidth(proposedWidth: .nan, maxWidth: 320) == 320)
+        #expect(ChatTitleCapsuleLayout.cappedProposedWidth(proposedWidth: -20, maxWidth: 320) == 0)
+        #expect(ChatTitleCapsuleLayout.resolvedWidth(fittedWidth: .nan, proposedWidth: 300, maxWidth: 320) == 0)
+        #expect(ChatTitleCapsuleLayout.resolvedWidth(fittedWidth: 120, proposedWidth: 300, maxWidth: .nan) == 0)
     }
 
     @Test func composerCentersOnlyForEmptyIdleMacSession() {

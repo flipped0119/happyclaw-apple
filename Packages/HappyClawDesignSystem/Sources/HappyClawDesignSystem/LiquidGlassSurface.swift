@@ -239,23 +239,6 @@ public extension View {
         #endif
     }
 
-    /// Applies soft scroll-edge blur only on the bottom edge (composer dock) while keeping the top
-    /// edge `.automatic` so standard navigation bars and glass title capsules never stack a second blur.
-    @ViewBuilder
-    func hcBottomSoftScrollEdge() -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, macOS 26.0, *) {
-            self
-                .scrollEdgeEffectStyle(.automatic, for: .top)
-                .scrollEdgeEffectStyle(.soft, for: .bottom)
-        } else {
-            self
-        }
-        #else
-        self
-        #endif
-    }
-
     /// Frosted fade under the navigation bar, shown only while content is scrolled beneath it.
     /// iOS/macOS 26 draw nothing here: `hcSoftScrollEdge()` lets the system blur the top edge
     /// only when content sits under the bar, like native apps. Earlier systems (and builds
