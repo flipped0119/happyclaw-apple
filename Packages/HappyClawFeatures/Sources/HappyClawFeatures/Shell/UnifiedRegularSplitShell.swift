@@ -13,13 +13,17 @@ struct ShellLayoutMetrics: Equatable, Sendable {
     /// True when a regular window is narrower than `inspectorSidebarProtectionWidthThreshold` (1100pt),
     /// signaling that opening the trailing Inspector must collapse the leading sidebar.
     let protectsInspectorSpace: Bool
+    /// True when a regular window is narrower than `HCDuoFoldPosturePolicy.standardCreaseWidthThreshold` (720pt),
+    /// selecting tighter physical crease safe insets in Book Posture.
+    let usesCompactCreaseInset: Bool
 
     static func initial(isiPadOnMac: Bool) -> Self {
         ShellLayoutMetrics(
             posture: .compact,
             wideWindowConflict: false,
             sidebarWidth: HCShellChromePolicy.sidebarColumnWidth(isiPadOnMac: isiPadOnMac),
-            protectsInspectorSpace: false
+            protectsInspectorSpace: false,
+            usesCompactCreaseInset: false
         )
     }
 
@@ -46,11 +50,16 @@ struct ShellLayoutMetrics: Equatable, Sendable {
             && size.width.isFinite
             && size.width > 0
             && size.width < HCDuoAdaptiveLayoutPolicy.inspectorSidebarProtectionWidthThreshold
+        let compactCrease = isRegularWidth
+            && size.width.isFinite
+            && size.width > 0
+            && size.width < HCDuoFoldPosturePolicy.standardCreaseWidthThreshold
         return ShellLayoutMetrics(
             posture: posture,
             wideWindowConflict: conflict,
             sidebarWidth: sidebarWidth,
-            protectsInspectorSpace: protectsInspector
+            protectsInspectorSpace: protectsInspector,
+            usesCompactCreaseInset: compactCrease
         )
     }
 }
@@ -126,14 +135,17 @@ struct UnifiedRegularSplitShell: View {
             if isBookPosture, #available(iOS 27.1, *) {
                 let crease = HCDuoAdaptiveLayoutPolicy.creaseInsets(
                     isBookPosture: true,
-                    containerWidth: layoutMetrics.protectsInspectorSpace ? 700 : 960
+                    containerWidth: layoutMetrics.usesCompactCreaseInset ? 680 : 960
                 )
                 HCDuoBookArrangementHost(
-                    primary: sidebarColumn(isBookMode: true)
-                        .padding(.trailing, crease.primaryTrailing),
+                    primary: NavigationStack {
+                        sidebarColumn(isBookMode: true)
+                    }
+                    .padding(.trailing, crease.primaryTrailing),
                     secondary: detailColumn(policy: policy)
                         .padding(.leading, crease.secondaryLeading)
                 )
+                .ignoresSafeArea()
             } else {
                 standardSplitShell(policy: policy)
             }
@@ -147,8 +159,6 @@ struct UnifiedRegularSplitShell: View {
             HCDuoHingeObserverView { next in
                 handleHingeStateChange(next)
             }
-            .frame(width: 0, height: 0)
-            .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
         .environment(\.hcDuoHingeState, duoHingeState)

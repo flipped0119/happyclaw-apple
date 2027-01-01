@@ -23,7 +23,6 @@ struct HCDuoHingeObserverView: UIViewRepresentable {
     func makeUIView(context: Context) -> HingeProbeView {
         let probe = HingeProbeView()
         probe.onChange = onChange
-        probe.installHingeInteractionIfSupported()
         return probe
     }
 
@@ -38,13 +37,24 @@ struct HCDuoHingeObserverView: UIViewRepresentable {
 
         override init(frame: CGRect) {
             super.init(frame: frame)
-            isUserInteractionEnabled = false
+            isUserInteractionEnabled = true
             backgroundColor = .clear
             isAccessibilityElement = false
         }
 
         required init?(coder: NSCoder) {
             nil
+        }
+
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            nil
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil {
+                installHingeInteractionIfSupported()
+            }
         }
 
         func installHingeInteractionIfSupported() {

@@ -72,7 +72,7 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
         control.onCollapse = onCollapse
         control.onExpand = onExpand
         control.onCommitWidth = onCommitWidth
-        control.syncAttachment()
+        control.scheduleSyncAttachment()
     }
 
     @MainActor
@@ -93,6 +93,7 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
         private var closePan: UIPanGestureRecognizer?
         private var activeDrag: ActiveDrag?
         private var savedPresentsWithGesture: Bool?
+        private var hasPendingAttachmentSync = false
 
         private struct SnapshotStrip {
             let container: UIView
@@ -129,11 +130,17 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
         override func didMove(toParent parent: UIViewController?) {
             super.didMove(toParent: parent)
             if parent == nil {
+                hasPendingAttachmentSync = false
                 tearDownDragOverlay()
                 uninstallRecognizers()
             } else {
-                syncAttachment()
+                scheduleSyncAttachment()
             }
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            scheduleSyncAttachment()
         }
 
         override func viewWillDisappear(_ animated: Bool) {
@@ -141,15 +148,25 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
             tearDownDragOverlay()
         }
 
-        override func viewWillLayoutSubviews() {
-            super.viewWillLayoutSubviews()
-            syncAttachment()
+        /// Coalesces recognizer installation and `UISplitViewController.presentsWithGesture` updates
+        /// onto the next main run-loop turn so we never mutate the enclosing `UISplitViewController`
+        /// synchronously inside its own `_performLayoutForSplitViewControllerColumn:layout:` pass.
+        func scheduleSyncAttachment() {
+            guard !hasPendingAttachmentSync else { return }
+            hasPendingAttachmentSync = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.hasPendingAttachmentSync = false
+                self.syncAttachment()
+            }
         }
 
-        func syncAttachment() {
-            guard let split = splitViewController else { return }
+        private func syncAttachment() {
+            guard parent != nil,
+                  view.window != nil,
+                  let split = splitViewController else { return }
             let targetHost = split.parent?.view ?? split.view
-            guard let targetHost else { return }
+            guard let targetHost, targetHost.window != nil else { return }
 
             if attachedSplit !== split || gestureHostView !== targetHost {
                 installRecognizers(on: targetHost, split: split)
@@ -198,7 +215,9 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
                 closePan.view?.removeGestureRecognizer(closePan)
             }
             if let split = attachedSplit, let saved = savedPresentsWithGesture {
-                split.presentsWithGesture = saved
+                DispatchQueue.main.async { [weak split] in
+                    split?.presentsWithGesture = saved
+                }
             }
             savedPresentsWithGesture = nil
             openPan = nil
@@ -269,7 +288,8 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
             _ recognizer: UIGestureRecognizer,
             shouldBeRequiredToFailBy other: UIGestureRecognizer
         ) -> Bool {
-            guard let hostView = gestureHostView,
+            guard isInteractiveEnabled,
+                  let hostView = gestureHostView,
                   recognizer === openPan || recognizer === closePan,
                   other !== openPan,
                   other !== closePan,
@@ -277,8 +297,8 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
                   let otherView = other.view else {
                 return false
             }
-            // Never delay system edge swipe-back in the detail navigation stack.
-            if recognizer === openPan, other is UIScreenEdgePanGestureRecognizer {
+            // Never delay system screen-edge gestures (e.g. detail navigation interactive pop).
+            if other is UIScreenEdgePanGestureRecognizer {
                 return false
             }
             return otherView.isDescendant(of: hostView)
