@@ -83,29 +83,43 @@ struct SidebarOnDemandSearchBar: View {
 }
 
 /// Minimalist single-line header row at the top of the expanded sidebar (FLP-498):
-/// leading scope switcher, optional dismissible active status pill, and trailing compact filter menu.
+/// leading scope switcher, optional dismissible active status/workspace filter pill, and trailing compact filter menu.
 struct SidebarMinimalHeaderRow<ScopeTitle: View>: View {
     let palette: HappyClawPalette
     let leadingInset: CGFloat
     let grouped: Bool
     let statusFilter: SessionStatusFilter
     let statusCounts: SessionStatusCounts
+    let directoryFilterMode: HCWorkspaceSidebarFilterMode
     let onClearStatusFilter: () -> Void
+    let onClearDirectoryFilter: () -> Void
     let onSelectGrouped: (Bool) -> Void
     let onSelectStatus: (SessionStatusFilter) -> Void
+    let onSelectDirectoryFilter: (HCWorkspaceSidebarFilterMode) -> Void
     @ViewBuilder let scopeTitle: () -> ScopeTitle
+
+    private var activeFilterPillTitle: String? {
+        if grouped {
+            return directoryFilterMode == .all ? nil : directoryFilterMode.label
+        }
+        return statusFilter == .all ? nil : statusFilter.title
+    }
 
     var body: some View {
         HStack(spacing: 8) {
             scopeTitle()
                 .buttonStyle(.borderless)
-            if !grouped && statusFilter != .all {
+            if let pillTitle = activeFilterPillTitle {
                 Button {
                     HCHaptics.selection()
-                    onClearStatusFilter()
+                    if grouped {
+                        onClearDirectoryFilter()
+                    } else {
+                        onClearStatusFilter()
+                    }
                 } label: {
                     HStack(spacing: 4) {
-                        Text(statusFilter.title)
+                        Text(pillTitle)
                         Image(systemName: "xmark")
                             .hcScaledFont(size: 8, weight: .bold)
                     }
@@ -116,7 +130,7 @@ struct SidebarMinimalHeaderRow<ScopeTitle: View>: View {
                     .background(Capsule().fill(palette.accentSoft))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("清除筛选：\(statusFilter.title)")
+                .accessibilityLabel("清除筛选：\(pillTitle)")
                 .accessibilityIdentifier("sidebar-active-status-filter-pill")
             }
             Spacer(minLength: 4)
@@ -124,9 +138,11 @@ struct SidebarMinimalHeaderRow<ScopeTitle: View>: View {
                 grouped: grouped,
                 statusFilter: statusFilter,
                 statusCounts: statusCounts,
+                directoryFilterMode: directoryFilterMode,
                 palette: palette,
                 onSelectGrouped: onSelectGrouped,
-                onSelectStatus: onSelectStatus
+                onSelectStatus: onSelectStatus,
+                onSelectDirectoryFilter: onSelectDirectoryFilter
             )
         }
         .padding(.leading, leadingInset)
@@ -142,12 +158,14 @@ struct SidebarMinimalFilterMenu: View {
     let grouped: Bool
     let statusFilter: SessionStatusFilter
     let statusCounts: SessionStatusCounts
+    let directoryFilterMode: HCWorkspaceSidebarFilterMode
     let palette: HappyClawPalette
     let onSelectGrouped: (Bool) -> Void
     let onSelectStatus: (SessionStatusFilter) -> Void
+    let onSelectDirectoryFilter: (HCWorkspaceSidebarFilterMode) -> Void
 
     private var hasActiveFilter: Bool {
-        grouped || statusFilter != .all
+        grouped ? (directoryFilterMode != .all) : (statusFilter != .all)
     }
 
     var body: some View {
@@ -170,7 +188,22 @@ struct SidebarMinimalFilterMenu: View {
                 .accessibilityIdentifier("chat-list-mode-workspace")
             }
 
-            if !grouped {
+            if grouped {
+                Section("筛选工作区") {
+                    ForEach(HCWorkspaceSidebarFilterMode.allCases, id: \.self) { mode in
+                        Button {
+                            HCHaptics.selection()
+                            onSelectDirectoryFilter(mode)
+                        } label: {
+                            Label(
+                                mode.label,
+                                systemImage: directoryFilterMode == mode ? "checkmark" : "circle.fill"
+                            )
+                        }
+                        .accessibilityIdentifier("sidebar-dir-filter-\(mode.rawValue)")
+                    }
+                }
+            } else {
                 Section("状态筛选") {
                     ForEach(SessionStatusFilter.allCases) { filter in
                         let count = statusCounts[filter]

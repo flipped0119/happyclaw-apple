@@ -185,9 +185,10 @@ struct QueuedFollowUpsPanel: View {
                 }
                 .padding(.leading, HCComposerMetrics.contentInset)
                 .padding(.trailing, 14)
-                .frame(minHeight: HCQueuedFollowUpsPresentationPolicy.collapsedBarHeight)
+                .frame(minHeight: HCComposerHitTarget.minimum)
                 .contentShape(Rectangle())
             }
+            .padding(.vertical, -6)
             .buttonStyle(.plain)
             .accessibilityLabel(
                 summary.map { "\(HCQueuedFollowUpsPresentationPolicy.countLabel(count: items.count))，\($0)" }

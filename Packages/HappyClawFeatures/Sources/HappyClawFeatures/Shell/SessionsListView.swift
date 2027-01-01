@@ -535,9 +535,12 @@ struct SessionsListContentView: View {
                     grouped: showWorkspaceDirectoryMode,
                     statusFilter: feedModel.statusFilter,
                     statusCounts: feedModel.statusCounts,
+                    directoryFilterMode: directoryFilterMode,
                     onClearStatusFilter: { feedModel.statusFilter = .all },
+                    onClearDirectoryFilter: { directoryFilterMode = .all },
                     onSelectGrouped: { showWorkspaceDirectoryMode = $0 },
-                    onSelectStatus: { feedModel.statusFilter = $0 }
+                    onSelectStatus: { feedModel.statusFilter = $0 },
+                    onSelectDirectoryFilter: { directoryFilterMode = $0 }
                 ) {
                     scopeTitleMenu(toolbarLayout, style: .minimalHeader)
                 }
