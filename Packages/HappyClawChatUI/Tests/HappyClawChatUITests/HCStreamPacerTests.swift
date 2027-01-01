@@ -199,15 +199,22 @@ struct HCStreamPacerTests {
         #expect(!pacer.isMonitoringRunLoop)
     }
 
-    @Test("StreamRevealDriver continues throttling to 250ms even after reply exceeds StreamReveal.revealUpTo")
+    @Test("StreamRevealDriver keeps RunLoop monitor and adaptive batching active beyond StreamReveal.revealUpTo until finish")
     @MainActor
     func driverThrottlesOversizedRepliesBeyondRevealUpTo() {
         let pacer = HCStreamPacer()
         let driver = StreamRevealDriver(pacer: pacer)
         let base = String(repeating: "a", count: 33_000)
 
+        pacer.recordBusyRatio(0.85)
+        #expect(pacer.state.isMainThreadBusy)
+
         driver.receive(base, revealing: true, at: 50.0)
         #expect(driver.shown == base)
+        #expect(driver.isLongTextStreaming)
+        // Monitor stays attached and busy history is NOT wiped after crossing 32KB.
+        #expect(pacer.isMonitoringRunLoop)
+        #expect(pacer.state.isMainThreadBusy)
 
         // While user is typing, an update within 250ms must NOT bypass throttle even though reveal.caughtUp is true.
         pacer.noteTyping(at: 50.0)
@@ -216,10 +223,52 @@ struct HCStreamPacerTests {
         #expect(driver.shown == base)
         #expect(driver.isTicking)
 
-        // Once 250ms passes, tick flushes the buffered tail and stops cleanly.
+        // Once 250ms passes, tick flushes the buffered tail and stops the display-link ticker,
+        // while keeping the RunLoop monitor alive for the remainder of the >32KB stream.
         driver.step(at: 50.26)
         #expect(driver.shown == next)
         #expect(!driver.isTicking)
+        #expect(pacer.isMonitoringRunLoop)
+        #expect(pacer.state.isMainThreadBusy)
+
+        // Even when not typing and not busy, >32KB replies still batch under `longTextBatchInterval` (120ms).
+        pacer.recordBusyRatio(0.1)
+        let third = next + " more"
+        driver.receive(third, revealing: true, at: 52.00)
+        #expect(driver.shown == third)
+        let fourth = third + " fast"
+        driver.receive(fourth, revealing: true, at: 52.05)
+        #expect(driver.shown == third) // batched (< 120ms)
+        #expect(driver.isTicking)
+        driver.step(at: 52.13)
+        #expect(driver.shown == fourth)
+        #expect(!driver.isTicking)
+        #expect(pacer.isMonitoringRunLoop)
+
+        // Only finish() releases the RunLoop monitor.
+        driver.finish(at: 52.20)
         #expect(!pacer.isMonitoringRunLoop)
+    }
+
+    @Test("HCStreamingInkRevealPolicy bounds animated tail to tailCharacterSpan and settles oversized bursts immediately")
+    func streamingInkPolicyBoundsPerFrameWork() {
+        // Normal incremental delta -> strictly capped at tailCharacterSpan (20 chars).
+        let range = HCStreamingInkRevealPolicy.fadeTailRange(
+            totalUTF16Length: 180,
+            previousUTF16Length: 120,
+            progress: 0.25
+        )
+        #expect(range == NSRange(location: 160, length: HCStreamingInkRevealPolicy.tailCharacterSpan))
+
+        // Oversized burst (> maxAnimatedDeltaUTF16) settles immediately with no per-frame fade.
+        #expect(HCStreamingInkRevealPolicy.shouldSettleImmediately(totalUTF16Length: 2_000, previousUTF16Length: 100))
+        #expect(HCStreamingInkRevealPolicy.fadeTailRange(totalUTF16Length: 2_000, previousUTF16Length: 100, progress: 0.1) == nil)
+
+        // Oversized single paragraph (> maxAnimatedTotalUTF16) also settles immediately even for tiny deltas.
+        #expect(HCStreamingInkRevealPolicy.shouldSettleImmediately(totalUTF16Length: 5_000, previousUTF16Length: 4_995))
+        #expect(HCStreamingInkRevealPolicy.fadeTailRange(totalUTF16Length: 5_000, previousUTF16Length: 4_995, progress: 0.1) == nil)
+
+        // Settled progress (1.0) returns nil.
+        #expect(HCStreamingInkRevealPolicy.fadeTailRange(totalUTF16Length: 100, previousUTF16Length: 90, progress: 1.0) == nil)
     }
 }

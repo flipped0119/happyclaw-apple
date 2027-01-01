@@ -175,8 +175,8 @@ private struct HCShareCardBlock: View {
             alertBlock(kind: kind, text: text)
         case .details(_, let summary, let body):
             detailsBlock(summary: summary, body: body)
-        case .table(let id, let headers, let rows):
-            HCShareCardTable(headers: headers, rows: rows, widths: document.tableColumns[id] ?? [], theme: theme)
+        case .table(let id, let headers, let rows, let alignments):
+            HCShareCardTable(headers: headers, rows: rows, alignments: alignments, widths: document.tableColumns[id] ?? [], theme: theme)
         case .codeBlock(let id, let language, let code):
             if HCMermaidParser.isMermaidLanguage(language), let diagram = document.mermaidDiagrams[id] {
                 HCShareCardMermaidBlock(
@@ -360,10 +360,41 @@ private struct HCShareCardBlock: View {
 public struct HCShareCardTable: View {
     public let headers: [String]
     public let rows: [[String]]
+    public let alignments: [MarkdownTableAlignment]
     public let widths: [CGFloat]
     public let theme: HCShareCardTheme
     public static let cellPadding = EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12)
     public static let fontSize: CGFloat = 14.5
+
+    public init(
+        headers: [String],
+        rows: [[String]],
+        alignments: [MarkdownTableAlignment] = [],
+        widths: [CGFloat],
+        theme: HCShareCardTheme
+    ) {
+        self.headers = headers
+        self.rows = rows
+        self.alignments = alignments
+        self.widths = widths
+        self.theme = theme
+    }
+
+    private func frameAlignment(for column: Int) -> Alignment {
+        switch HCMarkdownTableFullscreenPolicy.alignment(at: column, in: alignments) {
+        case .leading: .topLeading
+        case .center: .top
+        case .trailing: .topTrailing
+        }
+    }
+
+    private func textAlignment(for column: Int) -> TextAlignment {
+        switch HCMarkdownTableFullscreenPolicy.alignment(at: column, in: alignments) {
+        case .leading: .leading
+        case .center: .center
+        case .trailing: .trailing
+        }
+    }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -386,9 +417,11 @@ public struct HCShareCardTable: View {
         HStack(alignment: .top, spacing: 0) {
             ForEach(Array(headers.indices), id: \.self) { column in
                 if column > 0 { Rectangle().fill(theme.border).frame(width: Self.ruleWidth) }
+                let alignment = frameAlignment(for: column)
                 Self.cell(column < cells.count ? cells[column] : "", header: header, theme: theme)
-                    .frame(width: column < widths.count ? widths[column] : nil, alignment: .topLeading)
-                    .frame(maxHeight: .infinity, alignment: .topLeading)
+                    .multilineTextAlignment(textAlignment(for: column))
+                    .frame(width: column < widths.count ? widths[column] : nil, alignment: alignment)
+                    .frame(maxHeight: .infinity, alignment: alignment)
             }
         }
         .fixedSize(horizontal: false, vertical: true)

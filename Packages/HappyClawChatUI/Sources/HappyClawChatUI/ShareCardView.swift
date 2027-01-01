@@ -137,7 +137,7 @@ private struct NaturalWidths {
         var widest: CGFloat = 0
         for block in blocks {
             switch block {
-            case .table(let id, let headers, let rows):
+            case .table(let id, let headers, let rows, _):
                 widest = max(widest, HCShareCardLayout.naturalTableWidth(cells(id: id, headers: headers, rows: rows)))
             case .codeBlock(let id, let language, let source):
                 if HCMermaidParser.isMermaidLanguage(language), let diagram = mermaidDiagrams[id] {
@@ -159,7 +159,7 @@ private struct NaturalWidths {
     /// Planned cell widths of the tables of `blocks` in `available` width.
     mutating func columns(_ blocks: [MarkdownBlock], available: CGFloat) -> [Int: [CGFloat]] {
         var result: [Int: [CGFloat]] = [:]
-        for case .table(let id, let headers, let rows) in blocks {
+        for case .table(let id, let headers, let rows, _) in blocks {
             result[id] = HCShareCardLayout.tableColumnWidths(natural: cells(id: id, headers: headers, rows: rows), available: available)
         }
         return result

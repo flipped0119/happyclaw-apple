@@ -175,83 +175,26 @@ struct StreamingTurnRow: View {
         }
     }
 
-    @State private var headerTwoLines = false
-    @State private var headerAvailableWidth: CGFloat = 0
-
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            // Adaptively stay on one row for short phase labels ("思考中" / "回复中" / "已停止") and
-            // flow the status pill onto a clean second line when a long status message
-            // (e.g. background-task progress) would otherwise crush the "HappyClaw" label.
-            // One line while it fits; once the status needs two lines it stays two for the rest
-            // of the turn. Avoid storing `headerIdealWidth` in `@State` so the 1 Hz elapsed timer
-            // never invalidates the whole `StreamingTurnRow` body every second.
+            // Adaptively stay on one row when the header fits horizontally and flow the status pill
+            // onto a clean second line when narrow; widens back to one row automatically on resize.
             Group {
-                if headerTwoLines || statusBadgeText.contains(where: \.isNewline) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 8) {
+                if statusBadgeText.contains(where: \.isNewline) {
+                    twoLineHeader
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .center, spacing: 8) {
                             streamingIdentityHeader
-                            Spacer(minLength: 8)
+                            streamingSparkleIcon
+                            HCStatusBadge(statusBadgeText, tone: statusBadgeTone, showDot: !reducer.isInterrupted, maxLines: 1)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 6)
                             streamingElapsedTimer
                         }
-                        HStack(alignment: .top, spacing: 6) {
-                            streamingSparkleIcon
-                                .padding(.top, 5)
-                            HCStatusBadge(statusBadgeText, tone: statusBadgeTone, showDot: !reducer.isInterrupted, maxLines: .max)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .frame(minHeight: 22)
+
+                        twoLineHeader
                     }
-                } else {
-                    HStack(alignment: .center, spacing: 8) {
-                        streamingIdentityHeader
-                        streamingSparkleIcon
-                        HCStatusBadge(statusBadgeText, tone: statusBadgeTone, showDot: !reducer.isInterrupted, maxLines: .max)
-                            .layoutPriority(-1)
-                        Spacer(minLength: 6)
-                        streamingElapsedTimer
-                    }
-                }
-            }
-            .background(alignment: .topLeading) {
-                if !headerTwoLines {
-                    // Measure ideal one-line header width using static placeholders (no second
-                    // PhaseAnimator orb, no second pulsing symbol, and no second 1Hz TimelineView).
-                    HStack(spacing: 8) {
-                        HStack(spacing: 8) {
-                            Color.clear.frame(width: 22, height: 1)
-                            Text("HappyClaw")
-                                .font(ChatTraceStyle.caption.weight(.semibold))
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        Image(systemName: reducer.isInterrupted ? "stop.circle" : "sparkles")
-                            .font(ChatTraceStyle.caption2.weight(.semibold))
-                        HCStatusBadge(statusBadgeText, tone: statusBadgeTone, showDot: !reducer.isInterrupted)
-                        Spacer(minLength: 6)
-                        if reducer.runStartedAt != nil {
-                            streamingElapsedTimerPill(seconds: 3600)
-                        }
-                    }
-                    .fixedSize()
-                    .hidden()
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-                    .onGeometryChange(for: Bool.self) { proxy in
-                        headerAvailableWidth > 0 && proxy.size.width > headerAvailableWidth + 0.5
-                    } action: { overflows in
-                        if overflows {
-                            var tx = Transaction()
-                            tx.disablesAnimations = true
-                            withTransaction(tx) { headerTwoLines = true }
-                        }
-                    }
-                }
-            }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-                guard let width = HCMarkdownTablePolicy.sanitizedWidth(width) else { return }
-                if abs(width - headerAvailableWidth) > 0.5 {
-                    headerAvailableWidth = width
                 }
             }
 
@@ -311,10 +254,28 @@ struct StreamingTurnRow: View {
             if !reducer.partialText.isEmpty {
                 StreamRevealText(text: reducer.displayText, isStreaming: reducer.isActivelyRunning)
                     .environment(\.markdownImageSessionKey, sessionKey)
+                    .environment(\.hcNativeProseRow, true)
                     .transaction { $0.animation = nil }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var twoLineHeader: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                streamingIdentityHeader
+                Spacer(minLength: 8)
+                streamingElapsedTimer
+            }
+            HStack(alignment: .top, spacing: 6) {
+                streamingSparkleIcon
+                    .padding(.top, 5)
+                HCStatusBadge(statusBadgeText, tone: statusBadgeTone, showDot: !reducer.isInterrupted, maxLines: .max)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(minHeight: 22)
+        }
     }
 
     @ViewBuilder
@@ -534,7 +495,10 @@ private struct StreamingThinkingLiveBody: View {
 
     private var sourceText: String {
         if let key = sessionKey, let scene {
-            return scene.store.sharedData.liveTurnCell(for: key).reducer.combinedThinkingText
+            let reducer = scene.store.sharedData.liveTurnCell(for: key).reducer
+            // Tail preview reads the incrementally maintained O(1) bounded tail projection;
+            // full history concatenation runs only when the user explicitly expands the thinking view.
+            return isTailPreview ? reducer.liveThinkingTailPreview : reducer.combinedThinkingText
         }
         return fallbackText
     }

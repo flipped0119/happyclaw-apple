@@ -274,10 +274,9 @@ struct AlmaParityRegressionTests {
 
         let streamingRow = try String(contentsOf: root.appendingPathComponent("Features/Chat/Trace/StreamingTurnRow.swift"), encoding: .utf8)
         #expect(streamingRow.contains("EquatableStepsTraceLeaf"))
-        let hiddenRange = try #require(streamingRow.range(of: ".background(alignment: .topLeading)"))
-        let hiddenSlice = String(streamingRow[hiddenRange.lowerBound...].prefix(900))
-        #expect(!hiddenSlice.contains("streamingIdentityHeader"))
-        #expect(!hiddenSlice.contains("streamingElapsedTimer"))
+        #expect(streamingRow.contains("ViewThatFits(in: .horizontal)"))
+        #expect(!streamingRow.contains("headerTwoLines"))
+        #expect(!streamingRow.contains(".hidden()"))
     }
 
     // MARK: - GH #316: iOS Thinking & Stream-End Jitter Prevention

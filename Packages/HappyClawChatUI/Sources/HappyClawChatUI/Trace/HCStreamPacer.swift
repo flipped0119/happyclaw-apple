@@ -10,6 +10,9 @@ import QuartzCore
 public struct HCStreamPacerState: Sendable, Equatable {
     public static let typingHoldDuration: TimeInterval = 1.2
     public static let throttledInterval: TimeInterval = 0.25
+    /// Adaptive batching interval applied to oversized (`> StreamReveal.revealUpTo`) streaming
+    /// replies even when the user is not typing and the main thread is not yet saturated.
+    public static let longTextBatchInterval: TimeInterval = 0.12
     public static let enterBusyThreshold: Double = 0.7
     public static let exitBusyThreshold: Double = 0.4
     public static let sampleWindow: TimeInterval = 0.25
@@ -76,13 +79,19 @@ public struct HCStreamPacerState: Sendable, Equatable {
         }
     }
 
-    /// Resets transient run-loop window counters when monitoring stops so stale sleep spans
-    /// do not skew the next streaming turn.
-    public mutating func resetRunLoopSamples() {
+    /// Clears transient wake/sleep timestamps when monitoring pauses so an idle gap between
+    /// streams does not skew the next sample window, while preserving `isMainThreadBusy` /
+    /// `lastBusyRatio` history so oversized (`>32KB`) turns never lose busy-state protection.
+    public mutating func pauseRunLoopSamples() {
         awakeAt = nil
         sleptAt = nil
         windowBusy = 0
         windowIdle = 0
+    }
+
+    /// Full reset of run-loop counters and busy history (used by tests or explicit reset).
+    public mutating func resetRunLoopSamples() {
+        pauseRunLoopSamples()
         isMainThreadBusy = false
         lastBusyRatio = 0
     }
@@ -91,12 +100,14 @@ public struct HCStreamPacerState: Sendable, Equatable {
         isTypingActive(at: now) || isMainThreadBusy
     }
 
-    public func minimumRevealInterval(at now: TimeInterval) -> TimeInterval {
-        isThrottled(at: now) ? Self.throttledInterval : 0
+    public func minimumRevealInterval(at now: TimeInterval, isLongText: Bool = false) -> TimeInterval {
+        if isThrottled(at: now) { return Self.throttledInterval }
+        if isLongText { return Self.longTextBatchInterval }
+        return 0
     }
 
-    public func shouldPublish(at now: TimeInterval, lastPublishAt: TimeInterval?) -> Bool {
-        let minInterval = minimumRevealInterval(at: now)
+    public func shouldPublish(at now: TimeInterval, lastPublishAt: TimeInterval?, isLongText: Bool = false) -> Bool {
+        let minInterval = minimumRevealInterval(at: now, isLongText: isLongText)
         guard minInterval > 0, let lastPublishAt else { return true }
         return (now - lastPublishAt) + Self.boundaryEpsilon >= minInterval
     }
@@ -133,12 +144,12 @@ public final class HCStreamPacer {
         state.isThrottled(at: now)
     }
 
-    public func minimumRevealInterval(at now: TimeInterval = CACurrentMediaTime()) -> TimeInterval {
-        state.minimumRevealInterval(at: now)
+    public func minimumRevealInterval(at now: TimeInterval = CACurrentMediaTime(), isLongText: Bool = false) -> TimeInterval {
+        state.minimumRevealInterval(at: now, isLongText: isLongText)
     }
 
-    public func shouldPublish(at now: TimeInterval, lastPublishAt: TimeInterval?) -> Bool {
-        state.shouldPublish(at: now, lastPublishAt: lastPublishAt)
+    public func shouldPublish(at now: TimeInterval, lastPublishAt: TimeInterval?, isLongText: Bool = false) -> Bool {
+        state.shouldPublish(at: now, lastPublishAt: lastPublishAt, isLongText: isLongText)
     }
 
     public var isMonitoringRunLoop: Bool {
@@ -180,7 +191,7 @@ public final class HCStreamPacer {
             CFRunLoopObserverInvalidate(observer)
             runLoopObserver = nil
         }
-        state.resetRunLoopSamples()
+        state.pauseRunLoopSamples()
     }
 }
 

@@ -31,7 +31,7 @@ public struct MarkdownImageView: View {
         self.displayStyle = displayStyle
     }
 
-    private enum Phase { case loading, awaitingConsent(String), loaded(Data, ChatBitmap, slot: String), failed(String), unsupported(String) }
+    private enum Phase { case loading, awaitingConsent(String), loaded(Data, ChatBitmap, isAnimated: Bool, slot: String), failed(String), unsupported(String) }
     @State private var phase: Phase = .loading
     /// Remote images wait for a tap: auto-loading would let any URL in a reply track the reader.
     /// Consent is bound to the exact image it was given for: a reused view whose block now
@@ -91,12 +91,12 @@ public struct MarkdownImageView: View {
     /// recycled row) the decision is made synchronously from the account caches, so the row's
     /// first frame already has its final height instead of growing once `.task` finishes.
     private var displayPhase: Phase {
-        if case .loaded(_, _, let shown) = phase, shown == slot { return phase }
+        if case .loaded(_, _, _, let shown) = phase, shown == slot { return phase }
         let isLoading: Bool
         if case .loading = phase { isLoading = true } else { isLoading = false }
         guard let images = chatUIHost?.markdownImageStore else { return phase }
         switch images.firstFrame(resolvedSource, slot: slot, remoteApproved: remoteAllowed) {
-        case .restored(let hit): return .loaded(hit.data, hit.bitmap, slot: slot)
+        case .restored(let hit): return .loaded(hit.data, hit.bitmap, isAnimated: hit.isAnimated, slot: slot)
         case .askConsent(let host): return isLoading ? .awaitingConsent(host) : phase
         case .unsupported(let reason): return isLoading ? .unsupported(reason) : phase
         case .loading: return phase
@@ -108,7 +108,7 @@ public struct MarkdownImageView: View {
         let shape = RoundedRectangle(cornerRadius: displayStyle == .tableCell ? 10 : 14, style: .continuous)
         let borderOpacity: Double = palette.isDark ? 0.8 : 0.95
         switch displayPhase {
-        case .loaded(let data, let bitmap, let slot):
+        case .loaded(let data, let bitmap, let isAnimated, let slot):
             VStack(alignment: .leading, spacing: 5) {
                 Button {
                     HCHaptics.light()
@@ -130,7 +130,12 @@ public struct MarkdownImageView: View {
                             Color.clear
                                 .aspectRatio(1, contentMode: .fit)
                                 .overlay {
-                                    HCPlayingImageView(bitmap: bitmap, animatedData: data, contentMode: .fill)
+                                    HCPlayingImageView(
+                                        bitmap: bitmap,
+                                        animatedData: isAnimated ? data : nil,
+                                        isAnimated: isAnimated,
+                                        contentMode: .fill
+                                    )
                                 }
                                 .clipped()
                         } else {
@@ -146,20 +151,29 @@ public struct MarkdownImageView: View {
                                 Color.clear
                                     .frame(width: layout.size.width, height: layout.size.height)
                                     .overlay(alignment: .top) {
-                                        HCPlayingImageView(bitmap: bitmap, animatedData: data, contentMode: .fit)
-                                            .aspectRatio(naturalAspect, contentMode: .fill)
+                                        HCPlayingImageView(
+                                            bitmap: bitmap,
+                                            animatedData: isAnimated ? data : nil,
+                                            isAnimated: isAnimated,
+                                            contentMode: .fit
+                                        )
+                                        .aspectRatio(naturalAspect, contentMode: .fill)
                                     }
                                     .clipped()
                             } else {
-                                HCPlayingImageView(bitmap: bitmap, animatedData: data, contentMode: .fit)
-                                    .frame(width: layout.size.width, height: layout.size.height)
+                                HCPlayingImageView(
+                                    bitmap: bitmap,
+                                    animatedData: isAnimated ? data : nil,
+                                    isAnimated: isAnimated,
+                                    contentMode: .fit
+                                )
+                                .frame(width: layout.size.width, height: layout.size.height)
                             }
                         }
                     }
                     .background(palette.surface.opacity(0.45))
                     .clipShape(shape)
-                    .overlay(shape.strokeBorder(palette.border.opacity(borderOpacity), lineWidth: 0.75))
-                    .shadow(color: Color.black.opacity(palette.isDark ? 0.28 : 0.08), radius: 6, x: 0, y: 2)
+                    .overlay(shape.strokeBorder(palette.border.opacity(borderOpacity), lineWidth: 0.5))
                     .frame(minWidth: 44, minHeight: 44, alignment: .leading)
                     .contentShape(.interaction, Rectangle())
                 }
@@ -242,7 +256,7 @@ public struct MarkdownImageView: View {
         return Color.clear
             .aspectRatio(1, contentMode: .fit)
             .background(palette.surface.opacity(0.65), in: shape)
-            .overlay(shape.strokeBorder(palette.border.opacity(0.75), lineWidth: 0.75))
+            .overlay(shape.strokeBorder(palette.border.opacity(0.75), lineWidth: 0.5))
             .overlay {
                 VStack(spacing: 6) {
                     Image(systemName: icon)
@@ -368,12 +382,12 @@ public struct MarkdownImageView: View {
         case .proceed: break
         }
         if let restored = images.decoded(forKey: slot) {
-            phase = .loaded(restored.data, restored.bitmap, slot: slot)
+            phase = .loaded(restored.data, restored.bitmap, isAnimated: restored.isAnimated, slot: slot)
             // Shown from cache without a fresh tap: never contact the remote host again on our own.
             if !MarkdownImageStore.refreshesAfterRestore(effectiveSource, remoteApproved: remoteAllowed) { return }
         } else {
             let alreadyShown: Bool
-            if case .loaded(_, _, let shown) = phase { alreadyShown = shown == slot } else { alreadyShown = false }
+            if case .loaded(_, _, _, let shown) = phase { alreadyShown = shown == slot } else { alreadyShown = false }
             if !alreadyShown { phase = .loading }
         }
         let resetGen = images.resetGeneration
@@ -395,29 +409,41 @@ public struct MarkdownImageView: View {
             images.evictDecoded(forKey: slot)
         }
         // Unchanged bytes: the shown bitmap is still right, so skip hashing and decoding again.
-        if case .loaded(let shownData, _, let shown) = phase, shown == slot, shownData.count == data.count, shownData == data { return }
-        // Decoded bitmaps live only in the store's account-scoped cache (no second shared copy).
-        let bitmap = await OffMainWork.run(priority: .userInitiated) {
-            ChatImageCodec.bitmap(from: data, cacheKey: nil, maxDimension: 2048)
+        if case .loaded(let shownData, _, _, let shown) = phase, shown == slot, shownData.count == data.count, shownData == data { return }
+        // Decode bitmap, SHA-256 fingerprint, and animated-image header off the main actor.
+        let prepared: MarkdownImageStore.Decoded? = await OffMainWork.run(priority: .userInitiated) {
+            guard let bitmap = ChatImageCodec.bitmap(
+                from: data,
+                cacheKey: nil,
+                maxDimension: HCLightboxInteractionPolicy.pageMaxDimension
+            ) else { return nil }
+            return MarkdownImageStore.Decoded.makeOffMain(data: data, bitmap: bitmap)
         }
         guard !Task.isCancelled, images.resetGeneration == resetGen else { return }
-        guard let bitmap else { phase = .failed("图片格式不受支持"); return }
+        guard let prepared else { phase = .failed("图片格式不受支持"); return }
         if cacheable {
-            images.storeDecoded(.init(data: data, bitmap: bitmap), forKey: slot, expectedResetGeneration: resetGen)
+            images.storeDecoded(prepared, forKey: slot, expectedResetGeneration: resetGen)
         }
-        phase = .loaded(data, bitmap, slot: slot)
+        phase = .loaded(data, prepared.bitmap, isAnimated: prepared.isAnimated, slot: slot)
     }
 }
 
 public struct MarkdownImageLightboxView: View {
     @Environment(\.chatUIHost) private var chatUIHost
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     public let data: Data
     public let bitmap: ChatBitmap
     public let identity: String
     /// Session-scoped (same path in two sessions is two different images).
     public let saveKey: String
     public let alt: String
+
+    @State private var chromeHidden = false
+    @State private var zoomScale: CGFloat = 1.0
+    @State private var dragOffset: CGSize = .zero
+    @State private var isAnimated = false
+    @State private var sharpenedBitmap: ChatBitmap?
 
     public init(data: Data, bitmap: ChatBitmap, identity: String, saveKey: String, alt: String) {
         self.data = data
@@ -435,18 +461,64 @@ public struct MarkdownImageLightboxView: View {
         return HCShareableImageTransfer(data: data, format: format, suggestedName: name)
     }
 
+    private var showsChrome: Bool {
+        HCLightboxInteractionPolicy.shouldShowChrome(
+            manuallyHidden: chromeHidden,
+            zoomScale: zoomScale,
+            dragHeight: dragOffset.height
+        )
+    }
+
+    private var isZoomedForSharpen: Bool {
+        HCLightboxInteractionPolicy.shouldSharpenForZoom(zoomScale: zoomScale)
+    }
+
     public var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
-            HCZoomableLightboxImage(bitmap: bitmap)
+            Color.black
+                .opacity(HCLightboxInteractionPolicy.backdropOpacity(forDragHeight: dragOffset.height))
+                .ignoresSafeArea()
+                .onTapGesture {
+                    chromeHidden.toggle()
+                }
+            HCZoomableLightboxImage(
+                bitmap: sharpenedBitmap ?? bitmap,
+                animatedData: isAnimated ? data : nil,
+                isAnimated: isAnimated,
+                onSingleTap: {
+                    chromeHidden.toggle()
+                },
+                onZoomScaleChanged: { scale in
+                    zoomScale = scale
+                },
+                onPullDismissChanged: { offset in
+                    dragOffset = offset
+                },
+                onPullDismissEnded: { offset, velocity in
+                    if HCLightboxInteractionPolicy.shouldDismiss(translationY: offset.height, velocityY: velocity.y) {
+                        HCHaptics.light()
+                        dismiss()
+                    } else {
+                        withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
+                            dragOffset = .zero
+                        }
+                    }
+                }
+            )
+            .scaleEffect(HCLightboxInteractionPolicy.contentScale(forDragHeight: dragOffset.height))
+            .offset(dragOffset)
         }
-        .hcLightboxChrome(status: alt.isEmpty ? nil : .caption(alt), dismiss: { HCHaptics.light(); dismiss() }) {
+        .hcLightboxChrome(
+            status: alt.isEmpty ? nil : .caption(alt),
+            isChromeVisible: showsChrome,
+            dismiss: { HCHaptics.light(); dismiss() }
+        ) {
             Button {
                 if HCChatImageShareHelper.copyImageDataToPasteboard(data) {
                     HCHaptics.success(); chatUIHost?.showToast("已复制图片到剪贴板")
                 } else { chatUIHost?.showToast("复制图片失败") }
             } label: { HCLightboxIconLabel(systemName: "doc.on.doc") }
-            .buttonStyle(HCTactileButtonStyle(.icon))
+            .hcLightboxGlassButtonStyle()
             .accessibilityLabel("复制图片")
 
             if HCPhotoLibrarySaver.isSupported {
@@ -455,14 +527,46 @@ public struct MarkdownImageLightboxView: View {
                     let showToast: @MainActor (String) -> Void = { host?.showToast($0) }
                     Task { await HCPhotoLibrarySaver.saveOnce(key: saveKey, toast: showToast) { (data, false) } }
                 } label: { HCLightboxIconLabel(systemName: "square.and.arrow.down") }
-                .buttonStyle(HCTactileButtonStyle(.icon))
+                .hcLightboxGlassButtonStyle()
                 .accessibilityLabel("保存到相册")
             }
 
             ShareLink(item: Self.transfer(data: data, identity: identity), preview: SharePreview("HappyClaw 图片")) {
                 HCLightboxIconLabel(systemName: "square.and.arrow.up")
             }
+            .hcLightboxGlassButtonStyle()
             .accessibilityLabel("分享图片")
+        }
+        .presentationBackground(.clear)
+        .task(id: identity) {
+            let bytes = data
+            let moving = await OffMainWork.run(priority: .utility) {
+                MarkdownImageStore.detectAnimatedImage(bytes)
+            }
+            guard !Task.isCancelled else { return }
+            isAnimated = moving
+        }
+        .task(id: isZoomedForSharpen) {
+            guard !isAnimated else { return }
+            if isZoomedForSharpen {
+                guard sharpenedBitmap == nil else { return }
+                let bytes = data
+                let hiRes = await OffMainWork.run(priority: .userInitiated) {
+                    ChatImageCodec.bitmap(
+                        from: bytes,
+                        cacheKey: nil,
+                        maxDimension: HCLightboxInteractionPolicy.sharpenedMaxDimension
+                    )
+                }
+                guard !Task.isCancelled, let hiRes else { return }
+                if hiRes.cgImage.width > bitmap.cgImage.width || hiRes.cgImage.height > bitmap.cgImage.height {
+                    sharpenedBitmap = hiRes
+                }
+            } else if sharpenedBitmap != nil {
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled else { return }
+                sharpenedBitmap = nil
+            }
         }
         .onChange(of: chatUIHost?.loginGeneration) { _, _ in dismiss() }
     }

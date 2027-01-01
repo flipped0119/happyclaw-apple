@@ -75,6 +75,9 @@ public struct HCCodeBlockHeader<Accessory: View>: View {
     public let language: String
     public let code: () -> String
     public var allowHTMLPreview: Bool = true
+    /// Optional precomputed HTML/SVG preview eligibility flag (computed once during chunking) so
+    /// collapsed/expanded chunked blocks never re-assemble and scan all chunks in SwiftUI `body`.
+    public var precomputedHTMLPreviewable: Bool? = nil
     public var wrapsLines: Binding<Bool>? = nil
     @ViewBuilder public var accessory: () -> Accessory
     @State private var copied = false
@@ -84,18 +87,24 @@ public struct HCCodeBlockHeader<Accessory: View>: View {
         language: String,
         code: @escaping () -> String,
         allowHTMLPreview: Bool = true,
+        precomputedHTMLPreviewable: Bool? = nil,
         wrapsLines: Binding<Bool>? = nil,
         @ViewBuilder accessory: @escaping () -> Accessory
     ) {
         self.language = language
         self.code = code
         self.allowHTMLPreview = allowHTMLPreview
+        self.precomputedHTMLPreviewable = precomputedHTMLPreviewable
         self.wrapsLines = wrapsLines
         self.accessory = accessory
     }
 
     private var canPreviewHTML: Bool {
-        guard allowHTMLPreview, HCHTMLSandboxPreviewPolicy.isPreviewableLanguage(language) else {
+        guard allowHTMLPreview else { return false }
+        if let precomputedHTMLPreviewable {
+            return precomputedHTMLPreviewable
+        }
+        guard HCHTMLSandboxPreviewPolicy.isPreviewableLanguage(language) else {
             return false
         }
         return HCHTMLSandboxPreviewPolicy.isPreviewable(language: language, code: code())
@@ -185,8 +194,20 @@ public struct HCCodeBlockHeader<Accessory: View>: View {
 }
 
 extension HCCodeBlockHeader where Accessory == EmptyView {
-    public init(language: String, code: @escaping () -> String, allowHTMLPreview: Bool = true, wrapsLines: Binding<Bool>? = nil) {
-        self.init(language: language, code: code, allowHTMLPreview: allowHTMLPreview, wrapsLines: wrapsLines) { EmptyView() }
+    public init(
+        language: String,
+        code: @escaping () -> String,
+        allowHTMLPreview: Bool = true,
+        precomputedHTMLPreviewable: Bool? = nil,
+        wrapsLines: Binding<Bool>? = nil
+    ) {
+        self.init(
+            language: language,
+            code: code,
+            allowHTMLPreview: allowHTMLPreview,
+            precomputedHTMLPreviewable: precomputedHTMLPreviewable,
+            wrapsLines: wrapsLines
+        ) { EmptyView() }
     }
 }
 

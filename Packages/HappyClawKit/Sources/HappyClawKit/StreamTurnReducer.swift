@@ -19,6 +19,10 @@ public struct StreamTurnReducer: Sendable, Equatable {
     /// the sentences running together ("…copy.Next I'll…"). Display only: `partialText` stays exactly what the
     /// server sent, so snapshot reconciliation (`partialTextCount`) and saved partial replies match the server.
     public private(set) var displayText: String = ""
+    /// Incrementally maintained bounded thinking tail (up to 3 non-empty lines / 360 chars) so live
+    /// tail-preview rendering never concatenates the entire reasoning history on every frame.
+    public internal(set) var thinkingTailText: String = ""
+    internal var thinkingTailBuffer: String = ""
     private var textNeedsBlockBreak = false
     public internal(set) var steps: [StreamingStep] = []
     public var workflowRuns: [WorkflowRunSnapshot] = []
@@ -116,6 +120,8 @@ public struct StreamTurnReducer: Sendable, Equatable {
         partialText = ""
         partialTextCount = 0
         displayText = ""
+        thinkingTailText = ""
+        thinkingTailBuffer = ""
         textNeedsBlockBreak = false
         steps = []
         workflowRuns = []
@@ -415,13 +421,16 @@ public struct StreamTurnReducer: Sendable, Equatable {
             awaitingModel = false
             if let idx = lastOpenThinkingIndex() {
                 // Appended in place: rebuilding the whole thinking text per delta made a long burst O(n²).
+                let existingText = steps[idx].text ?? ""
+                let startingNewStep = existingText.isEmpty
                 let existingTitle = steps[idx].title
-                let shouldUpdateTitle = existingTitle == nil || !Self.hasFinalizedThinkingTitle(in: steps[idx].text ?? "")
+                let shouldUpdateTitle = existingTitle == nil || !Self.hasFinalizedThinkingTitle(in: existingText)
                 if steps[idx].text == nil { steps[idx].text = "" }
                 steps[idx].text?.append(delta)
                 if shouldUpdateTitle, let text = steps[idx].text {
                     steps[idx].title = Self.extractThinkingTitle(from: text)
                 }
+                appendThinkingTailDelta(delta, startingNewStep: startingNewStep)
             } else {
                 steps.append(
                     StreamingStep(
@@ -433,6 +442,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
                         title: Self.extractThinkingTitle(from: delta)
                     )
                 )
+                appendThinkingTailDelta(delta, startingNewStep: true)
             }
 
         case "thinking_end":
@@ -700,6 +710,7 @@ public struct StreamTurnReducer: Sendable, Equatable {
                     at: 0
                 )
             }
+            rebuildThinkingTailFromSteps()
         }
 
         mergeSnapshotToolsAndProgress(snapshot, hasNewerLiveWrite: hasNewerLiveWrite, nowMs: nowMs)

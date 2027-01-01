@@ -9,6 +9,12 @@ public enum MarkdownStreamingTailRepair {
         guard !raw.isEmpty, !raw.hasSuffix("\n") else { return raw }
         guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return raw }
 
+        // 0. Stabilize a half-typed GFM table separator line (e.g. `| A | B |\n| --- | -`)
+        //    so raw partial separator dashes do not flash before snapping into a parsed table.
+        if let tableRepaired = repairTrailingPartialTableSeparator(raw) {
+            return tableRepaired
+        }
+
         // 1. Scan the full block for inline code spans (CommonMark allows code spans across soft
         //    newlines). If the block ends inside an unclosed 1- or 2-backtick span, close it cleanly
         //    (leaving triple+ backtick fences untouched) and skip emphasis/link repair.
@@ -19,11 +25,204 @@ public enum MarkdownStreamingTailRepair {
         // 2. Stabilize unfinished trailing Markdown images (`![alt](partial`, `![alt`), links
         //    (`[label](partial`, `[label](url_(nested`, `[label](url "title`, `[label]`, `[partial`),
         //    and angle-bracket autolinks (`<https://partial`) on the trailing line outside inline code.
-        let text = repairTrailingUnclosedLinksAndImages(raw)
+        let linkRepaired = repairTrailingUnclosedLinksAndImages(raw)
 
-        // 3. Balance trailing `**` and `~~` across the full block with a single LIFO stack so
+        // 3. Stabilize unclosed trailing inline/block math (`$x + y`, `\(x^2`, `$$x^2`, `\[x^2`)
+        //    outside inline code while keeping currency (`$100`) and escaped prose (`\[未完`) verbatim.
+        let text = repairTrailingUnclosedMath(linkRepaired)
+
+        // 4. Balance trailing `**`, `*`, and `~~` across the full block with a single LIFO stack so
         //    cross-soft-newline spans stay intact and nested delimiters close in reverse order.
         return balanceTrailingEmphasis(text)
+    }
+
+    /// Holds back an incomplete second-line GFM table separator (e.g. `| A | B |\n| ---` or
+    /// `A | B\n--- | :-`) until the separator matches the header column count and snaps into a table.
+    private static func repairTrailingPartialTableSeparator(_ text: String) -> String? {
+        guard text.contains("|"), let lastNewline = text.lastIndex(of: "\n") else { return nil }
+        let headerPart = text[..<lastNewline]
+        // Only applies to a 2-line candidate (header + unfinished separator line).
+        guard !headerPart.contains("\n") else { return nil }
+        let headerTrimmed = headerPart.trimmingCharacters(in: .whitespaces)
+        guard headerTrimmed.contains("|") else { return nil }
+        let tailLine = text[text.index(after: lastNewline)...].trimmingCharacters(in: .whitespaces)
+        guard !tailLine.isEmpty else { return nil }
+        // Every character of an unfinished separator line is one of `|`, `-`, `:`, space, or tab,
+        // and it contains at least one `-` or `|` (not plain prose).
+        guard tailLine.allSatisfy({ $0 == "|" || $0 == "-" || $0 == ":" || $0 == " " || $0 == "\t" }),
+              tailLine.contains("|") || tailLine.contains("-") else {
+            return nil
+        }
+        return String(headerPart)
+    }
+
+    /// Closes unclosed trailing `$...`, `\(...`, `$$...`, or `\[...` math spans outside inline code.
+    private static func repairTrailingUnclosedMath(_ text: String) -> String {
+        guard text.contains("$") || text.contains("\\(") || text.contains("\\[") else { return text }
+        let chars = Array(text)
+        let n = chars.count
+        var i = 0
+
+        enum MathOpener {
+            case inlineDollar(start: Int)
+            case blockDollar(start: Int)
+            case inlineParen(start: Int)
+            case blockBracket(start: Int)
+        }
+
+        var open: MathOpener?
+
+        while i < n {
+            let ch = chars[i]
+            // Skip balanced inline code spans when outside math.
+            if open == nil, ch == "`" {
+                var runEnd = i
+                while runEnd < n, chars[runEnd] == "`" { runEnd += 1 }
+                let len = runEnd - i
+                var scan = runEnd
+                var closeEnd: Int?
+                while scan < n {
+                    if chars[scan] == "`" {
+                        var end = scan
+                        while end < n, chars[end] == "`" { end += 1 }
+                        if end - scan == len { closeEnd = end; break }
+                        scan = end
+                    } else {
+                        scan += 1
+                    }
+                }
+                i = closeEnd ?? runEnd
+                continue
+            }
+
+            if ch == "\\", i + 1 < n {
+                let next = chars[i + 1]
+                if open == nil {
+                    if next == "(" {
+                        open = .inlineParen(start: i)
+                        i += 2
+                        continue
+                    } else if next == "[" {
+                        open = .blockBracket(start: i)
+                        i += 2
+                        continue
+                    }
+                } else {
+                    switch open {
+                    case .inlineParen where next == ")":
+                        open = nil
+                        i += 2
+                        continue
+                    case .blockBracket where next == "]":
+                        open = nil
+                        i += 2
+                        continue
+                    default:
+                        break
+                    }
+                }
+                i += 2
+                continue
+            }
+
+            if ch == "$" {
+                let isDouble = i + 1 < n && chars[i + 1] == "$"
+                switch open {
+                case nil:
+                    if isDouble {
+                        open = .blockDollar(start: i)
+                        i += 2
+                    } else {
+                        let prevOK = i == 0 || !chars[i - 1].isNumber
+                        let nextOK = i + 1 < n && !chars[i + 1].isWhitespace && chars[i + 1] != "$"
+                        if prevOK && nextOK {
+                            open = .inlineDollar(start: i)
+                        }
+                        i += 1
+                    }
+                case .blockDollar:
+                    if isDouble {
+                        open = nil
+                        i += 2
+                    } else {
+                        i += 1
+                    }
+                case .inlineDollar:
+                    if !isDouble, i > 0, !chars[i - 1].isWhitespace, (i + 1 == n || !chars[i + 1].isNumber) {
+                        open = nil
+                    }
+                    i += isDouble ? 2 : 1
+                case .inlineParen, .blockBracket:
+                    i += 1
+                }
+                continue
+            }
+
+            // Inline `$` does not span across newlines.
+            if ch == "\n", case .inlineDollar = open {
+                open = nil
+            }
+            i += 1
+        }
+
+        guard let open else { return text }
+
+        switch open {
+        case .inlineDollar(let start):
+            let bodyStart = start + 1
+            guard bodyStart < n else { return text }
+            let body = String(chars[bodyStart..<n])
+            let trimmedBody = body.trimmingCharacters(in: .whitespaces)
+            guard !trimmedBody.isEmpty, looksLikeStreamingMathExpression(trimmedBody) else { return text }
+            let trailingWS = body.reversed().prefix(while: { $0 == " " || $0 == "\t" }).count
+            let cut = n - trailingWS
+            return String(chars[..<cut]) + "$" + String(chars[cut..<n])
+
+        case .blockDollar(let start):
+            let bodyStart = start + 2
+            if bodyStart == n { return String(chars[..<start]) }
+            let body = String(chars[bodyStart..<n])
+            let trimmedBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedBody.isEmpty else { return String(chars[..<start]) }
+            let trailingWS = body.reversed().prefix(while: \.isWhitespace).count
+            let cut = n - trailingWS
+            return String(chars[..<cut]) + "$$" + String(chars[cut..<n])
+
+        case .inlineParen(let start):
+            let bodyStart = start + 2
+            guard bodyStart < n else { return text }
+            let body = String(chars[bodyStart..<n])
+            let trimmedBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedBody.isEmpty, !HCTeXProseGuard.isProse(trimmedBody) else { return text }
+            let trailingWS = body.reversed().prefix(while: \.isWhitespace).count
+            let cut = n - trailingWS
+            return String(chars[..<cut]) + "\\)" + String(chars[cut..<n])
+
+        case .blockBracket(let start):
+            let bodyStart = start + 2
+            guard bodyStart < n else { return text }
+            let body = String(chars[bodyStart..<n])
+            let trimmedBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedBody.isEmpty, !HCTeXProseGuard.isProse(trimmedBody) else { return text }
+            let trailingWS = body.reversed().prefix(while: \.isWhitespace).count
+            let cut = n - trailingWS
+            return String(chars[..<cut]) + "\\]" + String(chars[cut..<n])
+        }
+    }
+
+    /// Distinguishes an incomplete inline `$x + y` formula from currency amounts like `$100` or `$12.50`.
+    private static func looksLikeStreamingMathExpression(_ body: String) -> Bool {
+        // Pure currency numbers (`100`, `12.50`, `1,000`, `100k`, `50 USD`) must never close as math.
+        if let first = body.first, first.isNumber {
+            let hasTeXOrOperator = body.contains { ch in
+                ch == "\\" || ch == "^" || ch == "_" || ch == "=" || ch == "+" || ch == "{" || ch == "}"
+            }
+            return hasTeXOrOperator
+        }
+        return body.contains { ch in
+            ch.isLetter || ch == "\\" || ch == "^" || ch == "_" || ch == "=" || ch == "+"
+                || ch == "-" || ch == "*" || ch == "/" || ch == "{" || ch == "}" || ch == "("
+        }
     }
 
     /// Holds back unfinished trailing links/images/autolinks on the last line of a streaming block
@@ -328,6 +527,7 @@ public enum MarkdownStreamingTailRepair {
         let char: Character
         let marker: String
         let startIndex: Int
+        var length: Int { marker.count }
     }
 
     private static func balanceTrailingEmphasis(_ text: String) -> String {
@@ -368,17 +568,33 @@ public enum MarkdownStreamingTailRepair {
                 if runLen == 2 {
                     let canClose = i > 0 && !chars[i - 1].isWhitespace
                     let canOpen = runEnd == n || !chars[runEnd].isWhitespace
-                    if canClose, let matchIdx = stack.lastIndex(where: { $0.char == ch }) {
+                    if canClose, let matchIdx = stack.lastIndex(where: { $0.char == ch && $0.length == 2 }) {
                         stack.removeSubrange(matchIdx...)
                     } else if canOpen {
                         stack.append(OpenDelimiter(char: ch, marker: String(repeating: ch, count: 2), startIndex: i))
                     }
-                } else if runLen == 1, runEnd == n, i > 0, !chars[i - 1].isWhitespace,
-                          let top = stack.last, top.char == ch {
-                    // Half-typed closing marker (`**粗体*` / `~~删~`) at the very end: complete it.
-                    chars.append(ch)
-                    stack.removeLast()
-                    completedHalfCloser = true
+                } else if runLen == 1 {
+                    let canClose = i > 0 && !chars[i - 1].isWhitespace
+                    if runEnd == n, canClose, let top = stack.last, top.char == ch, top.length == 2 {
+                        // Half-typed closing marker (`**粗体*` / `~~删~`) at the very end: complete it.
+                        chars.append(ch)
+                        stack.removeLast()
+                        completedHalfCloser = true
+                    } else if ch == "*" {
+                        // Single `*` italic delimiter: close matching `*`, or open when adjacent to
+                        // non-whitespace content, not preceded by an escaped `\*`, and not glued
+                        // inside an ASCII identifier/number (`2*3`, `a*b`).
+                        let afterEscapedStar = i >= 2 && chars[i - 2] == "\\" && chars[i - 1] == "*"
+                        let canOpenSingle = !afterEscapedStar
+                            && runEnd < n
+                            && !chars[runEnd].isWhitespace
+                            && (i == 0 || !(chars[i - 1].isASCII && (chars[i - 1].isLetter || chars[i - 1].isNumber)))
+                        if canClose, let matchIdx = stack.lastIndex(where: { $0.char == "*" && $0.length == 1 }) {
+                            stack.removeSubrange(matchIdx...)
+                        } else if canOpenSingle {
+                            stack.append(OpenDelimiter(char: "*", marker: "*", startIndex: i))
+                        }
+                    }
                 } else if runLen >= 3 {
                     // Ambiguous triple run (`***`): leave untouched without corrupting surrounding spans.
                     if stack.contains(where: { $0.char == ch }) {
@@ -392,7 +608,7 @@ public enum MarkdownStreamingTailRepair {
         }
 
         // Strip any dangling empty openers at the very end (e.g. `这是 **` or `这是 **~~`).
-        while let last = stack.last, last.startIndex + 2 == chars.count {
+        while let last = stack.last, last.startIndex + last.length == chars.count {
             chars.removeSubrange(last.startIndex...)
             stack.removeLast()
         }
@@ -403,7 +619,7 @@ public enum MarkdownStreamingTailRepair {
 
         // Close remaining open delimiters in LIFO order before any trailing whitespace, provided
         // the innermost opener actually wraps visible non-delimiter content.
-        let innermostBodyStart = innermost.startIndex + 2
+        let innermostBodyStart = innermost.startIndex + innermost.length
         let trailingSpaceCount = chars[innermostBodyStart...].reversed().prefix(while: \.isWhitespace).count
         let contentEnd = chars.count - trailingSpaceCount
         guard contentEnd > innermostBodyStart,

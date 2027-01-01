@@ -20,7 +20,7 @@ struct ReviewTests {
         #expect(blocks.contains(.task(id: 1, checked: true, text: "完成")))
         #expect(blocks.contains(.task(id: 2, checked: false, text: "待办")))
         #expect(blocks.contains(.blockquote(id: 3, text: "引用\n**粗体**")))
-        #expect(blocks.contains(.table(id: 4, headers: ["A", "B"], rows: [["a|b", "`c|d`"]])))
+        #expect(blocks.contains(.table(id: 4, headers: ["A", "B"], rows: [["a|b", "`c|d`"]], alignments: [.leading, .trailing])))
         #expect(blocks.contains(.divider(id: 5)))
         #expect(blocks.contains(.codeBlock(id: 6, language: "ts", code: "const x = 1")))
         #expect(blocks.contains(.math(id: 7, source: "$$x^2$$")))

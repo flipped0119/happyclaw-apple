@@ -109,10 +109,49 @@ struct HCAnimatedImageAndTableFullscreenTests {
         | Beta | x<br>y\tz |
         """)
 
+        let alignedMD = HCMarkdownTableFullscreenPolicy.exportMarkdown(
+            headers: headers,
+            rows: rows,
+            alignments: [.leading, .trailing]
+        )
+        #expect(alignedMD.contains("| --- | ---: |"))
+
         let tsv = HCMarkdownTableFullscreenPolicy.exportTSV(headers: headers, rows: rows)
         #expect(tsv == "Name\tNotes\nAlpha\ta|b c\nBeta\tx y z")
 
+        let csv = HCMarkdownTableFullscreenPolicy.exportCSV(
+            headers: ["Name", "Quote, Note"],
+            rows: [["Alpha", #"He said "hi", ok"#], ["Beta", "line1<br>line2"]]
+        )
+        #expect(csv == "Name,\"Quote, Note\"\nAlpha,\"He said \"\"hi\"\", ok\"\nBeta,\"line1\nline2\"")
+
+        #expect(HCMarkdownTableFullscreenPolicy.plainCellCopyText("**Bold** `code`") == "Bold code")
         #expect(HCMarkdownTableFullscreenPolicy.summaryLabel(headers: headers, rows: rows) == "2 行 · 2 列")
+    }
+
+    @Test("Fullscreen table natural width cache avoids re-measuring rows when toolbar state changes")
+    @MainActor
+    func fullscreenTableNaturalWidthCacheIsReused() {
+        let cache = HCFullscreenTableWidthCache()
+        let key = HCFullscreenTableWidthCache.Key(
+            headers: ["Col A", "Col B"],
+            rows: [["1", "2"]],
+            dynamicTypeSize: .large
+        )
+        let first = cache.widths(for: key) { [100, 140] }
+        let second = cache.widths(for: key) { [999, 999] }
+        #expect(first == [100, 140])
+        #expect(second == [100, 140])
+        #expect(cache.measurementCount == 1)
+
+        let largerKey = HCFullscreenTableWidthCache.Key(
+            headers: ["Col A", "Col B"],
+            rows: [["1", "2"]],
+            dynamicTypeSize: .xxLarge
+        )
+        let third = cache.widths(for: largerKey) { [130, 180] }
+        #expect(third == [130, 180])
+        #expect(cache.measurementCount == 2)
     }
 
     // MARK: - HTML/SVG Sandbox Preview Policy

@@ -81,6 +81,16 @@ public enum HCNativeProse {
         return false
         #endif
     }
+
+    /// Whether streaming chat prose uses native sealed segments + CoreGraphics ink reveal for the
+    /// open trailing block instead of rebuilding SwiftUI Markdown views on every tick.
+    public static func isStreamingInkEnabled(isStreaming: Bool, exportMode: Bool, chatRow: Bool) -> Bool {
+        #if canImport(UIKit)
+        return chatRow && isStreaming && !exportMode && !HCNativeProseKillSwitch.isDisabled
+        #else
+        return false
+        #endif
+    }
 }
 
 /// `--native-prose=off` (A/B checks) or `defaults write <bundle id> HCNativeProse off` brings the

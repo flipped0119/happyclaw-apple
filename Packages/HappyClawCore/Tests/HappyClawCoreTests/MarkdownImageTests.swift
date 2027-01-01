@@ -66,7 +66,7 @@ struct MarkdownImageTests {
     @Test func richTextEdgeCasesTablesMathFencesAndLists() {
         // Short-dash GFM table + double-backtick pipe cell
         let table = MarkdownReader.parse("| 列1 | 列2 |\n| - | :-: |\n| 1 | ``a | b`` |", cacheResult: false)
-        #expect(table == [.table(id: 0, headers: ["列1", "列2"], rows: [["1", "``a | b``"]])])
+        #expect(table == [.table(id: 0, headers: ["列1", "列2"], rows: [["1", "``a | b``"]], alignments: [.leading, .center])])
 
         // Currency must NOT trigger inline math, real math still does
         #expect(MarkdownReader.containsInlineMath("预算从 $100 提高到 $200") == false)

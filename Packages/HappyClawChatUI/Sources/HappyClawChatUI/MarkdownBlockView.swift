@@ -84,6 +84,8 @@ public struct MarkdownProseText: View {
         #if canImport(UIKit)
         if HCNativeProse.isEnabled(isStreaming: isStreaming, exportMode: exportMode, chatRow: nativeProseRow) {
             nativeBody(current, listDepths: listDepths)
+        } else if HCNativeProse.isStreamingInkEnabled(isStreaming: isStreaming, exportMode: exportMode, chatRow: nativeProseRow) {
+            streamingNativeBody(current, listDepths: listDepths, lastID: lastID)
         } else {
             swiftUIBody(current, listDepths: listDepths, lastID: lastID)
         }
@@ -111,17 +113,17 @@ public struct MarkdownProseText: View {
                         foldPart: foldPart,
                         quoteDepth: quoteDepth
                     )
-                case let .block(.table(_, headers, rows)):
+                case let .block(.table(_, headers, rows, alignments)):
                     if !HCMarkdownTablePolicy.hasRenderableColumns(headers: headers, rows: rows) {
-                        NativeMarkdownTable(headers: headers, rows: rows, exportMode: false)
+                        NativeMarkdownTable(headers: headers, rows: rows, alignments: alignments, exportMode: false)
                     } else if MarkdownImageExtractor.containsImage(in: headers, rows: rows) {
-                        HCMarkdownExpandableTableContainer(headers: headers, rows: rows) {
-                            NativeMarkdownTable(headers: headers, rows: rows, exportMode: false)
+                        HCMarkdownExpandableTableContainer(headers: headers, rows: rows, alignments: alignments) {
+                            NativeMarkdownTable(headers: headers, rows: rows, alignments: alignments, exportMode: false)
                         }
                     } else {
                         // A wide table scrolls sideways itself: swipe-to-quote must leave drags on it alone.
-                        HCMarkdownExpandableTableContainer(headers: headers, rows: rows) {
-                            HCNativeScrollableTable(headers: headers, rows: rows)
+                        HCMarkdownExpandableTableContainer(headers: headers, rows: rows, alignments: alignments) {
+                            HCNativeScrollableTable(headers: headers, rows: rows, alignments: alignments)
                         }
                     }
                 case let .block(block):
@@ -397,13 +399,13 @@ public struct MarkdownBlockView: View, Equatable {
                 foldPart: foldPart,
                 quoteDepth: quoteDepth
             )
-        case .table(_, let headers, let rows):
-            HCMarkdownExpandableTableContainer(headers: headers, rows: rows, allowFullscreen: !exportMode) {
+        case .table(_, let headers, let rows, let alignments):
+            HCMarkdownExpandableTableContainer(headers: headers, rows: rows, alignments: alignments, allowFullscreen: !exportMode) {
                 if allowSelection && !exportMode {
-                    NativeMarkdownTable(headers: headers, rows: rows, exportMode: exportMode)
+                    NativeMarkdownTable(headers: headers, rows: rows, alignments: alignments, exportMode: exportMode)
                         .textSelection(.enabled)
                 } else {
-                    NativeMarkdownTable(headers: headers, rows: rows, exportMode: exportMode)
+                    NativeMarkdownTable(headers: headers, rows: rows, alignments: alignments, exportMode: exportMode)
                 }
             }
         case .codeBlock(_, let language, let code):

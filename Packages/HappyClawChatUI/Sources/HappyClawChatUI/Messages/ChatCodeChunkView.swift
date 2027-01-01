@@ -68,7 +68,7 @@ public struct ChatCodeChunkView: View {
             if chunk.isFirst {
                 HCCodeBlockHeader(language: chunk.language, code: { [messageId, content, chunk, code] in
                     HCAnswerParts.code(ofBlock: chunk.block, in: HCAnswerParts.cached(id: messageId, content: content)) ?? code
-                }, wrapsLines: wrapBinding, accessory: {
+                }, precomputedHTMLPreviewable: chunk.isHTMLPreviewable, wrapsLines: wrapBinding, accessory: {
                     if layout.headerCollapse {
                         HCCodeFoldButton(totalLines: chunk.totalLines, isExpanded: true, compact: true) { toggle(expanding: false) }
                             .accessibilityFocused($toggleFocused)

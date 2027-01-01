@@ -110,7 +110,9 @@ public struct HCMarkdownAlertBlockView: View {
 public struct HCMarkdownDetailsBlockView: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.chatRowUIState) private var rowUI
     @Environment(\.chatRowStateScope) private var rowScope
+    @Environment(\.chatRowPin) private var rowPin
     public let blockID: Int
     public let summary: String
     public let bodyText: String
@@ -121,7 +123,7 @@ public struct HCMarkdownDetailsBlockView: View {
     public var foldPart: Int? = nil
     public var quoteDepth: Int = 0
 
-    @State private var isExpanded = false
+    @State private var localExpanded = false
 
     public init(
         blockID: Int = 0,
@@ -145,12 +147,28 @@ public struct HCMarkdownDetailsBlockView: View {
         self.quoteDepth = quoteDepth
     }
 
+    public nonisolated static func statePart(blockID: Int, foldPart: Int?) -> String {
+        if let foldPart {
+            return "details:\(foldPart):\(blockID)"
+        }
+        return "details:\(blockID)"
+    }
+
+    private var expandedBinding: Binding<Bool> {
+        ChatRowUIStateStore.binding(
+            rowUI,
+            scope: rowScope,
+            part: Self.statePart(blockID: blockID, foldPart: foldPart),
+            fallback: $localExpanded
+        )
+    }
+
     private var nestedStateScope: String? {
         rowScope.map { "\($0)|details:\(blockID)" }
     }
 
     private var effectiveExpanded: Bool {
-        exportMode || isExpanded
+        exportMode || expandedBinding.wrappedValue
     }
 
     private var displaySummary: String {
@@ -159,11 +177,13 @@ public struct HCMarkdownDetailsBlockView: View {
     }
 
     public var body: some View {
+        let expanded = expandedBinding
         VStack(alignment: .leading, spacing: 6) {
             Button {
                 HCHaptics.selection()
+                rowPin?.hold()
                 withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
-                    isExpanded.toggle()
+                    expanded.wrappedValue.toggle()
                 }
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {

@@ -1,6 +1,29 @@
 import Foundation
 import HappyClawKit
 
+public enum MarkdownTableAlignment: String, Sendable, Equatable {
+    case leading
+    case center
+    case trailing
+
+    public static func parse(separatorCell raw: String) -> MarkdownTableAlignment {
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        let hasLeading = trimmed.hasPrefix(":")
+        let hasTrailing = trimmed.hasSuffix(":")
+        if hasLeading && hasTrailing { return .center }
+        if hasTrailing { return .trailing }
+        return .leading
+    }
+
+    public var markdownSeparator: String {
+        switch self {
+        case .leading: "---"
+        case .center: ":---:"
+        case .trailing: "---:"
+        }
+    }
+}
+
 public enum MarkdownBlock: Sendable, Equatable, Identifiable {
     case heading(id: Int, level: Int, text: String)
     case bullet(id: Int, text: String)
@@ -9,7 +32,7 @@ public enum MarkdownBlock: Sendable, Equatable, Identifiable {
     case blockquote(id: Int, text: String)
     case alert(id: Int, kind: HCMarkdownAlertKind, text: String)
     case details(id: Int, summary: String, body: String)
-    case table(id: Int, headers: [String], rows: [[String]])
+    case table(id: Int, headers: [String], rows: [[String]], alignments: [MarkdownTableAlignment] = [])
     case codeBlock(id: Int, language: String, code: String)
     case math(id: Int, source: String)
     case divider(id: Int)
@@ -19,7 +42,7 @@ public enum MarkdownBlock: Sendable, Equatable, Identifiable {
     public var id: Int {
         switch self {
         case .heading(let id, _, _), .bullet(let id, _), .task(let id, _, _), .numbered(let id, _, _),
-             .blockquote(let id, _), .alert(let id, _, _), .details(let id, _, _), .table(let id, _, _),
+             .blockquote(let id, _), .alert(let id, _, _), .details(let id, _, _), .table(let id, _, _, _),
              .codeBlock(let id, _, _), .math(let id, _), .divider(let id), .paragraph(let id, _),
              .image(let id, _, _): return id
         }
@@ -171,12 +194,16 @@ public enum MarkdownReader {
         return cells
     }
 
-    private static func validTableHeaders(headerLine: String, separatorLine: String) -> [String]? {
+    private static func validTableHeaders(
+        headerLine: String,
+        separatorLine: String
+    ) -> (headers: [String], alignments: [MarkdownTableAlignment])? {
         guard headerLine.contains("|"),
               let separatorCells = tableSeparatorCells(separatorLine) else { return nil }
         let headers = tableCells(headerLine)
         guard !headers.isEmpty, headers.count == separatorCells.count else { return nil }
-        return headers
+        let alignments = separatorCells.map { MarkdownTableAlignment.parse(separatorCell: $0) }
+        return (headers, alignments)
     }
     public static func isDivider(_ line: String) -> Bool {
         let chars = line.filter { !$0.isWhitespace }
@@ -277,11 +304,48 @@ public enum MarkdownReader {
     }
 
     static func needsWholeDocumentPreprocess(_ content: String) -> Bool {
+        // Fast O(n) UTF-8 pre-check: both footnote definitions (`[^id]:`) and reference link
+        // definitions (`[label]: url`) require `]:` somewhere in the text.
+        var hasClosingBracketColon = false
         var prev: UInt8 = 0
         for byte in content.utf8 {
-            if prev == UInt8(ascii: "["), byte == UInt8(ascii: "^") { return true }
-            if prev == UInt8(ascii: "]"), byte == UInt8(ascii: ":") { return true }
+            if prev == UInt8(ascii: "]"), byte == UInt8(ascii: ":") {
+                hasClosingBracketColon = true
+                break
+            }
             prev = byte
+        }
+        guard hasClosingBracketColon else { return false }
+
+        // Skip fenced code blocks and balanced inline code spans so regexes like `[^a-z]` or
+        // `arr[0]:` inside code never disable streaming incremental parsing.
+        var activeFence: (char: Character, count: Int)?
+        for rawLine in splitLines(content) {
+            if let fence = activeFence {
+                if HCMarkdownRegex.isClosingFence(rawLine, char: fence.char, minCount: fence.count) {
+                    activeFence = nil
+                }
+                continue
+            }
+            if let opened = HCMarkdownRegex.openingFence(rawLine) {
+                activeFence = opened
+                continue
+            }
+            guard rawLine.utf8.contains(UInt8(ascii: ":")) else { continue }
+            let outsideCode = rawLine.utf8.contains(UInt8(ascii: "`"))
+                ? strippingInlineCodeSpans(rawLine)
+                : rawLine
+            guard outsideCode.contains("]:") else { continue }
+            // Only lines starting with 0..3 spaces + `[` can open a footnote or reference-link definition.
+            var leadingSpaces = 0
+            var idx = outsideCode.startIndex
+            while idx < outsideCode.endIndex, outsideCode[idx] == " ", leadingSpaces < 3 {
+                leadingSpaces += 1
+                idx = outsideCode.index(after: idx)
+            }
+            if idx < outsideCode.endIndex, outsideCode[idx] == "[" {
+                return true
+            }
         }
         return false
     }
@@ -496,13 +560,14 @@ public enum MarkdownReader {
                 // Unclosed `$$` / `\[` mid-stream or escaped prose: render as plain paragraph so trailing lines never flicker.
             }
             if isDivider(line) { index += 1; emit(.divider(id: id)); continue }
-            if has(index + 1), let headers = validTableHeaders(headerLine: line, separatorLine: trimmed(index + 1)) {
+            if has(index + 1), let parsedTable = validTableHeaders(headerLine: line, separatorLine: trimmed(index + 1)) {
+                let headers = parsedTable.headers
                 var rows: [[String]] = []; index += 2
                 while has(index), !trimmed(index).isEmpty, trimmed(index).contains("|") {
                     let cells = tableCells(trimmed(index))
                     rows.append(Array((cells + Array(repeating: "", count: headers.count)).prefix(headers.count))); index += 1
                 }
-                emit(.table(id: id, headers: headers, rows: rows)); continue
+                emit(.table(id: id, headers: headers, rows: rows, alignments: parsedTable.alignments)); continue
             }
             if line.hasPrefix(">") {
                 var quote: [String] = []
