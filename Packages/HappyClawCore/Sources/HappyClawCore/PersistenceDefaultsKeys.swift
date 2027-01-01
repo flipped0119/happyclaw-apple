@@ -13,6 +13,12 @@ public enum PersistenceDefaultsKeys {
     public static let iCloudSyncEnabled = PrefKey<Bool>("happyclaw.ios.icloud_sync_enabled.v1", default: true)
     public static let iCloudKeychainEnabled = PrefKey<Bool?>("happyclaw.ios.icloud_keychain_enabled.v1", default: nil)
     public static let liveActivitiesEnabled = PrefKey<Bool>("happyclaw.ios.live_activities_enabled.v1", default: true)
+    public static let pendingBadgeEnabledKey = "happyclaw.pending_badge_enabled.v1"
+    public static let pendingBadgeEnabled = PrefKey<Bool?>(pendingBadgeEnabledKey, default: nil)
+    public static let hasAutoPromptedNotificationPermission = PrefKey<Bool>(
+        "happyclaw.ios.has_auto_prompted_notification_permission.v1",
+        default: false
+    )
     public static let bookmarksData = PrefKey<Data?>("happyclaw.ios.server_bookmarks.v1")
     public static let bookmarkDeletionsPref = PrefKey<[String: TimeInterval]>(bookmarkDeletions, default: [:])
     public static let draftDeletionsPref = PrefKey<[String: TimeInterval]>(draftDeletions, default: [:])

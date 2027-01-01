@@ -184,8 +184,28 @@ public final class LiveActivityController {
         #endif
     }
 
+    private func isAPNsTokenSyncPermitted() -> Bool {
+        guard !closed,
+              let store,
+              store.persistsSessionState,
+              store.currentUser?.role != "guest" else {
+            return false
+        }
+        if let env = store.appEnvironment,
+           let session = store.accountSession {
+            if !env.allowsAPNsTokenSync(for: session) {
+                env.deferAPNsSyncUntilUnlockIfLocked(for: session)
+                return false
+            }
+        }
+        return true
+    }
+
     func syncToken(_ token: String) async {
-        guard !closed, !token.isEmpty, store?.persistsSessionState == true else { return }
+        guard !token.isEmpty, isAPNsTokenSyncPermitted() else {
+            pendingRegistrationToken = nil
+            return
+        }
         pendingRegistrationToken = token
         await submitRegistration(token, scheduleResume: true)
     }
@@ -194,6 +214,10 @@ public final class LiveActivityController {
         guard let store else { return }
         let scope = store.taskScope
         await store.identityCleanupTask?.value
+        guard isAPNsTokenSyncPermitted() else {
+            if pendingRegistrationToken == token { pendingRegistrationToken = nil }
+            return
+        }
         guard !closed, scope.isActive, store.currentUser != nil, pendingRegistrationToken == token else { return }
         let data = store.sharedData
         let task: Task<APNsRegistrationResult, Never>
@@ -214,6 +238,10 @@ public final class LiveActivityController {
         guard !closed, scope.isActive, request == data.apnsRegistrationRequest, pendingRegistrationToken == token else { return }
         store.apnsRegistrationTask = nil
         data.apnsRegistrationToken = nil
+        guard isAPNsTokenSyncPermitted() else {
+            pendingRegistrationToken = nil
+            return
+        }
         APNsPushCenter.shared.applyRegistrationResult(result)
         if result.serverAccepted {
             pendingRegistrationToken = nil
@@ -227,6 +255,10 @@ public final class LiveActivityController {
     }
 
     private func register(_ token: String) async -> APNsRegistrationResult {
+        guard isAPNsTokenSyncPermitted() else {
+            if pendingRegistrationToken == token { pendingRegistrationToken = nil }
+            return .init(serverAccepted: false, message: "当前会话未授权同步 APNs 令牌")
+        }
         guard !closed, let client = store?.apiClient, let identity = ensureIdentity(), let accountHash else {
             return .init(serverAccepted: false, message: "设备身份不可用")
         }
@@ -309,11 +341,17 @@ public final class LiveActivityController {
     func startAndReconcile() async {
         guard ensureIdentity() != nil else { return }
         if let token = pendingRegistrationToken {
-            // Only register can transfer an existing device from the previous session,
-            // but enabling App Lock must still deliver restrictive /prefs to an owned device.
-            await submitRegistration(token, scheduleResume: false)
-            guard !closed, !Task.isCancelled else { return }
-            if pendingRegistrationToken != nil && !locked { return }
+            if isAPNsTokenSyncPermitted() {
+                // Only register can transfer an existing device from the previous session,
+                // but enabling App Lock must still deliver restrictive /prefs to an owned device.
+                await submitRegistration(token, scheduleResume: false)
+                guard !closed, !Task.isCancelled else { return }
+                if pendingRegistrationToken != nil && !locked { return }
+            } else {
+                // Drop stale queued registration retries once authorization/ownership is revoked or
+                // paused by App Lock so a later resume cannot bypass notification eligibility gates.
+                pendingRegistrationToken = nil
+            }
         }
         if lastSyncedLiveEnabled != liveEnabled {
             if !liveEnabled { endAll() }

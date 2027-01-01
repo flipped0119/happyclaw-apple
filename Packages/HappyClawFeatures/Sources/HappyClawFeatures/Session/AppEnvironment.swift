@@ -58,7 +58,8 @@ public final class AppEnvironment {
     public private(set) var signedOutSubtreeID: UUID = UUID()
 
     @ObservationIgnored private var sceneSessionsByID: [SceneID: WeakSceneSession] = [:]
-    @ObservationIgnored private let wireSystemServices: Bool
+    @ObservationIgnored let wireSystemServices: Bool
+    @ObservationIgnored let notificationBootstrap = HCNotificationBootstrapState()
     /// Only a session created from saved credentials may resume a protected-data intent.
     @ObservationIgnored private(set) var restoredAccountSessionID: AccountSessionID?
     /// In-flight cold-start credential restore task so background APNs quick actions can await
@@ -145,8 +146,11 @@ public final class AppEnvironment {
         // than in `SyncCoordinator` because HappyClawSession may not import HappyClawDiagnostics.
         // Paused once every scene is in the background (the throttled main thread would answer
         // every ping late); back on at the first active scene, including after a background launch.
-        self.sceneRegistry.onActiveSceneChange = { active in
-            if active { HCHangWatchdog.shared.setAppActive(true) }
+        self.sceneRegistry.onActiveSceneChange = { [weak self] active in
+            if active {
+                HCHangWatchdog.shared.setAppActive(true)
+                self?.handleActiveSceneForNotificationBootstrap()
+            }
         }
         self.sceneRegistry.onPhaseTransition = { [weak self] transition in
             if transition == .suspended { HCHangWatchdog.shared.setAppActive(false) }
@@ -155,6 +159,9 @@ public final class AppEnvironment {
                 transition,
                 visibleSessionKeys: self.sceneRegistry.visibleSessionKeys
             )
+            if transition == .resumed, let session = self.currentSession {
+                _ = self.scheduleNotificationBootstrapIfNeeded(for: session)
+            }
         }
 
         if registerAsActive {
@@ -272,6 +279,9 @@ public final class AppEnvironment {
             phase: phase,
             isMainWindow: scene.isMainWindow
         )
+        if phase == .active, notificationBootstrap.deferredForActiveSceneSessionID != nil {
+            handleActiveSceneForNotificationBootstrap()
+        }
         currentSession?.reconcileTransportVisibility(activatedKey: phase == .active ? scene.activeSessionKey : nil, registry: sceneRegistry)
 
         if consumedSessionRouteBeforeResume, transition != .resumed, let session = currentSession {
@@ -737,7 +747,7 @@ public final class AppEnvironment {
     private func installSystemCallbacks() {
         APNsPushCenter.shared.onTokenReceived = { [weak self] tokenHex in
             Task { @MainActor [weak self] in
-                await self?.currentSession?.store.syncAPNsTokenToServer(tokenHex)
+                await self?.handleReceivedAPNsDeviceToken(tokenHex)
             }
         }
         APNsPushCenter.shared.onDeepLinkTapped = { [weak self] target in
