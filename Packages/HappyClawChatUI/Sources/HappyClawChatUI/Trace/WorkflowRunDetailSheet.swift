@@ -136,10 +136,10 @@ public struct WorkflowRunDetailSheet: View {
                 .padding(HappyClawSpacing.sm.value)
                 .background(
                     RoundedRectangle(cornerRadius: HappyClawRadius.md.value, style: .continuous)
-                        .fill(palette.danger.opacity(palette.isDark ? 0.16 : 0.08))
+                        .fill(palette.danger.opacity(palette.isDark ? 0.11 : 0.055))
                         .overlay(
                             RoundedRectangle(cornerRadius: HappyClawRadius.md.value, style: .continuous)
-                                .strokeBorder(palette.danger.opacity(0.3), lineWidth: 0.7)
+                                .strokeBorder(palette.danger.opacity(0.22), lineWidth: 0.5)
                         )
                 )
             }
@@ -168,7 +168,7 @@ public struct WorkflowRunDetailSheet: View {
                 .fill(palette.surface)
                 .overlay(
                     RoundedRectangle(cornerRadius: HappyClawRadius.lg.value, style: .continuous)
-                        .strokeBorder(palette.border.opacity(0.7), lineWidth: 0.7)
+                        .strokeBorder(palette.border.opacity(palette.isDark ? 0.45 : 0.65), lineWidth: 0.5)
                 )
         )
     }
@@ -207,7 +207,7 @@ public struct WorkflowRunDetailSheet: View {
             HStack(spacing: 4) {
                 Image(systemName: icon)
                     .hcFont(.micro, weight: .semibold)
-                    .foregroundStyle(palette.accent)
+                    .foregroundStyle(palette.textSecondary)
                 Text(title)
                     .hcFont(.micro, weight: .medium)
                     .foregroundStyle(palette.textMuted)
@@ -231,7 +231,7 @@ public struct WorkflowRunDetailSheet: View {
                 .fill(palette.surface)
                 .overlay(
                     RoundedRectangle(cornerRadius: HappyClawRadius.md.value, style: .continuous)
-                        .strokeBorder(palette.border.opacity(0.65), lineWidth: 0.7)
+                        .strokeBorder(palette.border.opacity(palette.isDark ? 0.45 : 0.65), lineWidth: 0.5)
                 )
         )
     }
@@ -256,24 +256,14 @@ public struct WorkflowRunDetailSheet: View {
                             Text("\(count)")
                                 .hcFont(.micro, weight: .semibold)
                                 .monospacedDigit()
-                                .foregroundStyle(selected ? palette.onAccent.opacity(0.9) : palette.textMuted)
+                                .foregroundStyle(selected ? palette.accent : palette.textMuted)
                         }
-                        .foregroundStyle(selected ? palette.onAccent : palette.textPrimary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(
-                            Capsule()
-                                .fill(selected ? palette.accent : palette.surface)
-                                .overlay(
-                                    Capsule()
-                                        .strokeBorder(
-                                            selected ? Color.clear : palette.border.opacity(0.7),
-                                            lineWidth: 0.7
-                                        )
-                                )
-                        )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .tint(selected ? palette.accent : palette.textSecondary)
+                    .frame(minHeight: 44)
                     .accessibilityAddTraits(selected ? .isSelected : [])
                     .accessibilityIdentifier("workflow.detail.filter.\(filter.rawValue)")
                 }
@@ -410,7 +400,7 @@ public struct WorkflowRunDetailSheet: View {
                                 .foregroundStyle(palette.warning)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(Capsule().fill(palette.warning.opacity(palette.isDark ? 0.2 : 0.12)))
+                                .background(Capsule().fill(palette.warning.opacity(palette.isDark ? 0.12 : 0.07)))
                                 .fixedSize()
                         }
 
@@ -478,9 +468,10 @@ public struct WorkflowRunDetailSheet: View {
                         Spacer(minLength: 0)
                     }
                 }
+                .frame(minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
 
             if let promptPreview = agent.promptPreview {
                 VStack(alignment: .leading, spacing: 4) {
@@ -518,9 +509,11 @@ public struct WorkflowRunDetailSheet: View {
                         } label: {
                             Text(isExpanded ? "收起详情" : "展开完整详情")
                                 .hcFont(.micro, weight: .medium)
-                                .foregroundStyle(palette.accent)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.borderless)
+                        .tint(palette.accent)
 
                         Spacer(minLength: 0)
 
@@ -534,9 +527,11 @@ public struct WorkflowRunDetailSheet: View {
                                 systemImage: copiedAgentID == agent.id ? "checkmark" : "doc.on.doc"
                             )
                             .hcFont(.micro, weight: .medium)
-                            .foregroundStyle(palette.textSecondary)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.borderless)
+                        .tint(copiedAgentID == agent.id ? palette.success : palette.textSecondary)
                     }
                 }
             }
@@ -549,9 +544,9 @@ public struct WorkflowRunDetailSheet: View {
                     RoundedRectangle(cornerRadius: HappyClawRadius.md.value, style: .continuous)
                         .strokeBorder(
                             agent.state == .failed
-                                ? palette.danger.opacity(0.4)
-                                : palette.border.opacity(0.65),
-                            lineWidth: 0.7
+                                ? palette.danger.opacity(0.28)
+                                : palette.border.opacity(palette.isDark ? 0.45 : 0.65),
+                            lineWidth: 0.5
                         )
                 )
         )

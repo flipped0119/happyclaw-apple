@@ -81,7 +81,7 @@ public struct WorkflowRunCardView: View, Equatable {
                         RoundedRectangle(cornerRadius: HappyClawRadius.lg.value, style: .continuous)
                             .strokeBorder(
                                 cardBorderColor(for: model.outcome),
-                                lineWidth: model.isRunning ? 1.0 : 0.7
+                                lineWidth: 0.5
                             )
                     )
             )
@@ -93,16 +93,20 @@ public struct WorkflowRunCardView: View, Equatable {
 
     private func cardBorderColor(for outcome: HCWorkflowOutcome) -> Color {
         switch outcome {
-        case .running: palette.accent.opacity(palette.isDark ? 0.45 : 0.35)
-        case .failed: palette.danger.opacity(palette.isDark ? 0.45 : 0.35)
-        case .stalled: palette.warning.opacity(palette.isDark ? 0.45 : 0.35)
-        case .completed, .stopped: palette.border.opacity(0.75)
+        case .failed: palette.danger.opacity(palette.isDark ? 0.30 : 0.22)
+        case .stalled: palette.warning.opacity(palette.isDark ? 0.30 : 0.22)
+        case .running, .completed, .stopped: palette.border.opacity(palette.isDark ? 0.45 : 0.65)
         }
     }
 
     private func headerButton(presentation: WorkflowRunPresentation, isExpanded: Bool) -> some View {
         let model = presentation.model
         let outcomeTint = model.outcome.tint(in: palette)
+        let badgeForeground: Color = switch model.outcome {
+        case .failed: palette.danger
+        case .stalled: palette.warning
+        case .running, .completed, .stopped: palette.textSecondary
+        }
 
         return Button {
             HCHaptics.selection()
@@ -128,15 +132,15 @@ public struct WorkflowRunCardView: View, Equatable {
                             .hcFont(.micro, weight: .semibold)
                             .monospacedDigit()
                             .hcNumericTransition()
-                            .foregroundStyle(outcomeTint)
+                            .foregroundStyle(badgeForeground)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
-                            .background(Capsule().fill(outcomeTint.opacity(palette.isDark ? 0.20 : 0.12)))
+                            .background(Capsule().fill(outcomeTint.opacity(palette.isDark ? 0.11 : 0.065)))
                             .fixedSize()
                     } else {
                         Text(model.outcome.displayLabel)
-                            .hcFont(.micro, weight: .semibold)
-                            .foregroundStyle(outcomeTint)
+                            .hcFont(.micro, weight: .medium)
+                            .foregroundStyle(badgeForeground)
                             .fixedSize()
                     }
                     if let durationLabel = model.durationLabel {
@@ -166,7 +170,7 @@ public struct WorkflowRunCardView: View, Equatable {
             .frame(minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.borderless)
         .accessibilityLabel(model.spokenSummary)
         .accessibilityHint(isExpanded ? "收起工作流详情" : "展开工作流阶段与代理进度")
     }
@@ -199,7 +203,11 @@ public struct WorkflowRunCardView: View, Equatable {
                 .padding(.vertical, 6)
                 .background(
                     RoundedRectangle(cornerRadius: HappyClawRadius.sm.value, style: .continuous)
-                        .fill(palette.danger.opacity(palette.isDark ? 0.16 : 0.08))
+                        .fill(palette.danger.opacity(palette.isDark ? 0.11 : 0.055))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: HappyClawRadius.sm.value, style: .continuous)
+                                .strokeBorder(palette.danger.opacity(0.20), lineWidth: 0.5)
+                        )
                 )
             }
 
@@ -242,11 +250,11 @@ public struct WorkflowRunCardView: View, Equatable {
                             Image(systemName: "arrow.up.right.square")
                                 .hcFont(.micro, weight: .semibold)
                         }
-                        .foregroundStyle(palette.accent)
-                        .padding(.vertical, 4)
+                        .frame(minHeight: 44)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.borderless)
+                    .tint(palette.accent)
                 }
             }
         }
@@ -295,8 +303,8 @@ private struct WorkflowPhaseTrackView: View, Equatable {
                     .padding(.vertical, 4)
                     .background(
                         Capsule()
-                            .fill(phase.isActive ? palette.accentSoft : palette.canvas.opacity(0.6))
-                            .overlay(Capsule().strokeBorder(phaseBorderColor(for: phase), lineWidth: phase.isActive ? 0.9 : 0.6))
+                            .fill(phase.isActive ? palette.accent.opacity(palette.isDark ? 0.12 : 0.065) : palette.canvas.opacity(0.5))
+                            .overlay(Capsule().strokeBorder(phaseBorderColor(for: phase), lineWidth: 0.5))
                     )
                 }
             }
@@ -328,12 +336,11 @@ private struct WorkflowPhaseTrackView: View, Equatable {
     }
 
     private func phaseBorderColor(for phase: HCWorkflowPhaseBlock) -> Color {
-        if phase.isActive { return palette.accent.opacity(0.5) }
+        if phase.isActive { return palette.accent.opacity(0.28) }
         switch phase.outcome {
-        case .failed: return palette.danger.opacity(0.4)
-        case .completed: return palette.success.opacity(0.3)
-        case .stalled: return palette.warning.opacity(0.4)
-        case .running, .stopped: return palette.border.opacity(0.5)
+        case .failed: return palette.danger.opacity(0.26)
+        case .stalled: return palette.warning.opacity(0.26)
+        case .completed, .running, .stopped: return palette.border.opacity(0.45)
         }
     }
 }
@@ -360,7 +367,7 @@ private struct WorkflowPhaseSectionView: View, Equatable {
                 phaseMark
                 Text(displayTitle)
                     .hcFont(.caption, weight: phase.isActive ? .semibold : .medium)
-                    .foregroundStyle(phase.isActive ? palette.accent : (phase.totalCount == 0 && phase.outcome == .running ? palette.textMuted : palette.textPrimary))
+                    .foregroundStyle(phase.isActive ? palette.textPrimary : (phase.totalCount == 0 && phase.outcome == .running ? palette.textMuted : palette.textSecondary))
                     .lineLimit(1)
                 if phase.failedCount > 0 {
                     Text("\(phase.failedCount) 失败").hcFont(.micro, weight: .medium).foregroundStyle(palette.danger).fixedSize()
@@ -374,7 +381,7 @@ private struct WorkflowPhaseSectionView: View, Equatable {
             .padding(.vertical, 5)
             .background(
                 RoundedRectangle(cornerRadius: HappyClawRadius.sm.value, style: .continuous)
-                    .fill(phase.isActive ? palette.accentSoft : palette.canvas.opacity(0.45))
+                    .fill(phase.isActive ? palette.accent.opacity(palette.isDark ? 0.10 : 0.055) : palette.canvas.opacity(0.4))
             )
 
             if let detail = phase.detail {
@@ -395,13 +402,12 @@ private struct WorkflowPhaseSectionView: View, Equatable {
                                 Image(systemName: "ellipsis.circle").hcFont(.micro)
                                 Text("查看全部 \(phase.agents.count) 个代理").hcFont(.micro, weight: .medium)
                             }
-                            .foregroundStyle(palette.accent)
                             .padding(.leading, 22)
-                            .padding(.vertical, 4)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.borderless)
+                        .tint(palette.accent)
                     }
                 }
             }
@@ -474,6 +480,7 @@ private struct WorkflowCompactAgentRow: View, Equatable {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
+        .frame(minHeight: onTap == nil ? nil : 44, alignment: .leading)
         .contentShape(Rectangle())
 
         if let onTap {
@@ -481,7 +488,7 @@ private struct WorkflowCompactAgentRow: View, Equatable {
                 HCHaptics.selection()
                 onTap()
             } label: { rowContent }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
         } else {
             rowContent
         }
