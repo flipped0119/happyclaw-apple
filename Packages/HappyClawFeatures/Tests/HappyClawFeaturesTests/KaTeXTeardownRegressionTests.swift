@@ -1,3 +1,4 @@
+#if DEBUG
 import CoreGraphics
 import Foundation
 import HappyClawChatUI
@@ -283,3 +284,4 @@ struct KaTeXTeardownRegressionTests {
         }
     }
 }
+#endif
