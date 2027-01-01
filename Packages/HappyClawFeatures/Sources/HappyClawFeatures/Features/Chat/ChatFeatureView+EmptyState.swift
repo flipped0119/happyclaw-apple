@@ -32,21 +32,14 @@ extension ChatFeatureView {
                             .foregroundStyle(palette.textSecondary)
                         Text(ws.customCwd.map { ($0 as NSString).lastPathComponent } ?? ws.folder)
                             .font(.footnote.weight(.medium))
-                            .foregroundStyle(palette.textSecondary)
+                            .foregroundStyle(palette.textPrimary)
                             .lineLimit(1)
                         Image(systemName: "chevron.right")
                             .hcFont(.micro, weight: .semibold)
                             .foregroundStyle(palette.textMuted)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(
-                        Capsule()
-                            .fill(palette.surface)
-                            .overlay(Capsule().strokeBorder(palette.border.opacity(0.6), lineWidth: 0.6))
-                    )
                 }
-                .buttonStyle(.plain)
+                .hcNativeChipButtonStyle(selected: false)
                 .accessibilityLabel("浏览当前工作区文件与目录")
             }
 

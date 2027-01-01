@@ -79,8 +79,8 @@ struct SessionStatusFilterBar: View {
         Self.dotStatus(filter).map { palette.status($0) } ?? palette.accent
     }
 
-    private func selectedFill(_ filter: SessionStatusFilter) -> Color {
-        Self.dotStatus(filter).map { palette.statusSoft($0) } ?? palette.accentSoft
+    private func chipTint(_ filter: SessionStatusFilter) -> Color {
+        Self.dotStatus(filter).map { palette.status($0) } ?? palette.accent
     }
 
     private func chip(_ filter: SessionStatusFilter) -> some View {
@@ -90,24 +90,21 @@ struct SessionStatusFilterBar: View {
             HCHaptics.selection()
             onSelect(filter)
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 if filter != .all {
-                    Circle().fill(dotColor(filter)).frame(width: dotSize, height: dotSize)
+                    Circle()
+                        .fill(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(dotColor(filter)))
+                        .frame(width: dotSize, height: dotSize)
                 }
                 Text(filter.title)
                     .font(.footnote.weight(isSelected ? .semibold : .medium))
-                    .foregroundStyle(palette.textPrimary)
                 Text("\(count)")
                     .font(.footnote.monospacedDigit())
-                    .foregroundStyle(palette.textMuted)
+                    .opacity(isSelected ? 0.85 : 0.72)
             }
-            .padding(.horizontal, 12)
-            .frame(minHeight: 32)
-            .background(Capsule().fill(isSelected ? selectedFill(filter) : Color.clear))
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .hcNativeChipButtonStyle(selected: isSelected, tint: isSelected ? chipTint(filter) : nil)
+        .frame(minHeight: 44)
         .accessibilityIdentifier(filter.accessibilityId)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }

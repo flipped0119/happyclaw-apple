@@ -202,8 +202,8 @@ struct ComposerPageEditor: View {
 }
 
 extension GlassChatComposer {
-    /// 排队 / 插队 as a labelled capsule. Tap toggles; the send button's long press sends one
-    /// message either way without changing the mode.
+    /// 排队 / 插队 as a labelled native Liquid Glass capsule. Tap toggles; the send button's long press
+    /// sends one message either way without changing the mode.
     var followUpModeToggle: some View {
         let steer = scene.composerFollowUpMode == .steer
         return Button {
@@ -217,19 +217,18 @@ extension GlassChatComposer {
                     .hcScaledFont(size: 12, weight: .semibold)
                     .hcSymbolReplace()
                 Text(steer ? "插队" : "排队")
-                    .font(.subheadline.weight(.semibold))
+                    .font(.footnote.weight(.semibold))
                     .contentTransition(.opacity)
             }
-            .foregroundStyle(steer ? palette.onAccent : palette.textSecondary)
-            .padding(.horizontal, 11)
-            .frame(height: 34)
-            .background(
-                Capsule().fill(steer ? palette.accent : (palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)))
-            )
-            .frame(minHeight: HCComposerHitTarget.minimum)
-            .contentShape(Capsule())
+            .foregroundStyle(steer ? palette.onAccent : palette.textPrimary)
         }
-        .buttonStyle(.plain)
+        .hcNativeGlassButtonStyle(
+            prominent: steer,
+            tint: steer ? palette.accent : nil,
+            shape: .capsule
+        )
+        .controlSize(.small)
+        .frame(minHeight: HCComposerHitTarget.minimum)
         .padding(.trailing, 2)
         .accessibilityLabel(steer ? "发送方式：插队，打断当前回复" : "发送方式：排队，等当前回复结束")
         .accessibilityHint("轻点切换")

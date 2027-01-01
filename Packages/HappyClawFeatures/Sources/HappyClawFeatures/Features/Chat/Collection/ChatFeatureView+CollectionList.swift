@@ -133,7 +133,7 @@ extension ChatFeatureView {
             foldRequest: ChatCollectionCodeFold.request(for: rowUI.lastFold, parts: partsByRowKey),
             rowKeyByMessageId: rowKeyByMessageId,
             messageIdByRowKey: messageIdByRowKey,
-            extraTopInset: isCompactFloatingEligible ? 56 : 0
+            extraTopInset: 0
         )
     }
 

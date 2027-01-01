@@ -224,18 +224,15 @@ struct BackgroundWorkDockView: View {
             .disabled(itemCount == 0)
             .accessibilityLabel(isExpanded ? "收起后台任务列表" : "展开后台任务列表")
 
-            Button {
+            Button("全部") {
                 HCHaptics.light()
                 scene.openBackgroundTasksSheet()
-            } label: {
-                Text("全部")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(palette.accent)
-                    .padding(.horizontal, 6)
-                    .frame(minHeight: 32)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .font(.caption2.weight(.semibold))
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .controlSize(.mini)
+            .tint(palette.accent)
             .fixedSize()
             .accessibilityLabel("打开全部后台任务面板")
         }
@@ -256,8 +253,10 @@ struct BackgroundWorkDockView: View {
                     Task { await scene.accountSession?.loadWorkspaceWorkItems(workspaceJid: wsJid, force: true) }
                 }
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(palette.accent)
-                .buttonStyle(.plain)
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .controlSize(.mini)
+                .tint(palette.accent)
             }
         }
     }

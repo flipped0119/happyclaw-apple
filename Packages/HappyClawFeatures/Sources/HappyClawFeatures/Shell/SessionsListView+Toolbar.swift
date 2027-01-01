@@ -315,7 +315,7 @@ extension SessionsListContentView {
                 HStack(spacing: 4) {
                     Text(title)
                         .hcFont(.caption, weight: .semibold)
-                        .foregroundStyle(palette.textSecondary)
+                        .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     if hasAttention {
@@ -324,12 +324,8 @@ extension SessionsListContentView {
                     Image(systemName: "chevron.down")
                         .hcFont(.micro, weight: .semibold)
                         .foregroundStyle(palette.textMuted)
+                        .fixedSize()
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .frame(maxWidth: 112, minHeight: 32)
-                .background(Capsule().fill(palette.surface.opacity(0.8)))
-                .contentShape(Capsule())
             }
         }
     }

@@ -40,6 +40,27 @@ extension ChatFeatureView {
                         phase: openingPhase,
                         engine: surfaceEngine
                     ))
+                    // Mount compact top floating chrome in `.hcSafeAreaBar(edge: .top)` so native
+                    // `.glass` buttons live in UIKit's top safe-area bar above `UICollectionView`
+                    // (guaranteed hit-testing even while scrolled messages pass behind them).
+                    #if canImport(UIKit)
+                    .hcSafeAreaBar(edge: .top, spacing: 0) {
+                        if isCompactFloatingEligible {
+                            HStack(spacing: 0) {
+                                ChatCompactTopCapsule(
+                                    onToggleSearch: { toggleChatSearchBar() },
+                                    onToggleInspector: { toggleInspector() },
+                                    onOpenInspectorFromMenu: { openInspectorFromMenu() }
+                                )
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.leading, 12)
+                            .padding(.top, 4)
+                            .padding(.bottom, 4)
+                            .transition(.opacity)
+                        }
+                    }
+                    #endif
                     // Mount composer & bottom docks in `.safeAreaInset(edge: .bottom)` outside `.id`
                     // so session switches preserve composer focus while `ScrollView` extends beneath
                     // the translucent Liquid Glass capsule without occluding the tail message.
@@ -48,47 +69,6 @@ extension ChatFeatureView {
                     .safeAreaInset(edge: .bottom, spacing: 0) {
                         chatBottomInsetContainer
                     }
-                    #if canImport(UIKit)
-                    .overlay(alignment: .top) {
-                        if isCompactFloatingEligible {
-                            HCTopFog(color: palette.canvas)
-                        }
-                    }
-                    .overlay(alignment: .topLeading) {
-                        if isCompactFloatingEligible {
-                            ChatCompactTopCapsule(
-                                onToggleSearch: { toggleChatSearchBar() },
-                                onToggleInspector: { toggleInspector() },
-                                onOpenInspectorFromMenu: { openInspectorFromMenu() }
-                            )
-                            .padding(.leading, 12)
-                            .padding(.top, 4)
-                            .transition(.opacity)
-                        }
-                    }
-                    .overlay(alignment: .bottomTrailing) {
-                        if isCompactFloatingCollapsed {
-                            ChatCompactBottomCluster(
-                                scroll: scroll,
-                                onStop: { Task { await scene.stopActiveSession() } },
-                                onAttachAction: { action in
-                                    withAnimation(HCMotion.resolve(HCMotion.composerChrome, reduceMotion: reduceMotion)) {
-                                        compactFloating.expandAndAttach(action)
-                                    }
-                                },
-                                onExpand: {
-                                    withAnimation(HCMotion.resolve(HCMotion.composerChrome, reduceMotion: reduceMotion)) {
-                                        compactFloating.expandAndFocus()
-                                    }
-                                    isComposerFocused = true
-                                }
-                            )
-                            .padding(.trailing, 14)
-                            .padding(.bottom, 10)
-                            .transition(.scale(scale: 0.92).combined(with: .opacity))
-                        }
-                    }
-                    #endif
             }
             .background(palette.canvas.ignoresSafeArea())
             .onGeometryChange(for: CGFloat.self) { Self.macOnlyHeight($0) } action: { chatColumnHeight = $0 }
@@ -170,10 +150,35 @@ extension ChatFeatureView {
             WorkItemApprovalComposerBanner(horizontalPadding: composerHorizontalPadding)
 
             if isCompactFloatingCollapsed {
+                #if canImport(UIKit)
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    ChatCompactBottomCluster(
+                        scroll: scroll,
+                        onStop: { Task { await scene.stopActiveSession() } },
+                        onAttachAction: { action in
+                            withAnimation(HCMotion.resolve(HCMotion.composerChrome, reduceMotion: reduceMotion)) {
+                                compactFloating.expandAndAttach(action)
+                            }
+                        },
+                        onExpand: {
+                            withAnimation(HCMotion.resolve(HCMotion.composerChrome, reduceMotion: reduceMotion)) {
+                                compactFloating.expandAndFocus()
+                            }
+                            isComposerFocused = true
+                        }
+                    )
+                }
+                .padding(.trailing, 14)
+                .padding(.top, 6)
+                .padding(.bottom, 10)
+                .transition(.scale(scale: 0.92).combined(with: .opacity))
+                #else
                 Color.clear
                     .frame(height: 60)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
+                #endif
             } else {
                 composerBottomDock
             }
@@ -347,7 +352,7 @@ extension ChatFeatureView {
                 .accessibilityHidden(true)
                 .id(SwiftUIChatViewportAdapter.bottomAnchorId)
         }
-        .padding(.top, isCompactFloatingEligible ? 58 : 10)
+        .padding(.top, 10)
         .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
         .padding(.horizontal, horizontalPadding)
         .frame(maxWidth: .infinity)

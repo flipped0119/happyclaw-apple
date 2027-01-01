@@ -159,20 +159,21 @@ final class HappyClawSmokeUITests: XCTestCase {
         XCTAssertTrue(closeInspectorMenuBtn.waitForExistence(timeout: 5), "Inspector close toggle must exist in chat overflow menu")
         closeInspectorMenuBtn.tap()
 
-        // 4. Switch across all 4 sections on iPad (Agents, Automations, Platform, back to Chat). Regular width
-        //    has no tab bar (#300): the section bar in the chat sidebar footer / other sections' bottom bar switches.
+        // 4. Switch across all sections on iPad via the single native sidebar Menu and Settings Sheet.
         XCTAssertFalse(app.tabBars.firstMatch.exists && app.tabBars.firstMatch.isHittable, "iPad must not stack a tab bar on the split view")
         revealSidebarIfNeeded(app)
-        let agentsTab = app.buttons["section-bar-agents"].firstMatch
-        XCTAssertTrue(agentsTab.waitForExistence(timeout: 5), "Agents tab must exist on iPad")
-        agentsTab.tap()
+        XCTAssertTrue(
+            app.selectUnifiedSidebarMenuItem(identifier: "sidebar-menu-agents", label: "智能体"),
+            "Agents section must be reachable from the single sidebar Menu on iPad"
+        )
 
-        let automationsTab = app.buttons["section-bar-automations"].firstMatch
-        XCTAssertTrue(automationsTab.waitForExistence(timeout: 5), "Automations tab must exist on iPad")
-        automationsTab.tap()
+        XCTAssertTrue(
+            app.selectUnifiedSidebarMenuItem(identifier: "sidebar-menu-automations", label: "自动化与工作项"),
+            "Automations section must be reachable from the single sidebar Menu on iPad"
+        )
 
         let platformTab = app.buttons["section-bar-platform"].firstMatch
-        XCTAssertTrue(platformTab.waitForExistence(timeout: 5), "Platform tab must exist on iPad")
+        XCTAssertTrue(platformTab.waitForExistence(timeout: 5), "Account & Settings button must exist on iPad")
         platformTab.tap()
 
         // 5. Verify Theme Gallery opens in Platform detail column and switches Dark + Neutral ("极简石墨") cleanly.
@@ -190,21 +191,24 @@ final class HappyClawSmokeUITests: XCTestCase {
         neutralSwatch.tap()
 
         let closeSettings = app.buttons["settings-sheet-close"].firstMatch
+        let closeSettingsDetail = app.buttons["settings-sheet-detail-close"].firstMatch
         if closeSettings.waitForExistence(timeout: 3), closeSettings.isHittable {
             closeSettings.tap()
-        } else {
-            let chatTab = app.buttons["section-bar-chat"].firstMatch
-            XCTAssertTrue(chatTab.waitForExistence(timeout: 5), "Chat tab must exist on iPad")
-            chatTab.tap()
+        } else if closeSettingsDetail.waitForExistence(timeout: 2), closeSettingsDetail.isHittable {
+            closeSettingsDetail.tap()
         }
+        XCTAssertTrue(
+            app.selectUnifiedSidebarMenuItem(identifier: "sidebar-menu-chat", label: "返回对话"),
+            "Returning to Chat via single sidebar Menu must work on iPad"
+        )
         XCTAssertTrue(filesBtn.waitForExistence(timeout: 6), "Returning to Chat tab on iPad must render cleanly")
         XCTAssertEqual(app.state, .runningForeground, "iPad app must remain alive in foreground after full smoke flow")
     }
 
-    /// Portrait iPad collapses the split view to the chat; the section bar lives in the sidebar footer.
+    /// Portrait iPad collapses the split view to the chat; reveal the sidebar if the menu isn't already visible.
     @MainActor
     private func revealSidebarIfNeeded(_ app: XCUIApplication) {
-        guard !app.buttons["section-bar-agents"].waitForExistence(timeout: 2) else { return }
+        guard !app.buttons["sidebar-workspace-menu"].waitForExistence(timeout: 2) else { return }
         let railExpand = app.buttons["collapsed-rail-expand"].firstMatch
         if railExpand.waitForExistence(timeout: 3), railExpand.isHittable {
             railExpand.tap()
@@ -307,7 +311,7 @@ final class HappyClawSmokeUITests: XCTestCase {
             "Disabling compact floating chrome must retain the classic workspace-files toolbar button"
         )
         XCTAssertTrue(app.buttons["更多会话操作"].waitForExistence(timeout: 5), "Classic overflow menu button must appear")
-        XCTAssertTrue(app.buttons["切换工作区与会话"].waitForExistence(timeout: 5), "Classic workspace switcher pill must appear")
+        XCTAssertTrue(app.buttons["chat-title-capsule"].waitForExistence(timeout: 5), "Classic workspace switcher pill must appear")
         XCTAssertFalse(app.buttons["compact-floating-compose"].exists, "Compact floating pill must stay hidden when preference is off")
 
         let backButton = app.navigationBars.buttons.element(boundBy: 0)

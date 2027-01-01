@@ -713,12 +713,8 @@ public struct HCTaskRows: View {
             HCStatusBadge("已完成", tone: .success)
         case .failed:
             if let onRetry {
-                Button {
-                    onRetry(task)
-                } label: {
-                    HCStatusBadge("重试", tone: .danger)
-                }
-                .buttonStyle(.plain)
+                Button("重试") { onRetry(task) }
+                    .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.mini).tint(palette.danger)
             } else {
                 HCStatusBadge("失败", tone: .danger)
             }

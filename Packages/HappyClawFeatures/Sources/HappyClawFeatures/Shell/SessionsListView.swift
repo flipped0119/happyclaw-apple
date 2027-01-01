@@ -260,11 +260,6 @@ struct SessionsListContentView: View {
         AnyView(
             List {
                 #if canImport(UIKit)
-                if isSidebarColumn && !feedModel.isSearchActive {
-                    UnifiedSidebarNavigationSection {
-                        scene.openInbox()
-                    }
-                }
                 if !feedModel.isSearchActive { cardControls }
                 #endif
                 if showWorkspaceDirectoryMode {
@@ -438,6 +433,8 @@ struct SessionsListContentView: View {
                             showWorkspaceDirectoryMode = $0
                         }
                         scopeTitleMenu(toolbarLayout, style: .compactPill)
+                            .hcNativeChipButtonStyle(selected: false)
+                            .frame(maxWidth: 124, alignment: .trailing)
                             .layoutPriority(1)
                             .padding(.trailing, 12)
                     }
@@ -446,6 +443,8 @@ struct SessionsListContentView: View {
                             showWorkspaceDirectoryMode = $0
                         }
                         scopeTitleMenu(toolbarLayout, style: .compactPill)
+                            .hcNativeChipButtonStyle(selected: false)
+                            .frame(maxWidth: 160, alignment: .leading)
                             .padding(.horizontal, 12)
                             .padding(.bottom, 4)
                     }

@@ -201,8 +201,9 @@ final class HappyClawSceneRebuildUITests: XCTestCase {
             scroll.staticTexts.allElementsBoundByIndex.contains { onScreen($0, in: app) }
                 || rows.allElementsBoundByIndex.contains { onScreen($0, in: app) }
                 || onScreen(mainWindow(app).tabBars.firstMatch, in: app)
-                // Regular-width iPad has no tab bar; its section switcher plays that role (#300).
-                || onScreen(mainWindow(app).buttons["section-bar-chat"], in: app)
+                // Regular-width iPad has no tab bar; its bottom account/menu controls play that role (#300, FLP-477).
+                || onScreen(mainWindow(app).buttons["section-bar-platform"], in: app)
+                || onScreen(mainWindow(app).buttons["sidebar-workspace-menu"], in: app)
         }
         if !visible { attachScreenshot("\(moment): blank") }
         XCTAssertTrue(visible, "\(moment): a message, a session row or the tab bar / section bar must be on screen")

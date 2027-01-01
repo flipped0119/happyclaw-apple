@@ -25,33 +25,21 @@ enum ChatTitleCapsuleLayout {
 }
 
 #if canImport(UIKit)
-/// Alma-inspired Liquid Glass navigation-bar title capsule for chat detail screens.
+/// Native Liquid Glass navigation-bar title capsule for chat detail screens.
 ///
-/// Wraps the session title and connection subtitle inside a crisp interactive Liquid Glass pill
-/// (falling back automatically to an opaque elevated surface under Reduce Transparency),
-/// preventing scrolling prose from bleeding through bare bar typography on iPadOS and iPhone Duo.
+/// Uses genuine `.buttonStyle(.glass)` + `.buttonBorderShape(.capsule)` (falling back to native
+/// `.bordered` under Reduce Transparency) so the title button carries native spring elasticity,
+/// edge specular refraction, and press feedback without hand-drawn borders.
 struct ChatTitleCapsule: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private var isRegularWidth: Bool { horizontalSizeClass == .regular }
     private var sessionName: String { scene.selectedSession?.name ?? "新对话" }
     private var workspaceName: String { scene.selectedWorkspace?.name ?? "HappyClaw" }
-    private var usesOpaqueFallback: Bool {
-        HCLiquidGlassModifier<Capsule>.shouldUseOpaqueFallback(
-            reduceTransparency: reduceTransparency,
-            reduceGlassEffects: palette.reduceGlassEffects
-        )
-    }
-
-    private var borderStrokeColor: Color {
-        if usesOpaqueFallback { return palette.border }
-        return palette.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08)
-    }
 
     var body: some View {
         Button {
@@ -71,19 +59,16 @@ struct ChatTitleCapsule: View {
                 }
                 ChatConnectionSubtitle(workspaceName: workspaceName)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 4)
+            .padding(.horizontal, 4)
             .frame(
                 maxWidth: ChatTitleCapsuleLayout.maxWidth(
                     isRegularWidth: isRegularWidth,
                     hasVerticalSystemToolbar: toolbarVerticalEdge != nil
                 )
             )
-            .hcLiquidGlass(in: Capsule(), interactive: true)
-            .overlay(Capsule().strokeBorder(borderStrokeColor, lineWidth: 0.75))
-            .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .hcNativeGlassButtonStyle(prominent: false, shape: .capsule)
+        .controlSize(.small)
         .accessibilityLabel(
             ChatTitleCapsuleLayout.accessibilityLabel(
                 sessionName: scene.selectedSession?.name,
