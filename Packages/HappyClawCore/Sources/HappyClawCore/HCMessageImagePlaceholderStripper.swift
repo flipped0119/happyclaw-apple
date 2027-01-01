@@ -1,12 +1,23 @@
 import Foundation
+import HappyClawKit
 
 /// Strips redundant auto-generated `[图片]`, `[图片: <name/path>]`, and `[图片：<name/path>]`
 /// placeholders from messages that already carry image attachments.
 ///
 /// Strictly preserves error/status placeholders (such as `[图片下载失败...]`, `[图片过大...]`,
-/// `[图片（保存失败）]`, `[图片消息（...）]`), fenced code blocks, mid-sentence mentions, and
-/// every message without image attachments.
+/// `[图片（保存失败）]`, `[图片消息（...）]`), valid Markdown links/references, fenced code
+/// blocks (matched by fence character and length), mid-sentence mentions, and every message
+/// without image attachments.
 public enum HCMessageImagePlaceholderStripper: Sendable {
+    /// Canonical display body for a `ChatMessage`, computed on the full Markdown before splitting.
+    public nonisolated static func displayContent(for message: ChatMessage) -> String {
+        let hasImageAttachments = message.attachments?.contains(where: \.isImage) == true
+        return stripLeadingImagePlaceholders(
+            from: message.content,
+            hasImageAttachments: hasImageAttachments
+        )
+    }
+
     public nonisolated static func stripLeadingImagePlaceholders(
         from text: String,
         hasImageAttachments: Bool
@@ -19,7 +30,7 @@ public enum HCMessageImagePlaceholderStripper: Sendable {
         var kept: [(content: Substring, ending: Substring, wasBlank: Bool)] = []
         var didStrip = false
         var inLeadingSection = true
-        var inFencedCodeBlock = false
+        var activeFence: HCAnswerParts.Fence?
         var droppedSinceLastKeptContent = false
 
         for line in lines {
@@ -31,7 +42,7 @@ public enum HCMessageImagePlaceholderStripper: Sendable {
                     // Drop blank lines immediately following stripped leading placeholders.
                     continue
                 }
-                if !inLeadingSection && !inFencedCodeBlock && droppedSinceLastKeptContent {
+                if !inLeadingSection && activeFence == nil && droppedSinceLastKeptContent {
                     // Avoid leaving duplicate blank lines right after a stripped standalone placeholder line.
                     if kept.last?.wasBlank == true {
                         continue
@@ -55,8 +66,8 @@ public enum HCMessageImagePlaceholderStripper: Sendable {
                     // Leading inline placeholder(s) followed by real text on the same line.
                     inLeadingSection = false
                     droppedSinceLastKeptContent = false
-                    if isFenceDelimiter(remainder) {
-                        inFencedCodeBlock.toggle()
+                    if let fence = HCAnswerParts.Fence.opening(remainder) {
+                        activeFence = fence
                     }
                     kept.append((remainder, line.ending, false))
                     continue
@@ -64,20 +75,27 @@ public enum HCMessageImagePlaceholderStripper: Sendable {
                 inLeadingSection = false
             }
 
-            if isFenceDelimiter(trimmed) {
-                inFencedCodeBlock.toggle()
+            if let fence = activeFence {
+                if fence.isClosed(by: trimmed) {
+                    activeFence = nil
+                }
                 droppedSinceLastKeptContent = false
                 kept.append((content, line.ending, false))
                 continue
             }
 
-            if !inFencedCodeBlock {
-                let (strippedCount, remainder) = consumeLeadingPlaceholders(in: trimmed)
-                if strippedCount > 0 && remainder.isEmpty {
-                    didStrip = true
-                    droppedSinceLastKeptContent = true
-                    continue
-                }
+            if let fence = HCAnswerParts.Fence.opening(trimmed) {
+                activeFence = fence
+                droppedSinceLastKeptContent = false
+                kept.append((content, line.ending, false))
+                continue
+            }
+
+            let (strippedCount, remainder) = consumeLeadingPlaceholders(in: trimmed)
+            if strippedCount > 0 && remainder.isEmpty {
+                didStrip = true
+                droppedSinceLastKeptContent = true
+                continue
             }
 
             droppedSinceLastKeptContent = false
@@ -165,10 +183,6 @@ public enum HCMessageImagePlaceholderStripper: Sendable {
         ch == " " || ch == "\t" || ch == "\u{00A0}" || ch == "\u{3000}"
     }
 
-    private nonisolated static func isFenceDelimiter(_ trimmedLine: Substring) -> Bool {
-        trimmedLine.hasPrefix("```") || trimmedLine.hasPrefix("~~~")
-    }
-
     /// Consumes one or more consecutive valid image placeholder tokens from the start of `line`,
     /// separated by horizontal whitespace. Returns the count consumed and the trimmed remainder.
     private nonisolated static func consumeLeadingPlaceholders(
@@ -194,6 +208,7 @@ public enum HCMessageImagePlaceholderStripper: Sendable {
 
     /// Matches a single valid `[图片]`, `[图片: <non-empty>]`, or `[图片：<non-empty>]` token at
     /// the start of `slice`, supporting balanced inner brackets such as `[图片: shot [v2].png]`.
+    /// Rejects valid Markdown link syntax (`[label](dest)`, `[label][ref]`, `[label][]`, `[label]: url`).
     /// Returns the index immediately after the closing `]`, or `nil` if invalid.
     private nonisolated static func matchSinglePlaceholderPrefix(
         in slice: Substring
@@ -224,7 +239,20 @@ public enum HCMessageImagePlaceholderStripper: Sendable {
         guard let closeIdx = closingBracket else { return nil }
         let inner = trimHorizontalWhitespace(slice[contentStart..<closeIdx])
         guard isValidImagePlaceholderInner(inner) else { return nil }
-        return slice.index(after: closeIdx)
+        let afterClose = slice.index(after: closeIdx)
+        guard !hasMarkdownLinkSuffix(at: afterClose, in: slice) else { return nil }
+        return afterClose
+    }
+
+    /// Returns `true` when `]` is immediately followed by a Markdown inline link target `(...)`,
+    /// reference-style link label `[...]` / `[]`, or link reference definition `:`.
+    private nonisolated static func hasMarkdownLinkSuffix(
+        at index: Substring.Index,
+        in slice: Substring
+    ) -> Bool {
+        guard index < slice.endIndex else { return false }
+        let next = slice[index]
+        return next == "(" || next == "[" || next == ":"
     }
 
     /// Validates the trimmed interior of `[...]` as either `图片` or `图片:<non-empty>` / `图片：<non-empty>`.

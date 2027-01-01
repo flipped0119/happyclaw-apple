@@ -455,11 +455,11 @@ public enum HCAnswerParts {
     }
 
     /// A fenced code block's opening line (three or more backticks or tildes).
-    struct Fence: Equatable {
+    struct Fence: Equatable, Sendable {
         let marker: Character
         let length: Int
 
-        static func opening(_ trimmed: String) -> Fence? {
+        nonisolated static func opening<S: StringProtocol>(_ trimmed: S) -> Fence? {
             guard let first = trimmed.first, first == "`" || first == "~" else { return nil }
             let length = trimmed.prefix(while: { $0 == first }).count
             guard length >= 3 else { return nil }
@@ -468,7 +468,7 @@ public enum HCAnswerParts {
             return Fence(marker: first, length: length)
         }
 
-        func isClosed(by trimmed: String) -> Bool {
+        nonisolated func isClosed<S: StringProtocol>(by trimmed: S) -> Bool {
             let run = trimmed.prefix(while: { $0 == marker }).count
             return run >= length && trimmed.dropFirst(run).allSatisfy { $0 == " " || $0 == "\t" }
         }

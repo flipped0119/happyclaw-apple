@@ -166,9 +166,10 @@ final class ChatStressAutopilot {
             return
         }
         var target: (rowKey: String, part: Int, block: Int, lines: Int)?
-        for message in messages where ChatCollectionLayoutInput.splitsIntoParts(message) {
+        for message in messages {
+            let parts = ChatCollectionLayoutInput.parts(for: message)
+            guard !parts.isEmpty else { continue }
             let rowKey = view.resolveRowKey(message.id)
-            let parts = HCAnswerParts.cached(id: message.id, content: message.content)
             for (index, part) in parts.enumerated() {
                 guard let code = part.code, code.isFirst, code.count > 1, code.totalLines > (target?.lines ?? 0),
                       view.indexPathForItem(.row(ofMessage: rowKey, part: index)) != nil else { continue }

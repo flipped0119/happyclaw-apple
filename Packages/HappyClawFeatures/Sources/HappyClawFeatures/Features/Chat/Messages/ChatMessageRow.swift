@@ -42,26 +42,19 @@ struct ChatMessageRow: View {
         ChatRowUIStateStore.binding(rowUI, scope: resolvedRowScope, part: "userBubble", fallback: $localUserBubbleExpanded)
     }
 
-    private var hasImageAttachments: Bool { message.attachments?.contains(where: \.isImage) == true }
-
     private var strippedMessageContent: String {
-        HCMessageImagePlaceholderStripper.stripLeadingImagePlaceholders(
-            from: message.content,
-            hasImageAttachments: hasImageAttachments
+        HCMessageImagePlaceholderStripper.displayContent(for: message)
+    }
+
+    private var bodyPresentation: BodyPresentation {
+        Self.bodyPresentation(
+            strippedMessageContent: strippedMessageContent,
+            attachments: message.attachments,
+            part: part
         )
     }
 
-    private var renderedBodyText: String {
-        if let part {
-            return part.isFirst
-                ? HCMessageImagePlaceholderStripper.stripLeadingImagePlaceholders(
-                    from: part.text,
-                    hasImageAttachments: hasImageAttachments
-                )
-                : part.text
-        }
-        return strippedMessageContent
-    }
+    private var renderedBodyText: String { bodyPresentation.renderedBodyText }
 
     private var presentedText: String {
         let base = strippedMessageContent
@@ -98,12 +91,8 @@ struct ChatMessageRow: View {
     private var showsHeader: Bool { part?.isFirst ?? true }
     /// The action strip goes on its last row only.
     private var showsFooter: Bool { part?.isLast ?? true }
-    /// Stops at the first visible character instead of copying a 20k-character reply to trim it.
-    private var hasText: Bool { renderedBodyText.contains { !$0.isWhitespace } }
     private var hasFileAttachments: Bool { message.attachments?.contains(where: \.isFile) == true }
-    private var hasVisibleText: Bool {
-        hasText && !WorkspaceFilePreviewLogic.isFilePlaceholderOnly(strippedMessageContent, attachments: message.attachments)
-    }
+    private var hasVisibleText: Bool { bodyPresentation.hasVisibleMessageText }
     private var hasTraceAvailable: Bool {
         if let steps = message.steps, !steps.isEmpty {
             let visibleSteps = StreamingTurnRow.filteringWorkflowDuplicateTasks(
@@ -251,12 +240,12 @@ struct ChatMessageRow: View {
                     }
                 }
 
-                if hasVisibleText, let codeChunk = part?.part.code {
+                if bodyPresentation.showsCodeChunk, let codeChunk = part?.part.code {
                     ChatCodeChunkView(messageId: message.id, content: strippedMessageContent, chunk: codeChunk, code: renderedBodyText)
                         .environment(\.hcNativeProseRow, true)
                         .contextMenu { messageActions }
                 }
-                if hasVisibleText, part?.part.code == nil {
+                if bodyPresentation.showsProseBody {
                     assistantProseView
                 }
                 // Subtle Claude/ChatGPT-style quiet action strip under settled assistant replies (44pt hit targets)
@@ -749,6 +738,40 @@ private extension View {
 #endif
 
 extension ChatMessageRow {
+    struct BodyPresentation: Equatable, Sendable {
+        let renderedBodyText: String
+        let hasVisibleMessageText: Bool
+        let showsCodeChunk: Bool
+        let showsProseBody: Bool
+    }
+
+    /// Resolves structural visibility for a message row or split part: code chunks always stay
+    /// visible (even when the first chunk is all blank lines, so its expand control remains reachable),
+    /// while prose parts require non-whitespace body content.
+    nonisolated static func bodyPresentation(
+        strippedMessageContent: String,
+        attachments: [MessageAttachment]?,
+        part: ChatMessageTextPart?
+    ) -> BodyPresentation {
+        let renderedBodyText = part?.text ?? strippedMessageContent
+        let isFilePlaceholderOnly = WorkspaceFilePreviewLogic.isFilePlaceholderOnly(
+            strippedMessageContent,
+            attachments: attachments
+        )
+        let hasVisibleMessageText = !isFilePlaceholderOnly
+            && strippedMessageContent.contains { !$0.isWhitespace }
+        let isCodeChunk = part?.part.code != nil
+        let showsCodeChunk = isCodeChunk && !isFilePlaceholderOnly
+        let showsProseBody = !isCodeChunk && !isFilePlaceholderOnly
+            && renderedBodyText.contains { !$0.isWhitespace }
+        return BodyPresentation(
+            renderedBodyText: renderedBodyText,
+            hasVisibleMessageText: hasVisibleMessageText,
+            showsCodeChunk: showsCodeChunk,
+            showsProseBody: showsProseBody
+        )
+    }
+
     /// How far a part row reaches up over the list's row gap: none for a reply's first row, to one
     /// block gap (10 pt) for a later part, all of it for a code chunk continuing its block.
     nonisolated static func partTopInset(_ part: ChatMessageTextPart?) -> CGFloat {

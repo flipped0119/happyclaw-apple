@@ -255,41 +255,45 @@ struct StreamingTurnRow: View {
                 }
             }
 
-            // Live Thinking Card (stable across deltas and tool calls; never flickers away).
-            // Equatable leaf skips body re-evaluation when collapsed preview and header metadata are unchanged.
+            // Live Thinking + Tool/Task Steps disclosures: grouped with non-overlapping 44pt hit targets.
             let isThinkingActive = reducer.isThinkingActive
             let hasThinkingText = reducer.hasThinkingText
-            if isThinkingActive || hasThinkingText {
-                let collapsedText = hasThinkingText
-                    ? reducer.collapsedThinkingText(
-                        maxLines: ChatTraceStyle.collapsedThinkingLines,
-                        maxCharacters: ChatTraceStyle.collapsedThinkingMaxCharacters
-                    )
-                    : ""
-                StreamingThinkingCard(
-                    isRunning: isThinkingActive,
-                    totalDurationMs: reducer.totalThinkingDurationMs,
-                    activeThinkingStartedAt: activeThinkingStep.map { Date(timeIntervalSince1970: $0.at / 1000.0) } ?? reducer.runStartedAt,
-                    summaryTitle: reducer.latestThinkingTitle,
-                    collapsedText: collapsedText,
-                    hasText: hasThinkingText,
-                    sessionKey: sessionKey
-                )
-                .equatable()
-            }
-
-            // Live Tool / Task / Commentary Steps — Equatable leaf skips body re-evaluation on
-            // every text_delta token when the steps array itself has not changed.
+            let showsThinking = isThinkingActive || hasThinkingText
             let toolSteps = nonThinkingSteps
-            if !toolSteps.isEmpty {
-                EquatableStepsTraceLeaf(
-                    steps: toolSteps,
-                    title: "执行过程 · \(toolSteps.count) 步",
-                    stateScope: liveTurnScope,
-                    isExpanded: expandToolsBinding.wrappedValue,
-                    setExpanded: { expandToolsBinding.wrappedValue = $0 }
-                )
-                .equatable()
+            if showsThinking || !toolSteps.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    if showsThinking {
+                        let collapsedText = hasThinkingText
+                            ? reducer.collapsedThinkingText(
+                                maxLines: ChatTraceStyle.collapsedThinkingLines,
+                                maxCharacters: ChatTraceStyle.collapsedThinkingMaxCharacters
+                            )
+                            : ""
+                        StreamingThinkingCard(
+                            isRunning: isThinkingActive,
+                            totalDurationMs: reducer.totalThinkingDurationMs,
+                            activeThinkingStartedAt: activeThinkingStep.map { Date(timeIntervalSince1970: $0.at / 1000.0) } ?? reducer.runStartedAt,
+                            summaryTitle: reducer.latestThinkingTitle,
+                            collapsedText: collapsedText,
+                            hasText: hasThinkingText,
+                            sessionKey: sessionKey
+                        )
+                        .equatable()
+                    }
+
+                    // Live Tool / Task / Commentary Steps — Equatable leaf skips body re-evaluation on
+                    // every text_delta token when the steps array itself has not changed.
+                    if !toolSteps.isEmpty {
+                        EquatableStepsTraceLeaf(
+                            steps: toolSteps,
+                            title: "执行过程 · \(toolSteps.count) 步",
+                            stateScope: liveTurnScope,
+                            isExpanded: expandToolsBinding.wrappedValue,
+                            setExpanded: { expandToolsBinding.wrappedValue = $0 }
+                        )
+                        .equatable()
+                    }
+                }
             }
 
             // Live Workflow runs — Equatable leaf skips body re-evaluation on every text_delta
@@ -413,7 +417,7 @@ private struct StreamingThinkingCard: View, Equatable {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 0) {
             Button {
                 rowPin?.hold()
                 withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
@@ -454,7 +458,6 @@ private struct StreamingThinkingCard: View, Equatable {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.vertical, -8)
 
             if expandFullThinking, hasText {
                 StreamingThinkingExpandedText(sessionKey: sessionKey, fallbackText: collapsedText)

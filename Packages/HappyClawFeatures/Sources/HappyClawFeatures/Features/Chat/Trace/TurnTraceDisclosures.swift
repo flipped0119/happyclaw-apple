@@ -74,7 +74,7 @@ struct MessageTurnTraceDisclosure: View {
         )
         let isCompactCollapsed = summary.isCompactPill && !isExpanded
 
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 0) {
             Button {
                 let willExpand = !isExpanded
                 withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
@@ -107,7 +107,6 @@ struct MessageTurnTraceDisclosure: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.vertical, -8)
 
             if isExpanded {
                 VStack(alignment: .leading, spacing: 8) {
@@ -298,7 +297,7 @@ struct StepsTraceDisclosure: View {
         let hasRunningStep = steps.contains { $0.status == .running }
 
         VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 0) {
                 Button {
                     HCHaptics.selection()
                     rowPin?.hold()
@@ -323,7 +322,6 @@ struct StepsTraceDisclosure: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .padding(.vertical, -8)
 
                 if showsRegularBody {
                     VStack(alignment: .leading, spacing: 6) {

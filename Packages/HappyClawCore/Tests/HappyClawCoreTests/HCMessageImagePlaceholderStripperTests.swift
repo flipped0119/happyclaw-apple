@@ -154,4 +154,130 @@ struct HCMessageImagePlaceholderStripperTests {
             ) == codeBlock
         )
     }
+
+    @Test("Preserves valid leading Markdown links and reference-style links")
+    func preservesLeadingMarkdownLinksAndReferences() {
+        let protectedLinks = [
+            "[图片](https://example.com)",
+            "[图片: 示例](https://example.com)",
+            "[图片：说明](https://example.com \"title\")",
+            "[图片][ref]",
+            "[图片: 示例][1]",
+            "[图片][]",
+            "[图片]: https://example.com",
+            "[图片](https://example.com) 请查看链接",
+        ]
+        for sample in protectedLinks {
+            #expect(
+                HCMessageImagePlaceholderStripper.stripLeadingImagePlaceholders(
+                    from: sample,
+                    hasImageAttachments: true
+                ) == sample
+            )
+        }
+
+        #expect(
+            HCMessageImagePlaceholderStripper.stripLeadingImagePlaceholders(
+                from: "[图片: a.png] [图片](https://example.com)",
+                hasImageAttachments: true
+            ) == "[图片](https://example.com)"
+        )
+        #expect(
+            HCMessageImagePlaceholderStripper.stripLeadingImagePlaceholders(
+                from: "[图片: a.png]\n[图片: 示例](https://example.com)",
+                hasImageAttachments: true
+            ) == "[图片: 示例](https://example.com)"
+        )
+    }
+
+    @Test("Matches fenced code block closers by fence character and length")
+    func preservesPlaceholdersInsideNestedAndTypedCodeFences() {
+        let nestedBackticks = """
+        ````markdown
+        ```
+        [图片]
+        [图片: inner.png]
+        ```
+        ````
+        [图片: trailing.png]
+        """
+        let expectedNestedBackticks = """
+        ````markdown
+        ```
+        [图片]
+        [图片: inner.png]
+        ```
+        ````
+        """
+        #expect(
+            HCMessageImagePlaceholderStripper.stripLeadingImagePlaceholders(
+                from: nestedBackticks,
+                hasImageAttachments: true
+            ) == expectedNestedBackticks
+        )
+
+        let mixedFenceTypes = """
+        ~~~markdown
+        ```
+        [图片]
+        ```
+        ~~~
+        [图片]
+        """
+        let expectedMixedFenceTypes = """
+        ~~~markdown
+        ```
+        [图片]
+        ```
+        ~~~
+        """
+        #expect(
+            HCMessageImagePlaceholderStripper.stripLeadingImagePlaceholders(
+                from: mixedFenceTypes,
+                hasImageAttachments: true
+            ) == expectedMixedFenceTypes
+        )
+
+        let closingWithInfoString = """
+        ```swift
+        ```not-a-closing-fence
+        [图片]
+        ```
+        [图片: after.png]
+        """
+        let expectedClosingWithInfoString = """
+        ```swift
+        ```not-a-closing-fence
+        [图片]
+        ```
+        """
+        #expect(
+            HCMessageImagePlaceholderStripper.stripLeadingImagePlaceholders(
+                from: closingWithInfoString,
+                hasImageAttachments: true
+            ) == expectedClosingWithInfoString
+        )
+
+        let inlineLeadingThenNestedFence = """
+        [图片: lead.png] ````markdown
+        ```
+        [图片]
+        ```
+        ````
+        [图片: end.png]
+        """
+        let expectedInlineLeading = """
+        ````markdown
+        ```
+        [图片]
+        ```
+        ````
+        """
+        #expect(
+            HCMessageImagePlaceholderStripper.stripLeadingImagePlaceholders(
+                from: inlineLeadingThenNestedFence,
+                hasImageAttachments: true
+            ) == expectedInlineLeading
+        )
+    }
 }

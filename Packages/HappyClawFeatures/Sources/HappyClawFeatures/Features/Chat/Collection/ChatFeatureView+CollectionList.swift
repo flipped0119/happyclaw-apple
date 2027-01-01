@@ -79,10 +79,8 @@ extension ChatFeatureView {
             if rowKeyByMessageId[msg.id] == nil { rowKeyByMessageId[msg.id] = row.id }
             messageIdByRowKey[row.id] = msg.id
             messagesByRowKey[row.id] = msg
-            if ChatCollectionLayoutInput.splitsIntoParts(msg) {
-                let texts = HCAnswerParts.cached(id: msg.id, content: msg.content)
-                if texts.count > 1 { partsByRowKey[row.id] = texts }
-            }
+            let texts = ChatCollectionLayoutInput.parts(for: msg)
+            if !texts.isEmpty { partsByRowKey[row.id] = texts }
         }
         // Reading the fold flags here makes a fold re-render the list with the chunk rows added
         // or removed; each flag is observed on its own.
