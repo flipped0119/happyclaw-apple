@@ -1,3 +1,4 @@
+import CoreGraphics
 import Testing
 import HappyClawChatUI
 #if canImport(UIKit)
@@ -60,6 +61,75 @@ struct ComposerAlmaUXPolicyTests {
         #expect(stopping.isCompactModelControl)
         #expect(stopping.stopButtonStyle == .secondaryOutlined)
         #expect(stopping.sendButtonGlyph == .arrowUp)
+    }
+
+    @Test func dismissKeyboardButtonAppearsOnlyForSoftwareKeyboardWithoutCrowdingCompactRun() {
+        // Resting or hardware-keyboard-only focus never shows the dismiss button.
+        let hardwareOnly = Toolbar.resolve(
+            isCompactWidth: false, isKeyboardActive: true, isSoftwareKeyboardVisible: false,
+            isStreaming: false, hasDraft: false
+        )
+        #expect(!hardwareOnly.showsDismissKeyboardButton)
+
+        // Regular width (iPad / unfolded Duo) shows the button whenever software keyboard is up, even while streaming.
+        let regularSoft = Toolbar.resolve(
+            isCompactWidth: false, isKeyboardActive: true, isSoftwareKeyboardVisible: true,
+            isStreaming: true, hasDraft: true, isSteerMode: true
+        )
+        #expect(regularSoft.showsDismissKeyboardButton)
+
+        // Compact width (iPhone / Duo outer screen) shows the button while idle with software keyboard up...
+        let compactIdleSoft = Toolbar.resolve(
+            isCompactWidth: true, isKeyboardActive: true, isSoftwareKeyboardVisible: true,
+            isStreaming: false, hasDraft: true, isSteerMode: false
+        )
+        #expect(compactIdleSoft.showsDismissKeyboardButton)
+
+        // ...but yields when streaming/stopping or steer capsule is visible so short model name & queued pill never clip.
+        let compactStreamingSoft = Toolbar.resolve(
+            isCompactWidth: true, isKeyboardActive: true, isSoftwareKeyboardVisible: true,
+            isStreaming: true, hasDraft: false, isSteerMode: false
+        )
+        #expect(!compactStreamingSoft.showsDismissKeyboardButton)
+
+        let compactSteerSoft = Toolbar.resolve(
+            isCompactWidth: true, isKeyboardActive: true, isSoftwareKeyboardVisible: true,
+            isStreaming: false, hasDraft: false, isSteerMode: true
+        )
+        #expect(!compactSteerSoft.showsDismissKeyboardButton)
+    }
+
+    @Test func composerSwipeDownDismissesOnlyIntentionalDownwardGesturesWhileKeyboardActive() {
+        typealias Swipe = HCComposerSwipeDismissPolicy
+        // Clear downward swipe dismisses when keyboard active.
+        #expect(Swipe.shouldDismiss(
+            translation: CGSize(width: 6, height: 32),
+            predictedEndTranslation: CGSize(width: 8, height: 48),
+            isKeyboardActive: true
+        ))
+        // Fast downward flick below distance threshold still dismisses via predicted velocity.
+        #expect(Swipe.shouldDismiss(
+            translation: CGSize(width: 4, height: 18),
+            predictedEndTranslation: CGSize(width: 6, height: 70),
+            isKeyboardActive: true
+        ))
+        // Inactive keyboard never triggers.
+        #expect(!Swipe.shouldDismiss(
+            translation: CGSize(width: 0, height: 60),
+            predictedEndTranslation: CGSize(width: 0, height: 120),
+            isKeyboardActive: false
+        ))
+        // Upward or predominantly horizontal drags never trigger.
+        #expect(!Swipe.shouldDismiss(
+            translation: CGSize(width: 0, height: -40),
+            predictedEndTranslation: CGSize(width: 0, height: -80),
+            isKeyboardActive: true
+        ))
+        #expect(!Swipe.shouldDismiss(
+            translation: CGSize(width: 50, height: 30),
+            predictedEndTranslation: CGSize(width: 80, height: 45),
+            isKeyboardActive: true
+        ))
     }
 
     @Test func triggerTracksOnlyTokenBeforeCaret() throws {

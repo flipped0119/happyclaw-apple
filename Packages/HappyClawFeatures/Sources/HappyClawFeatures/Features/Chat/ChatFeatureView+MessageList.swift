@@ -191,6 +191,7 @@ extension ChatFeatureView {
             GlassChatComposer(
                 isComposerFocused: $isComposerFocused,
                 isKeyboardActive: isKeyboardActive,
+                isSoftwareKeyboardVisible: isSoftwareKeyboardCoveringComposer,
                 pendingCompactAttachAction: $bindableCompactFloating.pendingAttachAction,
                 isComposerModalPresented: $bindableCompactFloating.isComposerModalPresented
             )

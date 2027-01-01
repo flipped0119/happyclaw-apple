@@ -21,11 +21,18 @@ struct HappyClawDesignTokensTests {
         }
     }
 
-    @Test("Orange light palette matches official HappyClaw Claude terracotta tokens")
+    @Test("Orange light palette uses near-neutral glass-harmonized surfaces with Claude terracotta accent")
     func orangeLightMatchesOfficialClaudePaperTokens() {
         let tokens = HappyClawColorTokens.resolve(palette: .orange, isDark: false)
-        #expect(tokens.canvas.hex == "#FAF9F5")
+        #expect(tokens.canvas.hex == "#FCFCFB")
+        #expect(tokens.surface.hex == "#F4F4F5")
+        #expect(tokens.elevated.hex == "#FFFFFF")
         #expect(tokens.accent.hex == "#C96442")
+        // Verify light surfaces stay near-neutral (no muddy yellow cast) beside iOS 26/27 Liquid Glass.
+        for surface in [tokens.canvas, tokens.surface, tokens.elevated] {
+            let spread = max(surface.red, surface.green, surface.blue) - min(surface.red, surface.green, surface.blue)
+            #expect(spread <= 0.02, "\(surface.hex) chroma spread \(spread) exceeds glass-neutral budget")
+        }
     }
 
     @Test("Dark themes use layered graphite surfaces and limit text glare", arguments: HappyClawTokenPalette.allCases)

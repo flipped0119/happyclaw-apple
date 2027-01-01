@@ -232,5 +232,6 @@ struct UnifiedSidebarFooterRow: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+        .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 }

@@ -30,6 +30,7 @@ struct GlassChatComposer: View {
     #endif
     var isComposerFocused: Binding<Bool>
     var isKeyboardActive: Bool
+    var isSoftwareKeyboardVisible: Bool = false
     var pendingCompactAttachAction: Binding<CompactAttachAction?> = .constant(nil)
     var isComposerModalPresented: Binding<Bool> = .constant(false)
 
@@ -286,6 +287,7 @@ struct GlassChatComposer: View {
         let toolbarLayout = HCComposerToolbarPolicy.resolve(
             isCompactWidth: isCompactWidth,
             isKeyboardActive: isKeyboardActive,
+            isSoftwareKeyboardVisible: isSoftwareKeyboardVisible,
             isStreaming: streaming,
             isStopping: stopping,
             hasDraft: canSend,
@@ -435,11 +437,17 @@ struct GlassChatComposer: View {
                             plusMenu()
                             modelControl(layout: toolbarLayout)
                             Spacer(minLength: 4)
+                            #if canImport(UIKit)
+                            if toolbarLayout.showsDismissKeyboardButton {
+                                dismissKeyboardToolbarButton
+                            }
+                            #endif
                             trailingActions(streaming: streaming, stopping: stopping, canSend: canSend, compact: false, layout: toolbarLayout)
                         }
                         .padding(.horizontal, HCComposerMetrics.rowInset)
                         .padding(.top, 4)
                         .padding(.bottom, HCComposerMetrics.rowInset)
+                        .animation(HCMotion.resolve(HCComposerMotion.swap, reduceMotion: reduceMotion), value: toolbarLayout.showsDismissKeyboardButton)
                         .transition(.opacity.combined(with: .offset(y: 6)))
                     }
                 }
@@ -448,6 +456,20 @@ struct GlassChatComposer: View {
             // Glass while it floats over the messages; a flat card with a hairline once the docked
             // keyboard is up, when nothing scrolls behind it (persona #28160).
             .modifier(HCComposerSurface(flat: isKeyboardActive))
+            #if canImport(UIKit)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 16, coordinateSpace: .local)
+                    .onEnded { value in
+                        if HCComposerSwipeDismissPolicy.shouldDismiss(
+                            translation: value.translation,
+                            predictedEndTranslation: value.predictedEndTranslation,
+                            isKeyboardActive: isSoftwareKeyboardVisible || isComposerFocused.wrappedValue
+                        ) {
+                            dismissKeyboardViaAccessibility()
+                        }
+                    }
+            )
+            #endif
             .accessibilityAction(named: Text("收起键盘")) {
                 dismissKeyboardViaAccessibility()
             }

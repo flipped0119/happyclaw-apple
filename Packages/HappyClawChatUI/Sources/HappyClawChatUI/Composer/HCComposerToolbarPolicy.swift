@@ -36,6 +36,7 @@ public enum HCComposerToolbarPolicy {
     public static func resolve(
         isCompactWidth: Bool,
         isKeyboardActive: Bool,
+        isSoftwareKeyboardVisible: Bool = false,
         isStreaming: Bool,
         isStopping: Bool = false,
         hasDraft: Bool,
@@ -43,16 +44,38 @@ public enum HCComposerToolbarPolicy {
     ) -> Layout {
         let activeRun = isStreaming || isStopping
         let crowded = isCompactWidth && activeRun && hasDraft
+        // Show the restrained borderless dismiss-keyboard glyph ONLY while a software keyboard is
+        // actually covering the composer, and yield on compact widths whenever the follow-up pill
+        // or stop button is present so Duo outer-screen model names and queued pills never clip.
+        let showsDismissKeyboard = isSoftwareKeyboardVisible
+            && !(isCompactWidth && (activeRun || isSteerMode))
         return Layout(
-            // Standalone dismiss-keyboard button removed (FLP-463): tapping the conversation,
-            // interactive drag-down dismissal, and the composer's VoiceOver action dismiss cleanly
-            // without consuming horizontal toolbar space.
-            showsDismissKeyboardButton: false,
+            showsDismissKeyboardButton: showsDismissKeyboard,
             modelControlStyle: crowded ? .compact : .regular,
             showsEffortControl: !crowded,
             stopButtonStyle: !activeRun ? .hidden : (hasDraft ? .secondaryOutlined : .prominent),
             sendButtonGlyph: isStreaming && hasDraft && isSteerMode ? .steerBolt : .arrowUp,
             actionButtonSpacing: activeRun && hasDraft ? dualActionMinimumSpacing : 0
         )
+    }
+}
+
+/// Pure downward-swipe threshold policy for dismissing the software keyboard from the composer card.
+public enum HCComposerSwipeDismissPolicy {
+    public static let minimumVerticalDistance: CGFloat = 28
+    public static let minimumPredictedVerticalDistance: CGFloat = 56
+    public static let maxHorizontalToVerticalRatio: CGFloat = 0.75
+
+    public static func shouldDismiss(
+        translation: CGSize,
+        predictedEndTranslation: CGSize,
+        isKeyboardActive: Bool
+    ) -> Bool {
+        guard isKeyboardActive else { return false }
+        let dy = translation.height
+        let dx = abs(translation.width)
+        guard dy > 0, dx <= dy * maxHorizontalToVerticalRatio else { return false }
+        return dy >= minimumVerticalDistance
+            || predictedEndTranslation.height >= minimumPredictedVerticalDistance
     }
 }

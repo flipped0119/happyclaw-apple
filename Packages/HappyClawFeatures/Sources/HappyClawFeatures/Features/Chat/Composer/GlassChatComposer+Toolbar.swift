@@ -55,6 +55,28 @@ extension GlassChatComposer {
         }
     }
 
+    // MARK: - Software-Keyboard-Only Dismiss Control
+
+    #if canImport(UIKit)
+    var dismissKeyboardToolbarButton: some View {
+        Button {
+            dismissKeyboardViaAccessibility()
+        } label: {
+            Image(systemName: "keyboard.chevron.compact.down")
+                .hcScaledFont(size: 15, weight: .medium)
+                .foregroundStyle(palette.textSecondary)
+                .frame(minWidth: HCComposerHitTarget.minimum, minHeight: HCComposerHitTarget.minimum)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .fixedSize(horizontal: true, vertical: false)
+        .layoutPriority(1)
+        .transition(.hcComposerSwap(reduceMotion: reduceMotion))
+        .accessibilityLabel("收起键盘")
+        .accessibilityIdentifier("chat-dismiss-keyboard-button")
+    }
+    #endif
+
     // MARK: - Trailing Action Cluster
 
     func trailingActions(
