@@ -127,8 +127,9 @@ public struct HCSidebarInteractiveDragPolicy: Equatable, Hashable, Sendable {
     ) -> DragSample {
         let safeStart = startWidth.isFinite ? startWidth : defaultWidth
         let safeDx = dx.isFinite ? dx : 0
-        let origin = opening ? railWidth : min(maxWidth, max(railWidth, safeStart))
-        let line = min(maxWidth, max(railWidth, origin + safeDx))
+        let origin = opening ? railWidth : max(railWidth, safeStart)
+        let upperBound = opening ? maxWidth : max(maxWidth, origin)
+        let line = min(upperBound, max(railWidth, origin + safeDx))
         let armed = !opening && line < collapseThreshold
         let scrimAlpha: CGFloat = armed ? armedScrimAlpha : 0
 

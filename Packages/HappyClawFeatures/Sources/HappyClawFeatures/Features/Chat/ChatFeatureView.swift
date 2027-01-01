@@ -81,10 +81,50 @@ struct ChatFeatureView: View {
     @State var afterWindowChange: (() -> Void)?
     /// 打开会话时记住的阅读位置；窗口始终包含它，恢复位置时目标行已渲染。
     @State var renderTargetId: String?
-    @State var isSearchBarVisible = false
-    @State var inChatSearchQuery = ""
+    @State var fallbackSearchBarVisible = false
+    @State var fallbackInChatSearchQuery = ""
     @State var cachedSearchMatchIds: [String] = []
-    @State var activeSearchMatchIndex = 0
+    @State var fallbackActiveSearchMatchIndex = 0
+
+    var isSearchBarVisible: Bool {
+        get { shellTransientState?.inChatSearchVisible ?? fallbackSearchBarVisible }
+        nonmutating set {
+            if let shellTransientState {
+                shellTransientState.inChatSearchVisible = newValue
+            } else {
+                fallbackSearchBarVisible = newValue
+            }
+        }
+    }
+
+    var inChatSearchQuery: String {
+        get { shellTransientState?.inChatSearchQuery ?? fallbackInChatSearchQuery }
+        nonmutating set {
+            if let shellTransientState {
+                shellTransientState.inChatSearchQuery = newValue
+            } else {
+                fallbackInChatSearchQuery = newValue
+            }
+        }
+    }
+
+    var activeSearchMatchIndex: Int {
+        get { shellTransientState?.inChatSearchMatchIndex ?? fallbackActiveSearchMatchIndex }
+        nonmutating set {
+            if let shellTransientState {
+                shellTransientState.inChatSearchMatchIndex = newValue
+            } else {
+                fallbackActiveSearchMatchIndex = newValue
+            }
+        }
+    }
+
+    var inChatSearchQueryBinding: Binding<String> {
+        Binding(
+            get: { inChatSearchQuery },
+            set: { inChatSearchQuery = $0 }
+        )
+    }
     /// True only when a docked software keyboard physically overlaps the composer in THIS window
     /// (distinct from `isComposerFocused`, which is also true with an external hardware keyboard).
     @State var isSoftwareKeyboardCoveringComposer = false

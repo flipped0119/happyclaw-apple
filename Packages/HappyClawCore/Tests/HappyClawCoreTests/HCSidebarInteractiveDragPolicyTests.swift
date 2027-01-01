@@ -140,6 +140,12 @@ struct HCSidebarInteractiveDragPolicyTests {
 
         let wide = HCSidebarInteractiveDragPolicy.forContainer(width: 1100)
         #expect(wide.maxWidth == 340)
+
+        // When live UIKit sidebar width exceeds narrow container maxWidth, displacement still tracks
+        // from actual startWidth so small leftward drags do not jump or prematurely arm collapse.
+        let smallDrag = narrow.sample(startWidth: 320, dx: -100, opening: false)
+        #expect(smallDrag.line == 220)
+        #expect(!smallDrag.collapseArmed)
     }
 
     @Test("Gesture arbitration requires |dx| > |dy| * 1.5 and protects list row swipes & detail back-swipe")

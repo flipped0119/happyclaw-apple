@@ -259,6 +259,9 @@ struct UnifiedRegularSplitShell: View {
         .onChange(of: wantsBookPosture, initial: true) { _, _ in
             reconcileBookPosture()
         }
+        .onChange(of: scene.voiceDictation.isBusyOrActive, initial: true) { _, _ in
+            reconcileBookPosture()
+        }
         .onChange(of: scene.selectedTab) { oldTab, newTab in
             reconcileSelectedTabForRegular(from: oldTab, to: newTab)
         }
@@ -501,6 +504,7 @@ struct UnifiedRegularSplitShell: View {
 
     private func reconcileBookPosture() {
         modalProbe.latestDesiredBookPosture = wantsBookPosture
+        modalProbe.isVoiceDictationActive = scene.voiceDictation.isBusyOrActive
         let next = modalProbe.resolvedNextPosture(currentBookPosture: committedBookPosture)
         if committedBookPosture != next {
             committedBookPosture = next

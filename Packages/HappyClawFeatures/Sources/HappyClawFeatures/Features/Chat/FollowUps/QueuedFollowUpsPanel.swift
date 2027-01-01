@@ -23,6 +23,18 @@ struct QueuedFollowUpsPanel: View {
     @State private var fallbackExpandedIds: Set<String> = []
     @State private var fallbackEditingId: String?
     @State private var fallbackEditingDraft = ""
+    @State private var fallbackEditingSessionKey: String?
+
+    private var editingSessionKey: String? {
+        get { shellTransientState?.queuedFollowUpEditingSessionKey ?? fallbackEditingSessionKey }
+        nonmutating set {
+            if let shellTransientState {
+                shellTransientState.queuedFollowUpEditingSessionKey = newValue
+            } else {
+                fallbackEditingSessionKey = newValue
+            }
+        }
+    }
 
     private var isCollapsed: Bool {
         get { shellTransientState?.queuedFollowUpsCollapsed ?? fallbackIsCollapsed }
@@ -76,7 +88,11 @@ struct QueuedFollowUpsPanel: View {
     }
 
     private var hasExpandedOrEditingItem: Bool {
-        editingId != nil || items.contains(where: { expandedIds.contains($0.id) })
+        let activeEditingValid = editingId.map { id in
+            (editingSessionKey == nil || editingSessionKey == scene.activeSessionKey)
+                && items.contains(where: { $0.id == id })
+        } ?? false
+        return activeEditingValid || items.contains(where: { expandedIds.contains($0.id) })
     }
 
     var body: some View {
@@ -152,11 +168,21 @@ struct QueuedFollowUpsPanel: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(palette.isDark ? Color.white.opacity(0.035) : palette.surface.opacity(0.55))
-        .onChange(of: items.map(\.id)) { _, ids in
-            if let editingId, !ids.contains(editingId) {
-                self.editingId = nil
-                editingDraft = ""
-            }
+        .onChange(of: items.map(\.id), initial: true) { _, ids in
+            reconcileEditingState(validIds: ids, activeSessionKey: scene.activeSessionKey)
+        }
+        .onChange(of: scene.activeSessionKey, initial: true) { _, activeSessionKey in
+            reconcileEditingState(validIds: items.map(\.id), activeSessionKey: activeSessionKey)
+        }
+    }
+
+    private func reconcileEditingState(validIds: [String], activeSessionKey: String?) {
+        let wrongSession = editingSessionKey != nil && editingSessionKey != activeSessionKey
+        let missingItem = editingId.map { !validIds.contains($0) } ?? false
+        if wrongSession || missingItem {
+            editingId = nil
+            editingDraft = ""
+            editingSessionKey = nil
         }
     }
 
@@ -221,6 +247,7 @@ struct QueuedFollowUpsPanel: View {
                                 Button("取消") {
                                     editingId = nil
                                     editingDraft = ""
+                                    editingSessionKey = nil
                                 }
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(palette.textSecondary)
@@ -240,7 +267,11 @@ struct QueuedFollowUpsPanel: View {
                                         )
                                         // Only close this row's editor: another row may have started editing meanwhile.
                                         if saved {
-                                            if editingId == item.id { editingId = nil; editingDraft = "" }
+                                            if editingId == item.id {
+                                                editingId = nil
+                                                editingDraft = ""
+                                                editingSessionKey = nil
+                                            }
                                         } else if originScope.isActive,
                                                   scene.accountSession?.id == originAccountID,
                                                   let targetKey = rowSessionKey,
@@ -359,6 +390,7 @@ struct QueuedFollowUpsPanel: View {
                             Button {
                                 editingDraft = item.content
                                 editingId = item.id
+                                editingSessionKey = rowSessionKey
                             } label: {
                                 Label("编辑", systemImage: "pencil")
                             }

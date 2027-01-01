@@ -46,14 +46,19 @@ final class HCSidebarTransientState {
     var queuedFollowUpsExpandedIds: Set<String> = []
     var queuedFollowUpEditingId: String?
     var queuedFollowUpEditingDraft = ""
+    var queuedFollowUpEditingSessionKey: String?
+    var inChatSearchVisible = false
+    var inChatSearchQuery = ""
+    var inChatSearchMatchIndex = 0
 }
 
-/// Lightweight modal-presentation probe box bound to the shell window so Book Posture transitions
-/// can check whether any descendant sheet/editor is currently presented and reconcile against the
-/// latest desired posture without capturing stale `UnifiedRegularSplitShell` struct copies.
+/// Lightweight transition-protection probe box bound to the shell window so Book Posture transitions
+/// defer while any descendant modal sheet/editor OR active voice recording/transcription is running,
+/// reconciling against the latest desired posture without capturing stale view struct copies.
 @MainActor
 final class HCDuoWindowModalProbeBox {
     var latestDesiredBookPosture = false
+    var isVoiceDictationActive = false
     /// Test-only hook allowing unit tests to inject modal presentation state deterministically.
     var modalPresentationOverride: (() -> Bool)?
 
@@ -71,11 +76,15 @@ final class HCDuoWindowModalProbeBox {
     }
     #endif
 
+    var shouldDeferPostureSwap: Bool {
+        hasActiveModalPresentation || isVoiceDictationActive
+    }
+
     func resolvedNextPosture(currentBookPosture: Bool) -> Bool {
         HCDuoFoldPosturePolicy.resolvedBookPosture(
             wantsBookPosture: latestDesiredBookPosture,
             currentBookPosture: currentBookPosture,
-            hasActiveModalPresentation: hasActiveModalPresentation
+            hasActiveModalPresentation: shouldDeferPostureSwap
         )
     }
 }
