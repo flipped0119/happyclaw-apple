@@ -48,16 +48,7 @@ public enum HCWorkItemSidebarGroupPolicy {
 
     public static func isFoldableWorkItem(_ session: SessionInfo) -> Bool {
         guard !session.isPinned else { return false }
-        if session.sourceKind == "work_item" || session.sourceKind == "automation" {
-            return true
-        }
-        if session.kind == "spawn" {
-            return true
-        }
-        if let automationId = session.automationId, !automationId.isEmpty {
-            return true
-        }
-        return false
+        return HCWorkspaceHumanActivityPolicy.isAutomatedOrPipeline(session)
     }
 
     public static func ordinaryConversationCount(

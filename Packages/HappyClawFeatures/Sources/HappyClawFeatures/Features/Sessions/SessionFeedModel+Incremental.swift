@@ -4,6 +4,88 @@ import HappyClawKit
 
 @MainActor
 extension SessionFeedModel {
+    /// Applies display-layer human-first ordering on top of the frontier-safe `SessionFeed.Snapshot`
+    /// without altering server paging boundaries (FLP-516).
+    func orderedFeedRows(from snapshot: SessionFeed.Snapshot) -> [SessionFeed.Row] {
+        let localSessionMs = HCSessionSwitchHistoryStore.shared.humanInteractionMaps(
+            for: store,
+            account: sceneSession?.accountSession
+        ).sessions
+        return HCWorkspaceHumanActivityPolicy.sortFeedRowsHumanFirst(
+            snapshot.rows,
+            promotePinned: showsPinnedSection,
+            localHumanInteractionMs: localSessionMs
+        )
+    }
+
+    /// Ensures automated/work-item sessions that require human action (`waitingAnswer` / `needsYou`)
+    /// or are currently selected remain drawn even after automated sessions sort behind human chats.
+    func buildDrawnRowIds(
+        cut: [SessionFeed.Row],
+        orderedRows: [SessionFeed.Row],
+        workItemIndex: WorkItemSessionFolding.Index,
+        liveInput: SessionRowLiveInput,
+        keepsSelected: Bool
+    ) -> Set<String> {
+        var drawnIds = Set(cut.map(\.id))
+        for row in orderedRows where HCWorkspaceHumanActivityPolicy.isAutomatedOrPipeline(row.session) {
+            let key = SessionAddress.runtimeJid(workspaceJid: row.workspaceJid, sessionId: row.session.id)
+            if liveInput.waitingAnswerKeys.contains(key)
+                || (keepsSelected && liveInput.selectedKey == key)
+                || workItemIndex.item(workspaceJid: row.workspaceJid, sessionId: row.session.id)
+                    .map({ WorkItemSessionFolding.Phase($0) == .needsYou }) == true {
+                drawnIds.insert(row.id)
+            }
+        }
+        return drawnIds
+    }
+
+    /// Checks whether every newly appended automated row lands in an existing human-containing bucket
+    /// so incremental append stays 100% identical to full rebuild with `demoteAutomationOnlySections`.
+    func canAppendRowsIncrementally(
+        _ newRows: [SessionFeed.Row],
+        boundaries: SessionTimeDisplay.Boundaries
+    ) -> Bool {
+        guard !cachedHasAutomationOnlySection else { return false }
+        let existingHumanBuckets = Set(renderedSections.compactMap { section -> SessionFeedGrouping.Bucket? in
+            let hasHuman = section.entries.contains { entry in
+                if case let .row(state) = entry {
+                    return !state.isAutomationRun && !state.isSpawn && state.worker == nil
+                }
+                return false
+            }
+            return hasHuman ? section.bucket : nil
+        })
+        let pinnedSection = showsPinnedSection
+        var appendedHumanBuckets = Set<SessionFeedGrouping.Bucket>()
+        for row in newRows where !HCWorkspaceHumanActivityPolicy.isAutomatedOrPipeline(row.session) {
+            appendedHumanBuckets.insert(bucketForRow(row, pinnedSection: pinnedSection, boundaries: boundaries))
+        }
+        for row in newRows where HCWorkspaceHumanActivityPolicy.isAutomatedOrPipeline(row.session) {
+            let bucket = bucketForRow(row, pinnedSection: pinnedSection, boundaries: boundaries)
+            if !existingHumanBuckets.contains(bucket) && !appendedHumanBuckets.contains(bucket) {
+                return false
+            }
+        }
+        return true
+    }
+
+    static func containsAutomationOnlyTimeSection(_ sections: [SessionFeedGrouping.Section]) -> Bool {
+        sections.contains { section in
+            switch section.bucket {
+            case .today, .yesterday, .lastSevenDays, .earlier:
+                return !section.entries.contains { entry in
+                    if case let .row(row) = entry {
+                        return !HCWorkspaceHumanActivityPolicy.isAutomatedOrPipeline(row.session)
+                    }
+                    return false
+                }
+            case .needsYou, .pinned, .customGroup, .archived:
+                return false
+            }
+        }
+    }
+
     /// Appends newly revealed tail rows into the existing `renderedSections` without touching
     /// earlier sections or rebuilding earlier `SessionRowViewState` values.
     func appendRowsIncrementally(
@@ -156,8 +238,9 @@ extension SessionFeedModel {
             && !isSearching
             && scope != .pinned
         func isExcludedFromAutomationFold(_ row: SessionFeed.Row) -> Bool {
-            guard projectsCustomOrArchive, let groupPrefs else { return false }
             let key = SessionAddress.runtimeJid(workspaceJid: row.workspaceJid, sessionId: row.session.id)
+            if liveInput.waitingAnswerKeys.contains(key) { return true }
+            guard projectsCustomOrArchive, let groupPrefs else { return false }
             if groupPrefs.isSessionArchived(key) { return true }
             return !row.session.isPinned && groupPrefs.customGroupId(forSessionKey: key) != nil
         }

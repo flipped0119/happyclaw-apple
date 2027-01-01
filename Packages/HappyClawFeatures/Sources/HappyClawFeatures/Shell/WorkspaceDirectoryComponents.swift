@@ -471,12 +471,14 @@ enum HCWorkspaceDirectoryLayout {
         trimmedQuery: String,
         activeSessionsOnly: Bool = false,
         isActive: (String, SessionInfo) -> Bool = { _, row in row.isRunning || row.status == "error" },
-        isWorkspaceMatchedByQuery: (WorkspaceGroup) -> Bool = { _ in false }
+        isWorkspaceMatchedByQuery: (WorkspaceGroup) -> Bool = { _ in false },
+        localHumanInteractionMs: [String: Int64] = [:]
     ) -> [SessionInfo] {
         matchedDirectorySessions(
             in: workspace, sessionsByWorkspace: sessionsByWorkspace, trimmedQuery: trimmedQuery,
             activeSessionsOnly: activeSessionsOnly, isActive: isActive,
-            isWorkspaceMatchedByQuery: isWorkspaceMatchedByQuery
+            isWorkspaceMatchedByQuery: isWorkspaceMatchedByQuery,
+            localHumanInteractionMs: localHumanInteractionMs
         ).filter {
             HCMultiTaskDelegationPolicy.shouldShowSessionInFeed($0, isSearching: !trimmedQuery.isEmpty)
         }
@@ -490,9 +492,14 @@ enum HCWorkspaceDirectoryLayout {
         activeSessionsOnly: Bool = false,
         isActive: (String, SessionInfo) -> Bool = { _, row in row.isRunning || row.status == "error" },
         isRunning: (String, SessionInfo) -> Bool = { _, session in session.isRunning },
-        isWorkspaceMatchedByQuery: (WorkspaceGroup) -> Bool = { _ in false }
+        isWorkspaceMatchedByQuery: (WorkspaceGroup) -> Bool = { _ in false },
+        localHumanInteractionMs: [String: Int64] = [:]
     ) -> [SessionInfo] {
-        let loaded = sessionsByWorkspace[workspace.jid] ?? []
+        let loaded = HCWorkspaceHumanActivityPolicy.sortSessionsHumanFirst(
+            sessionsByWorkspace[workspace.jid] ?? [],
+            localHumanInteractionMs: localHumanInteractionMs,
+            workspaceJid: workspace.jid
+        )
         let sessions = loaded.filter {
             (!runningOnly || isRunning(workspace.jid, $0))
                 && (!activeSessionsOnly || isActive(workspace.jid, $0))
@@ -529,7 +536,8 @@ enum HCWorkspaceDirectoryLayout {
         forceExpandWorkItems: Bool = false,
         activeSessionIdForWorkspace: (String) -> String? = { _ in nil },
         isWorkItemGroupExpanded: (String) -> Bool? = { _ in nil },
-        workItemVisibleLimit: (String) -> Int = { _ in HCWorkItemSidebarGroupPolicy.defaultExpandedLimit }
+        workItemVisibleLimit: (String) -> Int = { _ in HCWorkItemSidebarGroupPolicy.defaultExpandedLimit },
+        localHumanInteractionMs: [String: Int64] = [:]
     ) -> [HCWorkspaceDirectoryRow] {
         let isSearching = !trimmedQuery.isEmpty
         var result: [HCWorkspaceDirectoryRow] = []
@@ -542,11 +550,13 @@ enum HCWorkspaceDirectoryLayout {
                 runningOnly: isRunningFilterActive,
                 activeSessionsOnly: activeSessionsOnly, isActive: isActive,
                 isRunning: isRunning,
-                isWorkspaceMatchedByQuery: isWorkspaceMatchedByQuery
+                isWorkspaceMatchedByQuery: isWorkspaceMatchedByQuery,
+                localHumanInteractionMs: localHumanInteractionMs
             ) : matchedSessions(
                 in: workspace, sessionsByWorkspace: sessionsByWorkspace, trimmedQuery: trimmedQuery,
                 activeSessionsOnly: activeSessionsOnly, isActive: isActive,
-                isWorkspaceMatchedByQuery: isWorkspaceMatchedByQuery
+                isWorkspaceMatchedByQuery: isWorkspaceMatchedByQuery,
+                localHumanInteractionMs: localHumanInteractionMs
             )
             let isExpanded = isSearching || isWorkspaceExpanded(jid)
             let unloaded: Int = {

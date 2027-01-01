@@ -138,11 +138,8 @@ struct WorkspaceScopeSwitcherView: View {
     @ViewBuilder
     private var scopeContent: some View {
         let activeSavedOrder = effectiveSavedOrder
-        let orderedCandidates = HCWorkspaceCustomOrderStore.ordering(
-            store.workspaces.compactMap { sidebar.candidates[$0.jid] },
-            by: \.id,
-            savedOrder: activeSavedOrder
-        )
+        let orderedCandidates = sidebar.orderedWorkspaces(customOrder: activeSavedOrder)
+            .compactMap { sidebar.candidates[$0.jid] }
         let projection = HCWorkspaceScopeSwitcherProjection(
             candidates: orderedCandidates, query: query
         )
@@ -347,7 +344,16 @@ struct WorkspaceScopeSwitcherView: View {
 
     private func row(_ ws: WorkspaceGroup, identifier: String? = nil) -> some View {
         let prefs = account?.workspaceSidebarPrefs
-        return Button { choose(.select(.workspace(ws.jid))) } label: {
+        return Button {
+            HCSessionSwitchHistoryStore.shared.recordHumanInteraction(
+                for: store,
+                account: account,
+                workspaceJid: ws.jid,
+                sessionId: nil,
+                at: store.now()
+            )
+            choose(.select(.workspace(ws.jid)))
+        } label: {
             ScopeRowLabel(
                 name: ws.name, count: feed.conversationCount(in: ws.jid),
                 selected: selectedJid == ws.jid, signal: sidebar.candidates[ws.jid]?.primarySignal

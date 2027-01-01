@@ -24,23 +24,51 @@ public final class HCSessionSwitchHistoryStore {
 
     public static let shared = HCSessionSwitchHistoryStore()
     public static let defaultMaxScopes = 16
+    public static let humanInteractionDefaultsKeyPrefix = "happyclaw.human_interaction_ts.v1"
+
+    struct HumanInteractionCacheKey: Hashable {
+        let defaultsID: ObjectIdentifier
+        let accountId: String
+    }
+
+    private struct ObservedPersistentAccount: Equatable {
+        let accountId: String
+        let defaultsID: ObjectIdentifier
+        let defaults: UserDefaults
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.accountId == rhs.accountId && lhs.defaultsID == rhs.defaultsID
+        }
+    }
 
     private var historiesByScope: [ScopeKey: HCSessionMRUHistory] = [:]
+    public internal(set) var humanInteractionRevision: UInt64 = 0
+    @ObservationIgnored var humanInteractionsByKey: [HumanInteractionCacheKey: HCHumanInteractionTimestamps] = [:]
     @ObservationIgnored private var scopeAccessOrder: [ScopeKey] = []
     @ObservationIgnored private var lastAccountByScene: [String: String] = [:]
     @ObservationIgnored private var observedEnvironmentIDs: Set<ObjectIdentifier> = []
     @ObservationIgnored private var observationTasksByEnv: [ObjectIdentifier: Task<Void, Never>] = [:]
     @ObservationIgnored private var lastAccountByEnv: [ObjectIdentifier: String] = [:]
+    @ObservationIgnored private var lastPersistentAccountByEnv: [ObjectIdentifier: ObservedPersistentAccount] = [:]
     @ObservationIgnored private var lastScenesByEnv: [ObjectIdentifier: Set<SceneID>] = [:]
     @ObservationIgnored private let maxScopes: Int
     @ObservationIgnored private let maxEntriesPerScope: Int
+    @ObservationIgnored let maxHumanInteractionEntries: Int
+    @ObservationIgnored let userDefaults: UserDefaults
+    @ObservationIgnored let isPersistent: Bool
 
     public init(
         maxScopes: Int = defaultMaxScopes,
-        maxEntriesPerScope: Int = HCSessionMRUHistory.defaultMaxEntries
+        maxEntriesPerScope: Int = HCSessionMRUHistory.defaultMaxEntries,
+        maxHumanInteractionEntries: Int = HCHumanInteractionTimestamps.defaultMaxEntries,
+        userDefaults: UserDefaults = .standard,
+        isPersistent: Bool = true
     ) {
         self.maxScopes = max(1, maxScopes)
         self.maxEntriesPerScope = max(1, maxEntriesPerScope)
+        self.maxHumanInteractionEntries = max(1, maxHumanInteractionEntries)
+        self.userDefaults = userDefaults
+        self.isPersistent = isPersistent
     }
 
     public var scopeCount: Int { historiesByScope.count }
@@ -92,6 +120,27 @@ public final class HCSessionSwitchHistoryStore {
             lastAccountByEnv[envID] = activeAccountId
         } else {
             lastAccountByEnv.removeValue(forKey: envID)
+        }
+
+        let activePersistentAccount: ObservedPersistentAccount? = {
+            guard let currentSession, !currentSession.isClosed,
+                  let key = Self.persistentAccountKey(for: currentSession.store, account: currentSession) else {
+                return nil
+            }
+            let defaults = currentSession.store.userDefaults
+            return ObservedPersistentAccount(accountId: key, defaultsID: ObjectIdentifier(defaults), defaults: defaults)
+        }()
+        if let previousPersistent = lastPersistentAccountByEnv[envID], previousPersistent != activePersistentAccount {
+            clearHumanInteractions(
+                forAccount: previousPersistent.accountId,
+                removePersisted: activePersistentAccount == nil,
+                userDefaults: previousPersistent.defaults
+            )
+        }
+        if let activePersistentAccount {
+            lastPersistentAccountByEnv[envID] = activePersistentAccount
+        } else {
+            lastPersistentAccountByEnv.removeValue(forKey: envID)
         }
 
         // Evict histories for any scenes unregistered by `SceneSession.disconnect()`.
@@ -157,6 +206,13 @@ public final class HCSessionSwitchHistoryStore {
         observationTasksByEnv.removeValue(forKey: envID)?.cancel()
         if let accountId = lastAccountByEnv.removeValue(forKey: envID) {
             clearAccount(accountId)
+        }
+        if let persistent = lastPersistentAccountByEnv.removeValue(forKey: envID) {
+            clearHumanInteractions(
+                forAccount: persistent.accountId,
+                removePersisted: false,
+                userDefaults: persistent.defaults
+            )
         }
         if let sceneIDs = lastScenesByEnv.removeValue(forKey: envID) {
             for sceneID in sceneIDs {
@@ -289,6 +345,7 @@ public final class HCSessionSwitchHistoryStore {
     }
 
     public func clearAccount(_ accountId: String) {
+        clearHumanInteractions(forAccount: accountId, removePersisted: true)
         let removedKeys = historiesByScope.keys.filter { $0.accountId == accountId }
         guard !removedKeys.isEmpty else { return }
         for key in removedKeys {
@@ -319,10 +376,15 @@ public final class HCSessionSwitchHistoryStore {
         observationTasksByEnv.removeAll()
         observedEnvironmentIDs.removeAll()
         lastAccountByEnv.removeAll()
+        lastPersistentAccountByEnv.removeAll()
         lastScenesByEnv.removeAll()
         historiesByScope.removeAll()
         scopeAccessOrder.removeAll()
         lastAccountByScene.removeAll()
+        if !humanInteractionsByKey.isEmpty {
+            humanInteractionsByKey.removeAll()
+            humanInteractionRevision &+= 1
+        }
     }
 
     private func currentReference(for scene: SceneSession) -> HCSessionReference? {

@@ -42,6 +42,32 @@ enum QuickWorkspaceSwitcherLayoutPolicy {
         }
     }
 
+    static func orderedWorkspaces(
+        _ workspaces: [WorkspaceGroup],
+        sessionsByWorkspace: [String: [SessionInfo]],
+        localWorkspaceInteractionMs: [String: Int64] = [:],
+        customOrder: [String] = []
+    ) -> [WorkspaceGroup] {
+        HCWorkspaceHumanActivityPolicy.sortWorkspacesByHumanActivity(
+            workspaces: workspaces,
+            sessionsByWorkspace: sessionsByWorkspace,
+            localHumanInteractionMs: localWorkspaceInteractionMs,
+            customOrder: customOrder
+        )
+    }
+
+    static func orderedSessions(
+        in workspaceJid: String,
+        sessions: [SessionInfo],
+        localSessionInteractionMs: [String: Int64] = [:]
+    ) -> [SessionInfo] {
+        HCWorkspaceHumanActivityPolicy.sortSessionsHumanFirst(
+            sessions,
+            localHumanInteractionMs: localSessionInteractionMs,
+            workspaceJid: workspaceJid
+        )
+    }
+
     static func flattenedRows(
         workspaces: [WorkspaceGroup],
         isSearching: Bool,
@@ -134,22 +160,43 @@ struct QuickWorkspaceSwitcherSheet: View {
         let isSearching = !query.isEmpty
         let currentRef = currentReference
         let signals = HCSessionQuickSwitchSignals.collect(from: store)
+        let humanMaps = HCSessionSwitchHistoryStore.shared.humanInteractionMaps(for: store, account: scene.accountSession)
+        let savedCustomOrder = HCSessionSwitchHistoryStore.savedCustomWorkspaceOrder(for: store, account: scene.accountSession)
+        let orderedWorkspaces = QuickWorkspaceSwitcherLayoutPolicy.orderedWorkspaces(
+            store.workspaces,
+            sessionsByWorkspace: store.sessionsByWorkspace,
+            localWorkspaceInteractionMs: humanMaps.workspaces,
+            customOrder: savedCustomOrder
+        )
+        let orderedSessionsByWorkspace: [String: [SessionInfo]] = Dictionary(
+            orderedWorkspaces.map { ws in
+                (
+                    ws.jid,
+                    QuickWorkspaceSwitcherLayoutPolicy.orderedSessions(
+                        in: ws.jid,
+                        sessions: store.sessionsByWorkspace[ws.jid] ?? [],
+                        localSessionInteractionMs: humanMaps.sessions
+                    )
+                )
+            },
+            uniquingKeysWith: { _, latest in latest }
+        )
         let quickSections: QuickWorkspaceSwitcherQuickSectionsPolicy.Sections = isSearching
             ? QuickWorkspaceSwitcherQuickSectionsPolicy.Sections(activeEntries: [], recentEntries: [])
             : QuickWorkspaceSwitcherQuickSectionsPolicy.buildSections(
-                workspaces: store.workspaces,
-                sessionsByWorkspace: store.sessionsByWorkspace,
+                workspaces: orderedWorkspaces,
+                sessionsByWorkspace: orderedSessionsByWorkspace,
                 current: currentRef,
                 mru: HCSessionSwitchHistoryStore.shared.history(for: scene),
                 runningKeys: signals.runningKeys,
                 pendingKeys: signals.pendingKeys
             )
-        let workspaces = filteredWorkspaces
+        let workspaces = filteredWorkspaces(from: orderedWorkspaces, sessionsByWorkspace: orderedSessionsByWorkspace)
         let flatRows = QuickWorkspaceSwitcherLayoutPolicy.flattenedRows(
             workspaces: workspaces,
             isSearching: isSearching,
             isWorkspaceExpanded: { scene.isWorkspaceExpanded($0) },
-            matchedSessions: { matchedSessions(in: $0) },
+            matchedSessions: { matchedSessions(in: $0, sessionsByWorkspace: orderedSessionsByWorkspace) },
             visibleLimit: { store.visibleSessionLimit(for: $0) },
             unloadedCount: { store.unloadedSessionCount(in: $0) },
             initialSessionsPerWorkspace: AppStore.initialSessionsPerWorkspace,
@@ -385,13 +432,16 @@ struct QuickWorkspaceSwitcherSheet: View {
         .accessibilityIdentifier("quick-switcher-recent-\(entry.workspace.jid)-\(entry.session.id)")
     }
 
-    private var filteredWorkspaces: [WorkspaceGroup] {
-        guard !trimmedQuery.isEmpty else { return store.workspaces }
-        return store.workspaces.filter { ws in
+    private func filteredWorkspaces(
+        from orderedWorkspaces: [WorkspaceGroup],
+        sessionsByWorkspace: [String: [SessionInfo]]
+    ) -> [WorkspaceGroup] {
+        guard !trimmedQuery.isEmpty else { return orderedWorkspaces }
+        return orderedWorkspaces.filter { ws in
             if ws.name.lowercased().contains(trimmedQuery) || ws.folder.lowercased().contains(trimmedQuery) {
                 return true
             }
-            let sessions = store.sessionsByWorkspace[ws.jid] ?? []
+            let sessions = sessionsByWorkspace[ws.jid] ?? []
             return sessions.contains {
                 $0.name.lowercased().contains(trimmedQuery)
                     || ($0.lastMessagePreview?.lowercased().contains(trimmedQuery) ?? false)
@@ -505,8 +555,11 @@ struct QuickWorkspaceSwitcherSheet: View {
         }
     }
 
-    private func matchedSessions(in ws: WorkspaceGroup) -> [SessionInfo] {
-        let sessions = store.sessionsByWorkspace[ws.jid] ?? []
+    private func matchedSessions(
+        in ws: WorkspaceGroup,
+        sessionsByWorkspace: [String: [SessionInfo]]
+    ) -> [SessionInfo] {
+        let sessions = sessionsByWorkspace[ws.jid] ?? []
         guard !trimmedQuery.isEmpty else { return sessions }
         if ws.name.lowercased().contains(trimmedQuery) || ws.folder.lowercased().contains(trimmedQuery) {
             return sessions

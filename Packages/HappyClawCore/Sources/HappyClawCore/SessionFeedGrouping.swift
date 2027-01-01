@@ -120,7 +120,8 @@ public enum SessionFeedGrouping {
         calendar: Calendar = .current,
         pinnedSection: Bool,
         expandedGroupIds: Set<String> = [],
-        isUnfoldedRow: ((SessionFeed.Row) -> Bool)? = nil
+        isUnfoldedRow: ((SessionFeed.Row) -> Bool)? = nil,
+        demoteAutomationOnlySections: Bool = false
     ) -> [Section] {
         let boundaries = SessionTimeDisplay.Boundaries(now: now, calendar: calendar)
         var rowsByBucket: [Bucket: [SessionFeed.Row]] = [:]
@@ -134,13 +135,16 @@ public enum SessionFeedGrouping {
             }
             rowsByBucket[bucket, default: []].append(row)
         }
-        return Bucket.allCases.compactMap { bucket in
+        let built = Bucket.allCases.compactMap { bucket -> Section? in
             guard let bucketRows = rowsByBucket[bucket], !bucketRows.isEmpty else { return nil }
             return Section(
                 bucket: bucket,
                 entries: entries(bucketRows, bucket: bucket, expanded: expandedGroupIds, isUnfoldedRow: isUnfoldedRow)
             )
         }
+        return demoteAutomationOnlySections
+            ? HCWorkspaceHumanActivityPolicy.demoteAutomationOnlySections(built)
+            : built
     }
 
     private static func entries(

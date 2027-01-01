@@ -181,7 +181,8 @@ private struct MacWorkspaceSection<SessionRow: View>: View {
         let sessions = HCWorkspaceDirectoryLayout.matchedDirectorySessions(
             in: workspace, sessionsByWorkspace: store.sessionsByWorkspace, trimmedQuery: query,
             activeSessionsOnly: projection.activeSessionsOnly, isActive: projection.isActive,
-            isWorkspaceMatchedByQuery: { projection.matchesWorkspaceHeader($0, query: query) }
+            isWorkspaceMatchedByQuery: { projection.matchesWorkspaceHeader($0, query: query) },
+            localHumanInteractionMs: projection.localSessionInteractionMs
         )
         let limit = isSearching ? sessions.count : store.visibleSessionLimit(for: workspace.jid)
         let items = HCWorkItemSidebarGroupPolicy.listItems(from: sessions)
