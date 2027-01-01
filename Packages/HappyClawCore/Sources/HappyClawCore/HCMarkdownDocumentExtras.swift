@@ -397,7 +397,7 @@ public enum HCTeXProseGuard {
     /// Han, kana, and Hangul scripts written without spaces between words.
     private static func isSpacelessScript(_ scalar: Unicode.Scalar) -> Bool {
         guard isLetter(scalar) else { return false }
-        switch scalar.value {
+        return switch scalar.value {
         case 0x3040 ... 0x30FF, 0x31F0 ... 0x31FF, 0xFF66 ... 0xFF9F,
              0x3400 ... 0x4DBF, 0x4E00 ... 0x9FFF, 0xF900 ... 0xFAFF, 0x20000 ... 0x323AF,
              0x1100 ... 0x11FF, 0x3130 ... 0x318F, 0xAC00 ... 0xD7AF:

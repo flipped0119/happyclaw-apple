@@ -169,6 +169,23 @@ struct HCNativeProseTextTests {
         #expect(layout.size.width == layout.columnWidths.reduce(0, +))
     }
 
+    @Test func tableWaterLevelFillsWideColumnInsteadOf260ptCap() {
+        let palette = HappyClawPalette(scheme: .orange, isDark: false, useAnthropicSerif: false)
+        let style = HCNativeProseStyle.shared(palette, dynamicTypeSize: .large)
+        let longDescription = String(repeating: "宽屏表格水位法自动填充长列说明文本，避免右侧大片空白。", count: 4)
+        let layout = HCNativeTableLayout(
+            headers: ["ID", "模块", "详细说明"],
+            rows: [["1", "HappyClawCore", longDescription]],
+            palette: palette,
+            style: style,
+            availableWidth: 760
+        )
+        #expect(layout.columnWidths.count == 3)
+        #expect(layout.columnWidths[0] == HCNativeTableLayout.minimumColumnWidth)
+        #expect(layout.columnWidths[2] > HCNativeTableLayout.maximumColumnWidth)
+        #expect(layout.size.width == 760)
+    }
+
     @Test func emptyTableHasHeaderOnly() {
         let palette = HappyClawPalette(scheme: .orange, isDark: true, useAnthropicSerif: true)
         let layout = HCNativeTableLayout(headers: [], rows: [], palette: palette, style: HCNativeProseStyle.shared(palette, dynamicTypeSize: .large))

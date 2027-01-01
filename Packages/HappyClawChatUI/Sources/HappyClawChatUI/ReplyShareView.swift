@@ -106,6 +106,7 @@ public struct NativeMarkdownTable: View {
     public let headers: [String]
     public let rows: [[String]]
     public let exportMode: Bool
+    @State private var availableWidth: CGFloat?
     public init(headers: [String], rows: [[String]], exportMode: Bool = false) {
         self.headers = headers
         self.rows = rows
@@ -118,28 +119,64 @@ public struct NativeMarkdownTable: View {
         } else if exportMode {
             exportRows
         } else {
-            ScrollView(.horizontal) { grid(columns: columns) }
+            let widths = resolvedColumnWidths(columns: columns)
+            ScrollView(.horizontal) { grid(columns: columns, widths: widths) }
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .hcExcludedFromSwipeToQuote()
+                .onGeometryChange(for: CGFloat?.self) { proxy in
+                    HCMarkdownTablePolicy.quantizedAvailableWidth(proxy.size.width)
+                } action: { newWidth in
+                    guard let newWidth, newWidth != availableWidth else { return }
+                    availableWidth = newWidth
+                }
         }
     }
-    private func grid(columns: Int) -> some View {
+    private func resolvedColumnWidths(columns: Int) -> [CGFloat]? {
+        guard let availableWidth else { return nil }
+        var natural = Array(repeating: HCMarkdownTablePolicy.defaultMinimumColumnWidth, count: columns)
+        func estimatedWidth(_ raw: String, bold: Bool) -> CGFloat {
+            let text = HCMarkdownInlineHTML.rewrite(raw, inTable: true)
+            let charWidth: CGFloat = bold ? 8.5 : 8.0
+            let longestLine = text.split(whereSeparator: \.isNewline).map(\.count).max() ?? text.count
+            return max(HCMarkdownTablePolicy.defaultMinimumColumnWidth, ceil(CGFloat(longestLine) * charWidth) + 20)
+        }
+        for (col, header) in headers.enumerated() where col < columns {
+            natural[col] = max(natural[col], estimatedWidth(header, bold: true))
+        }
+        for row in rows.prefix(200) {
+            for (col, cell) in row.enumerated() where col < columns {
+                natural[col] = max(natural[col], estimatedWidth(cell, bold: false))
+            }
+        }
+        return HCMarkdownTablePolicy.columnWidths(naturalWidths: natural, availableWidth: availableWidth)
+    }
+    private func grid(columns: Int, widths: [CGFloat]?) -> some View {
         Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
             if !headers.isEmpty {
                 GridRow {
                     ForEach(0..<columns, id: \.self) { column in
+                        let colWidth = widths.flatMap { column < $0.count ? $0[column] : nil }
                         cellView(column < headers.count ? headers[column] : "", isHeader: true)
                             .padding(10)
-                            .frame(minWidth: 88, maxWidth: 260, alignment: .leading)
+                            .frame(
+                                minWidth: colWidth ?? HCMarkdownTablePolicy.defaultMinimumColumnWidth,
+                                maxWidth: colWidth ?? HCMarkdownTablePolicy.defaultFallbackMaximumColumnWidth,
+                                alignment: .leading
+                            )
                     }
                 }.background(palette.surface)
             }
             ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, cells in
                 GridRow {
                     ForEach(0..<columns, id: \.self) { column in
+                        let colWidth = widths.flatMap { column < $0.count ? $0[column] : nil }
                         cellView(column < cells.count ? cells[column] : "", isHeader: false)
                             .padding(10)
-                            .frame(minWidth: 88, maxWidth: 260, alignment: .leading)
+                            .frame(
+                                minWidth: colWidth ?? HCMarkdownTablePolicy.defaultMinimumColumnWidth,
+                                maxWidth: colWidth ?? HCMarkdownTablePolicy.defaultFallbackMaximumColumnWidth,
+                                alignment: .leading
+                            )
                     }
                 }.background(rowIndex.isMultiple(of: 2) ? Color.clear : palette.surface.opacity(0.4))
             }

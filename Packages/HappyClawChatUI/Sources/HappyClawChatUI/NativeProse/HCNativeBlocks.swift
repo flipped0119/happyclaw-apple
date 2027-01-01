@@ -107,8 +107,34 @@ public enum HCNativeCode {
 }
 
 /// A Markdown table drawn natively: one view instead of a `Grid` of `Text` per cell. Columns are
-/// at least 88 pt wide with 10 pt cell padding, rows never wrap (the table scrolls sideways),
-/// header and alternate rows tinted, as `NativeMarkdownTable` draws them.
+/// sized via Alma `PlainTable.cap` water-level widths (`HCMarkdownTablePolicy.columnWidths`) using
+/// the outer container's quantized `availableWidth`, so wide columns fill the reading column cleanly
+/// while short columns stay compact and ultra-wide tables scroll horizontally.
+public struct HCNativeScrollableTable: View {
+    public let headers: [String]
+    public let rows: [[String]]
+    @State private var availableWidth: CGFloat?
+
+    public init(headers: [String], rows: [[String]]) {
+        self.headers = headers
+        self.rows = rows
+    }
+
+    public var body: some View {
+        ScrollView(.horizontal) {
+            HCNativeTable(headers: headers, rows: rows, availableWidth: availableWidth)
+        }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .hcExcludedFromSwipeToQuote()
+        .onGeometryChange(for: CGFloat?.self) { proxy in
+            HCMarkdownTablePolicy.quantizedAvailableWidth(proxy.size.width)
+        } action: { newWidth in
+            guard let newWidth, newWidth != availableWidth else { return }
+            availableWidth = newWidth
+        }
+    }
+}
+
 public struct HCNativeTable: UIViewRepresentable {
     @Environment(\.hcPalette) private var palette
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -117,6 +143,13 @@ public struct HCNativeTable: UIViewRepresentable {
     @Environment(\.chatMessageContextMenuProvider) private var messageMenuProvider
     public let headers: [String]
     public let rows: [[String]]
+    public var availableWidth: CGFloat? = nil
+
+    public init(headers: [String], rows: [[String]], availableWidth: CGFloat? = nil) {
+        self.headers = headers
+        self.rows = rows
+        self.availableWidth = availableWidth
+    }
 
     public func makeUIView(context: Context) -> HCNativeTableUIView { HCNativeTableUIView() }
 
@@ -136,7 +169,7 @@ public struct HCNativeTable: UIViewRepresentable {
         return HCMarkdownTablePolicy.resolvedSize(
             columnWidths: layout.columnWidths,
             rowHeights: layout.rowHeights,
-            proposedWidth: proposal.width,
+            proposedWidth: availableWidth ?? proposal.width,
             minimumFallbackWidth: HCNativeTableLayout.minimumColumnWidth
         )
     }
@@ -145,11 +178,27 @@ public struct HCNativeTable: UIViewRepresentable {
 
     private func resolved(_ coordinator: Coordinator) -> HCNativeTableLayout {
         let style = HCNativeProseStyle.shared(palette, dynamicTypeSize: dynamicTypeSize)
-        if let cached = coordinator.cached, cached.headers == headers, cached.rows == rows, cached.style == style {
+        if let cached = coordinator.cached,
+           cached.headers == headers,
+           cached.rows == rows,
+           cached.style == style,
+           cached.availableWidth == availableWidth {
             return cached.layout
         }
-        let layout = HCNativeTableLayout(headers: headers, rows: rows, palette: palette, style: style)
-        coordinator.cached = .init(headers: headers, rows: rows, style: style, layout: layout)
+        let layout = HCNativeTableLayout(
+            headers: headers,
+            rows: rows,
+            palette: palette,
+            style: style,
+            availableWidth: availableWidth
+        )
+        coordinator.cached = .init(
+            headers: headers,
+            rows: rows,
+            style: style,
+            availableWidth: availableWidth,
+            layout: layout
+        )
         return layout
     }
 
@@ -158,6 +207,7 @@ public struct HCNativeTable: UIViewRepresentable {
             public let headers: [String]
             public let rows: [[String]]
             public let style: HCNativeProseStyle
+            public let availableWidth: CGFloat?
             public let layout: HCNativeTableLayout
         }
         public var cached: Cached?
@@ -167,8 +217,9 @@ public struct HCNativeTable: UIViewRepresentable {
 /// Cell texts, column widths and row heights of a native table.
 public struct HCNativeTableLayout {
     public static let padding: CGFloat = 10
-    public static let minimumColumnWidth: CGFloat = 88
-    public static let maximumColumnWidth: CGFloat = 260
+    public static let minimumColumnWidth: CGFloat = HCMarkdownTablePolicy.defaultMinimumColumnWidth
+    public static let maximumColumnWidth: CGFloat = HCMarkdownTablePolicy.defaultFallbackMaximumColumnWidth
+    public static let narrowestCap: CGFloat = HCMarkdownTablePolicy.defaultNarrowestCap
 
     public let identity = UUID()
     public let cells: [[NSAttributedString]] // row 0 is the header when `hasHeader` is true
@@ -182,7 +233,13 @@ public struct HCNativeTableLayout {
     public var size: CGSize { CGSize(width: columnWidths.reduce(0, +), height: rowHeights.reduce(0, +)) }
 
     @MainActor
-    public init(headers: [String], rows: [[String]], palette: HappyClawPalette, style: HCNativeProseStyle) {
+    public init(
+        headers: [String],
+        rows: [[String]],
+        palette: HappyClawPalette,
+        style: HCNativeProseStyle,
+        availableWidth: CGFloat? = nil
+    ) {
         let font = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: UITraitCollection(preferredContentSizeCategory: style.category))
         let bold = UIFont.systemFont(ofSize: font.pointSize, weight: .bold) // hc-allow-fixed-font: Dynamic Type caption size
         let paragraph = NSMutableParagraphStyle()
@@ -210,7 +267,7 @@ public struct HCNativeTableLayout {
             }
             cellHasLinks.append(rowFlags)
         }
-        var widths = Array(repeating: Self.minimumColumnWidth, count: columns)
+        var naturalWidths = Array(repeating: Self.minimumColumnWidth, count: columns)
         for row in cells {
             for (column, text) in row.enumerated() where column < columns {
                 let natural = text.boundingRect(
@@ -218,9 +275,16 @@ public struct HCNativeTableLayout {
                     options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil
                 ).size
                 let ideal = ceil(natural.width) + Self.padding * 2
-                widths[column] = min(Self.maximumColumnWidth, max(widths[column], ideal))
+                naturalWidths[column] = max(naturalWidths[column], ideal)
             }
         }
+        let widths = HCMarkdownTablePolicy.columnWidths(
+            naturalWidths: naturalWidths,
+            availableWidth: availableWidth,
+            minimumColumnWidth: Self.minimumColumnWidth,
+            narrowestCap: Self.narrowestCap,
+            fallbackMaximumWidth: Self.maximumColumnWidth
+        )
         var heights: [CGFloat] = []
         for row in cells {
             var height: CGFloat = ceil(font.lineHeight)

@@ -121,9 +121,7 @@ public struct MarkdownProseText: View {
                     } else {
                         // A wide table scrolls sideways itself: swipe-to-quote must leave drags on it alone.
                         HCMarkdownExpandableTableContainer(headers: headers, rows: rows) {
-                            ScrollView(.horizontal) { HCNativeTable(headers: headers, rows: rows) }
-                                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                                .hcExcludedFromSwipeToQuote()
+                            HCNativeScrollableTable(headers: headers, rows: rows)
                         }
                     }
                 case let .block(block):
