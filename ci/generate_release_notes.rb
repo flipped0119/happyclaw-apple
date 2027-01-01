@@ -12,6 +12,7 @@
 #   3. Always stamps the authoritative Marketing Version, Build Number, and short SHA.
 #   4. Truncates safely by Unicode character count (<= 3800 chars, under ASC's 4000 limit).
 
+require "json"
 require "open3"
 
 MAX_CHARS = 3800
@@ -31,27 +32,40 @@ CATEGORY_HEADINGS = {
   ],
 }.freeze
 
+def normalize_utf8(raw)
+  s = raw.to_s.dup
+  s.force_encoding(Encoding::UTF_8) unless s.encoding == Encoding::UTF_8
+  s.valid_encoding? ? s : s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: "")
+end
+
 def strip_non_bmp_characters(text)
-  text.gsub(/[\u{10000}-\u{10FFFF}]/, "").gsub(/[ \t]{2,}/, " ")
+  normalize_utf8(text).gsub(/[\u{10000}-\u{10FFFF}\u{200D}\u{FE0E}\u{FE0F}\u{0000}]/, "").gsub(/[ \t]{2,}/, " ")
 end
 
 def strip_inline_markdown(text)
-  s = strip_non_bmp_characters(text.dup)
+  s = strip_non_bmp_characters(text)
   s.gsub!(/\[([^\]]+)\]\([^)]+\)/, '\1')
-  s.gsub!(/\*\*([^*]+)\*\*/, '\1')
-  s.gsub!(/__([^_]+)__/, '\1')
-  s.gsub!(/`([^`]+)`/, '\1')
-  s.gsub!(/~~([^~]+)~~/, '\1')
+  s.gsub!(/\*\*([^*\n]+)\*\*/, '\1')
+  s.gsub!(/__([^_\n]+)__/, '\1')
+  s.gsub!(/`([^`\n]+)`/, '\1')
+  s.gsub!(/~~([^~\n]+)~~/, '\1')
+  s.gsub!(/\*([^*\n]+)\*/, '\1')
+  s.gsub!("**", "")
+  s.gsub!("__", "")
+  s.gsub!("~~", "")
+  s.gsub!("`", "")
+  s.gsub!(/[ \t]{2,}/, " ")
   s.strip
 end
 
 def sanitize_markdown_to_testflight(raw, locale: "zh-Hans")
-  text = raw.to_s.gsub("\r\n", "\n").gsub("\r", "\n").strip
+  text = normalize_utf8(raw).gsub("\r\n", "\n").gsub("\r", "\n").strip
   return "" if text.empty?
 
   lines = text.split("\n").map do |line|
     stripped = line.rstrip
     next "" if stripped.empty?
+    next nil if stripped.match?(/\A\s*```/)
     next nil if stripped.match?(/\A(?:-{3,}|\*{3,}|_{3,})\z/)
     next nil if stripped.include?("Generated with [Claude Code]")
 
@@ -65,7 +79,13 @@ def sanitize_markdown_to_testflight(raw, locale: "zh-Hans")
       next item.empty? ? nil : "• #{item}"
     end
 
-    strip_inline_markdown(stripped)
+    if (m = stripped.match(/\A\s*•\s*(.+)\z/))
+      item = strip_inline_markdown(m[1])
+      next item.empty? ? nil : "• #{item}"
+    end
+
+    cleaned_line = strip_inline_markdown(stripped)
+    cleaned_line.empty? ? nil : cleaned_line
   end.compact
 
   collapsed = []
@@ -214,6 +234,97 @@ def generate_notes(version:, build_number:, short_sha:, locale: "zh-Hans", custo
   truncate_utf8_chars(strip_non_bmp_characters(result))
 end
 
+def sanitize_direct_notes(raw, locale: "zh-Hans")
+  cleaned = sanitize_markdown_to_testflight(raw, locale: locale)
+  return "" if cleaned.empty?
+  truncate_utf8_chars(strip_non_bmp_characters(cleaned))
+end
+
+def parse_bilingual_json(raw)
+  text = normalize_utf8(raw).strip
+  return nil unless text.start_with?("{") && text.end_with?("}")
+
+  parsed = JSON.parse(text)
+  return nil unless parsed.is_a?(Hash)
+
+  zh = parsed["zh-Hans"]
+  en = parsed["en-US"]
+  return nil unless zh.is_a?(String) && en.is_a?(String)
+
+  zh = normalize_utf8(zh).strip
+  en = normalize_utf8(en).strip
+  return nil if zh.empty? || en.empty?
+
+  [zh, en]
+rescue JSON::ParserError
+  nil
+end
+
+# Resolves localized TestFlight notes (`zh-Hans` and `en-US`) while preserving full
+# backward compatibility:
+#   1. Both `input_notes` and `input_notes_en` provided -> sanitize directly without adding
+#      a version/commit header.
+#   2. Only `input_notes` provided as a JSON object `{"zh-Hans": "...", "en-US": "..."}` ->
+#      unpack and sanitize both directly without adding a version/commit header.
+#   3. Otherwise -> fall back to `generate_notes` (plain custom notes, release body, or git log).
+def resolve_bilingual_notes(version:, build_number:, short_sha:, input_notes: "", input_notes_en: "", release_body: "", base_sha: nil, commits: nil)
+  raw_zh = normalize_utf8(input_notes).strip
+  raw_en = normalize_utf8(input_notes_en).strip
+
+  if !raw_zh.empty? && !raw_en.empty?
+    zh = sanitize_direct_notes(raw_zh, locale: "zh-Hans")
+    en = sanitize_direct_notes(raw_en, locale: "en-US")
+    return { "zh-Hans" => zh, "en-US" => en } if !zh.empty? && !en.empty?
+  elsif !raw_zh.empty? && raw_en.empty?
+    if (pair = parse_bilingual_json(raw_zh))
+      zh = sanitize_direct_notes(pair[0], locale: "zh-Hans")
+      en = sanitize_direct_notes(pair[1], locale: "en-US")
+      return { "zh-Hans" => zh, "en-US" => en } if !zh.empty? && !en.empty?
+      raw_zh = ""
+    end
+  end
+
+  custom_zh = raw_zh.empty? ? release_body.to_s : raw_zh
+  zh_notes = generate_notes(
+    version: version,
+    build_number: build_number,
+    short_sha: short_sha,
+    locale: "zh-Hans",
+    custom_notes: custom_zh,
+    base_sha: base_sha,
+    commits: commits
+  )
+
+  en_notes = if !raw_en.empty?
+               sanitized_en = sanitize_direct_notes(raw_en, locale: "en-US")
+               if sanitized_en.empty?
+                 generate_notes(
+                   version: version,
+                   build_number: build_number,
+                   short_sha: short_sha,
+                   locale: "en-US",
+                   custom_notes: release_body.to_s,
+                   base_sha: base_sha,
+                   commits: commits
+                 )
+               else
+                 sanitized_en
+               end
+             else
+               generate_notes(
+                 version: version,
+                 build_number: build_number,
+                 short_sha: short_sha,
+                 locale: "en-US",
+                 custom_notes: custom_zh,
+                 base_sha: base_sha,
+                 commits: commits
+               )
+             end
+
+  { "zh-Hans" => zh_notes, "en-US" => en_notes }
+end
+
 def run_git_self_test
   require "tmpdir"
   Dir.mktmpdir("hc-notes-") do |dir|
@@ -293,7 +404,97 @@ def run_self_test
   raise "Length exceeded" if long_cn.length > MAX_CHARS
   raise "Invalid UTF-8" unless long_cn.valid_encoding?
 
-  puts "ci/generate_release_notes.rb self-test passed (grouping, filtering, generic line, cap, git range, markdown, UTF-8)"
+  # Dual explicit bilingual inputs: sanitized directly without version/commit header.
+  dual = resolve_bilingual_notes(
+    version: "0.4.1",
+    build_number: "27010201",
+    short_sha: "abc1234",
+    input_notes: "新增\n- 🚀 **消息同步**更流畅\n- 修复 `启动` 闪烁",
+    input_notes_en: "New\n- 🎉 **Message sync** is faster\n- Fixed `launch` flicker",
+    commits: sample_commits
+  )
+  raise "dual zh should not prepend header" if dual["zh-Hans"].include?("HappyClaw 0.4.1")
+  raise "dual en should not prepend header" if dual["en-US"].include?("HappyClaw 0.4.1")
+  raise "dual zh should not leak commits" if dual["zh-Hans"].include?("monorepo")
+  raise "dual en should not leak commits" if dual["en-US"].include?("monorepo")
+  raise "dual zh emoji/markdown leaked" if dual["zh-Hans"].match?(/[\u{10000}-\u{10FFFF}]/) || dual["zh-Hans"].include?("**") || dual["zh-Hans"].include?("`")
+  raise "dual en emoji/markdown leaked" if dual["en-US"].match?(/[\u{10000}-\u{10FFFF}]/) || dual["en-US"].include?("**") || dual["en-US"].include?("`")
+  raise "dual zh content mismatch: #{dual['zh-Hans'].inspect}" unless dual["zh-Hans"] == "新增\n• 消息同步更流畅\n• 修复 启动 闪烁"
+  raise "dual en content mismatch: #{dual['en-US'].inspect}" unless dual["en-US"] == "New\n• Message sync is faster\n• Fixed launch flicker"
+
+  # Single JSON bilingual input: unpacked and sanitized directly without version/commit header.
+  json_payload = JSON.generate({
+    "zh-Hans" => "• 优化列表滑动体验\n• 修复通知角标异常 🚀",
+    "en-US" => "• Smoother list scrolling\n• Fixed notification badge updates 🎉",
+  })
+  from_json = resolve_bilingual_notes(
+    version: "0.4.1",
+    build_number: "27010201",
+    short_sha: "abc1234",
+    input_notes: json_payload,
+    commits: sample_commits
+  )
+  raise "json zh should not prepend header" if from_json["zh-Hans"].include?("HappyClaw 0.4.1")
+  raise "json en should not prepend header" if from_json["en-US"].include?("HappyClaw 0.4.1")
+  raise "json zh mismatch: #{from_json['zh-Hans'].inspect}" unless from_json["zh-Hans"] == "• 优化列表滑动体验\n• 修复通知角标异常"
+  raise "json en mismatch: #{from_json['en-US'].inspect}" unless from_json["en-US"] == "• Smoother list scrolling\n• Fixed notification badge updates"
+
+  # Truncation for direct bilingual inputs (<= 3800 chars, valid UTF-8).
+  long_dual = resolve_bilingual_notes(
+    version: "0.4.1",
+    build_number: "27010201",
+    short_sha: "abc1234",
+    input_notes: "中" * 4200,
+    input_notes_en: "A" * 4200
+  )
+  raise "long dual zh exceeded" if long_dual["zh-Hans"].length > MAX_CHARS || !long_dual["zh-Hans"].valid_encoding?
+  raise "long dual en exceeded" if long_dual["en-US"].length > MAX_CHARS || !long_dual["en-US"].valid_encoding?
+
+  # Emoji-only JSON payload should fall back cleanly instead of dumping raw JSON.
+  emoji_json = resolve_bilingual_notes(
+    version: "0.4.1",
+    build_number: "27010201",
+    short_sha: "abc1234",
+    input_notes: JSON.generate({ "zh-Hans" => "🚀🚀", "en-US" => "🎉🎉" }),
+    commits: sample_commits
+  )
+  raise "emoji json leaked raw json" if emoji_json["zh-Hans"].include?("zh-Hans") || emoji_json["en-US"].include?("en-US")
+  raise "emoji json should fall back to commit notes" unless emoji_json["zh-Hans"].include?("HappyClaw 0.4.1")
+
+  # Legacy plain-text custom notes and empty inputs preserve original header/commit behavior.
+  legacy_plain = resolve_bilingual_notes(
+    version: "0.4.1",
+    build_number: "27010201",
+    short_sha: "abc1234",
+    input_notes: "Manual release note",
+    commits: sample_commits
+  )
+  raise "legacy plain zh missing header" unless legacy_plain["zh-Hans"].start_with?("HappyClaw 0.4.1（Build 27010201 · abc1234）")
+  raise "legacy plain en missing header" unless legacy_plain["en-US"].start_with?("HappyClaw 0.4.1 (Build 27010201 · abc1234)")
+
+  legacy_empty = resolve_bilingual_notes(
+    version: "0.4.1",
+    build_number: "27010201",
+    short_sha: "abc1234",
+    commits: sample_commits
+  )
+  raise "legacy empty zh missing commits" unless legacy_empty["zh-Hans"].include?("【新增功能】")
+  raise "legacy empty en missing commits" unless legacy_empty["en-US"].include?("[New Features]")
+
+  # ASCII-8BIT env strings (e.g. under LC_ALL=C) must decode cleanly without Encoding::CompatibilityError.
+  ascii_zh = "• 推送通知初始化 🚀".dup.force_encoding(Encoding::ASCII_8BIT)
+  ascii_en = "• Push notifications setup 🎉".dup.force_encoding(Encoding::ASCII_8BIT)
+  from_ascii = resolve_bilingual_notes(
+    version: "0.4.1",
+    build_number: "27010201",
+    short_sha: "abc1234",
+    input_notes: ascii_zh,
+    input_notes_en: ascii_en
+  )
+  raise "ascii-8bit zh mismatch: #{from_ascii['zh-Hans'].inspect}" unless from_ascii["zh-Hans"] == "• 推送通知初始化"
+  raise "ascii-8bit en mismatch: #{from_ascii['en-US'].inspect}" unless from_ascii["en-US"] == "• Push notifications setup"
+
+  puts "ci/generate_release_notes.rb self-test passed (grouping, filtering, generic line, cap, git range, markdown, UTF-8, bilingual)"
 end
 
 if __FILE__ == $PROGRAM_NAME
@@ -302,15 +503,35 @@ if __FILE__ == $PROGRAM_NAME
     exit 0
   end
 
-  locale_idx = ARGV.index("--locale")
-  locale = locale_idx && ARGV[locale_idx + 1] ? ARGV[locale_idx + 1] : ENV.fetch("RELEASE_NOTES_LOCALE", "zh-Hans")
-
   version = ENV.fetch("MARKETING_VERSION", "0.4.0").strip
   build_number = ENV.fetch("BUILD_NUMBER", "").strip
   full_sha = ENV.fetch("GITHUB_SHA", "").strip
   short_sha = full_sha.empty? ? `git rev-parse --short=7 HEAD 2>/dev/null`.strip : full_sha[0, 7]
-  custom_notes = ENV.fetch("CUSTOM_RELEASE_NOTES", "")
   base_sha = ENV.fetch("PREV_RELEASE_SHA", "").strip
+
+  if ARGV.include?("--write-bilingual")
+    resolved = resolve_bilingual_notes(
+      version: version,
+      build_number: build_number,
+      short_sha: short_sha,
+      input_notes: ENV.fetch("INPUT_NOTES", ""),
+      input_notes_en: ENV.fetch("INPUT_NOTES_EN", ""),
+      release_body: ENV.fetch("RELEASE_BODY", ""),
+      base_sha: base_sha.empty? ? nil : base_sha
+    )
+    if (zh_file = ENV["OUTPUT_ZH_FILE"]) && !zh_file.empty?
+      File.write(zh_file, resolved["zh-Hans"], encoding: "UTF-8")
+    end
+    if (en_file = ENV["OUTPUT_EN_FILE"]) && !en_file.empty?
+      File.write(en_file, resolved["en-US"], encoding: "UTF-8")
+    end
+    $stdout.write("#{resolved['zh-Hans']}\n")
+    exit 0
+  end
+
+  locale_idx = ARGV.index("--locale")
+  locale = locale_idx && ARGV[locale_idx + 1] ? ARGV[locale_idx + 1] : ENV.fetch("RELEASE_NOTES_LOCALE", "zh-Hans")
+  custom_notes = ENV.fetch("CUSTOM_RELEASE_NOTES", "")
 
   notes = generate_notes(
     version: version,
