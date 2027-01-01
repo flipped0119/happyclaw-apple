@@ -42,6 +42,25 @@ final class HCSidebarTransientState {
     var sessionRenameDraft = ""
     var agentsSearchText = ""
     var automationsSearchText = ""
+    var queuedFollowUpsCollapsed = false
+    var queuedFollowUpsExpandedIds: Set<String> = []
+    var queuedFollowUpEditingId: String?
+    var queuedFollowUpEditingDraft = ""
+}
+
+/// Lightweight modal-presentation probe box bound to the shell window so Book Posture transitions
+/// can check whether any descendant sheet/editor is currently presented without rebuilding the view tree.
+@MainActor
+final class HCDuoWindowModalProbeBox {
+    #if canImport(UIKit)
+    weak var window: UIWindow?
+
+    var hasActiveModalPresentation: Bool {
+        window?.rootViewController?.presentedViewController != nil
+    }
+    #else
+    var hasActiveModalPresentation: Bool { false }
+    #endif
 }
 
 #if canImport(UIKit)
@@ -49,19 +68,24 @@ final class HCSidebarTransientState {
 /// Zero-size UIKit probe mounting the public iOS 27.1+ `UIHingeInteraction` to observe real-time
 /// foldable hinge status and angle (radians) without interfering with hit-testing or layout.
 struct HCDuoHingeObserverView: UIViewRepresentable {
+    let modalProbe: HCDuoWindowModalProbeBox
     let onChange: @MainActor (HCDuoHingeState) -> Void
 
     func makeUIView(context: Context) -> HingeProbeView {
         let probe = HingeProbeView()
+        probe.modalProbe = modalProbe
         probe.onChange = onChange
         return probe
     }
 
     func updateUIView(_ uiView: HingeProbeView, context: Context) {
+        uiView.modalProbe = modalProbe
         uiView.onChange = onChange
+        modalProbe.window = uiView.window
     }
 
     final class HingeProbeView: UIView {
+        weak var modalProbe: HCDuoWindowModalProbeBox?
         var onChange: @MainActor (HCDuoHingeState) -> Void = { _ in }
         private var lastReported: HCDuoHingeState?
         private var didInstallInteraction = false
@@ -83,6 +107,7 @@ struct HCDuoHingeObserverView: UIViewRepresentable {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
+            modalProbe?.window = window
             if window != nil {
                 installHingeInteractionIfSupported()
             }
@@ -307,6 +332,7 @@ final class HCDuoBookArrangementController: UIArrangementViewController {
 
 /// macOS fallback: no physical hinge sensor.
 struct HCDuoHingeObserverView: View {
+    let modalProbe: HCDuoWindowModalProbeBox
     let onChange: @MainActor (HCDuoHingeState) -> Void
 
     var body: some View {

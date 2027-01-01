@@ -451,23 +451,28 @@ struct SessionsListContentView: View {
                 feedModel.endObserving(observationToken)
             }
             .background {
-                @Bindable var bindableUIState = uiState
-                SessionsListModalsHost(
-                    store: store,
-                    scene: scene,
-                    workspacePendingDelete: $bindableUIState.workspacePendingDelete,
-                    workspacePendingRename: $bindableUIState.workspacePendingRename,
-                    workspaceRenameDraft: $bindableUIState.workspaceRenameDraft,
-                    workspaceForIconPicker: $bindableUIState.workspaceForIconPicker,
-                    workspaceForFiles: $bindableUIState.workspaceForFiles,
-                    settingsWorkspace: $bindableUIState.settingsWorkspace,
-                    sessionPendingDelete: $bindableUIState.sessionPendingDelete,
-                    sessionProtectedFromDelete: $bindableUIState.sessionProtectedFromDelete,
-                    sessionPendingCreateGroup: $bindableUIState.sessionPendingCreateGroup,
-                    newCustomGroupNameDraft: $bindableUIState.newCustomGroupNameDraft,
-                    sessionPendingRename: $bindableUIState.sessionPendingRename,
-                    sessionRenameDraft: $bindableUIState.sessionRenameDraft
-                )
+                // When hosted inside `UnifiedRegularSplitShell`, modals (`WorkspaceFilesBrowserSheet`,
+                // rename alerts, icon picker) are hoisted above the Book Posture branch so unsaved
+                // editor drafts never dismiss across hinge posture changes.
+                if injectedTransientState == nil {
+                    @Bindable var bindableUIState = uiState
+                    SessionsListModalsHost(
+                        store: store,
+                        scene: scene,
+                        workspacePendingDelete: $bindableUIState.workspacePendingDelete,
+                        workspacePendingRename: $bindableUIState.workspacePendingRename,
+                        workspaceRenameDraft: $bindableUIState.workspaceRenameDraft,
+                        workspaceForIconPicker: $bindableUIState.workspaceForIconPicker,
+                        workspaceForFiles: $bindableUIState.workspaceForFiles,
+                        settingsWorkspace: $bindableUIState.settingsWorkspace,
+                        sessionPendingDelete: $bindableUIState.sessionPendingDelete,
+                        sessionProtectedFromDelete: $bindableUIState.sessionProtectedFromDelete,
+                        sessionPendingCreateGroup: $bindableUIState.sessionPendingCreateGroup,
+                        newCustomGroupNameDraft: $bindableUIState.newCustomGroupNameDraft,
+                        sessionPendingRename: $bindableUIState.sessionPendingRename,
+                        sessionRenameDraft: $bindableUIState.sessionRenameDraft
+                    )
+                }
             }
     }
 

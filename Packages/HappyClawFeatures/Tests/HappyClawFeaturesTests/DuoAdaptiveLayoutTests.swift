@@ -206,4 +206,74 @@ struct DuoAdaptiveLayoutTests {
         )
         #expect(repeated.compactPath == [.inbox])
     }
+
+    @Test("Book Posture transitions preserve lifted unsaved editor drafts and defer while modal editors are active")
+    @MainActor
+    func bookPostureTransitionPreservesEditingDraftsAndModalDeferral() {
+        let state = HCSidebarTransientState()
+        state.workspaceRenameDraft = "Renamed Home Draft"
+        state.sessionRenameDraft = "Session Draft Title"
+        state.agentsSearchText = "researcher"
+        state.automationsSearchText = "nightly"
+        state.queuedFollowUpEditingId = "queued-42"
+        state.queuedFollowUpEditingDraft = "Unsaved follow-up edit text"
+
+        let halfOpen = HCDuoHingeState(status: .partiallyOpen, angleRadians: 2.1)
+        let flat = HCDuoHingeState(status: .fullyOpen, angleRadians: .pi)
+
+        // While a modal file editor is open, posture swap defers cleanly without tearing down the modal.
+        let wantsBook = Layout.isBookPosture(posture: .wideRegular, hingeState: halfOpen, forcedBookOverride: false)
+        #expect(wantsBook)
+        var committed = false
+        committed = HCDuoFoldPosturePolicy.resolvedBookPosture(
+            wantsBookPosture: wantsBook,
+            currentBookPosture: committed,
+            hasActiveModalPresentation: true
+        )
+        #expect(!committed)
+
+        // Once the modal closes, posture switches to Book Posture and back to Flat while all lifted drafts survive.
+        committed = HCDuoFoldPosturePolicy.resolvedBookPosture(
+            wantsBookPosture: wantsBook,
+            currentBookPosture: committed,
+            hasActiveModalPresentation: false
+        )
+        #expect(committed)
+        let wantsFlat = Layout.isBookPosture(posture: .wideRegular, hingeState: flat, forcedBookOverride: false)
+        #expect(!wantsFlat)
+        committed = HCDuoFoldPosturePolicy.resolvedBookPosture(
+            wantsBookPosture: wantsFlat,
+            currentBookPosture: committed,
+            hasActiveModalPresentation: false
+        )
+        #expect(!committed)
+
+        #expect(state.workspaceRenameDraft == "Renamed Home Draft")
+        #expect(state.sessionRenameDraft == "Session Draft Title")
+        #expect(state.agentsSearchText == "researcher")
+        #expect(state.automationsSearchText == "nightly")
+        #expect(state.queuedFollowUpEditingId == "queued-42")
+        #expect(state.queuedFollowUpEditingDraft == "Unsaved follow-up edit text")
+    }
+
+    @Test("ShellLayoutMetrics quantizes Book Posture compact crease threshold at 720pt")
+    func shellLayoutMetricsCompactCreaseThreshold() {
+        let narrow = ShellLayoutMetrics.resolve(
+            size: CGSize(width: 680, height: 640),
+            isRegularWidth: true,
+            isiPadOnMac: false,
+            previous: nil
+        )
+        #expect(narrow.usesCompactCreaseInset)
+        #expect(narrow.protectsInspectorSpace)
+
+        let unfoldedDuoLandscape = ShellLayoutMetrics.resolve(
+            size: CGSize(width: 951, height: 669),
+            isRegularWidth: true,
+            isiPadOnMac: false,
+            previous: nil
+        )
+        #expect(!unfoldedDuoLandscape.usesCompactCreaseInset)
+        #expect(unfoldedDuoLandscape.protectsInspectorSpace)
+    }
 }

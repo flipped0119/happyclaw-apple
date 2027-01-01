@@ -15,13 +15,65 @@ struct QueuedFollowUpsPanel: View {
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.hcSidebarTransientState) private var shellTransientState
     let items: [QueuedFollowUp]
     let isKeyboardActive: Bool
 
-    @State private var isCollapsed = false
-    @State private var expandedIds: Set<String> = []
-    @State private var editingId: String?
-    @State private var editingDraft = ""
+    @State private var fallbackIsCollapsed = false
+    @State private var fallbackExpandedIds: Set<String> = []
+    @State private var fallbackEditingId: String?
+    @State private var fallbackEditingDraft = ""
+
+    private var isCollapsed: Bool {
+        get { shellTransientState?.queuedFollowUpsCollapsed ?? fallbackIsCollapsed }
+        nonmutating set {
+            if let shellTransientState {
+                shellTransientState.queuedFollowUpsCollapsed = newValue
+            } else {
+                fallbackIsCollapsed = newValue
+            }
+        }
+    }
+
+    private var expandedIds: Set<String> {
+        get { shellTransientState?.queuedFollowUpsExpandedIds ?? fallbackExpandedIds }
+        nonmutating set {
+            if let shellTransientState {
+                shellTransientState.queuedFollowUpsExpandedIds = newValue
+            } else {
+                fallbackExpandedIds = newValue
+            }
+        }
+    }
+
+    private var editingId: String? {
+        get { shellTransientState?.queuedFollowUpEditingId ?? fallbackEditingId }
+        nonmutating set {
+            if let shellTransientState {
+                shellTransientState.queuedFollowUpEditingId = newValue
+            } else {
+                fallbackEditingId = newValue
+            }
+        }
+    }
+
+    private var editingDraft: String {
+        get { shellTransientState?.queuedFollowUpEditingDraft ?? fallbackEditingDraft }
+        nonmutating set {
+            if let shellTransientState {
+                shellTransientState.queuedFollowUpEditingDraft = newValue
+            } else {
+                fallbackEditingDraft = newValue
+            }
+        }
+    }
+
+    private var editingDraftBinding: Binding<String> {
+        Binding(
+            get: { editingDraft },
+            set: { editingDraft = $0 }
+        )
+    }
 
     private var hasExpandedOrEditingItem: Bool {
         editingId != nil || items.contains(where: { expandedIds.contains($0.id) })
@@ -148,7 +200,7 @@ struct QueuedFollowUpsPanel: View {
 
                     if isEditing {
                         VStack(alignment: .leading, spacing: 6) {
-                            TextField("编辑排队消息…", text: $editingDraft, axis: .vertical)
+                            TextField("编辑排队消息…", text: editingDraftBinding, axis: .vertical)
                                 .disabled(isActing)
                                 .font(.subheadline)
                                 .foregroundStyle(palette.textPrimary)

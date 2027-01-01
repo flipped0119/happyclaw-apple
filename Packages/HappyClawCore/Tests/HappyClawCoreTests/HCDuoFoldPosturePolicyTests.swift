@@ -301,4 +301,39 @@ struct HCDuoFoldPosturePolicyTests {
         #expect(narrowInsets.primaryTrailing == HCDuoFoldPosturePolicy.compactCreaseInset)
         #expect(narrowInsets.secondaryLeading == HCDuoFoldPosturePolicy.compactCreaseInset)
     }
+
+    @Test("Book Posture container swap defers while a modal editor is presented and reconciles upon dismissal")
+    func bookPostureDefersDuringActiveModalPresentation() {
+        // Active modal editor holds current flat posture when hinge enters half-open.
+        #expect(
+            !HCDuoFoldPosturePolicy.resolvedBookPosture(
+                wantsBookPosture: true,
+                currentBookPosture: false,
+                hasActiveModalPresentation: true
+            )
+        )
+        // Active modal editor holds current Book Posture when hinge unfolds flat.
+        #expect(
+            HCDuoFoldPosturePolicy.resolvedBookPosture(
+                wantsBookPosture: false,
+                currentBookPosture: true,
+                hasActiveModalPresentation: true
+            )
+        )
+        // Once modal dismisses, posture reconciles immediately to the desired hinge state.
+        #expect(
+            HCDuoFoldPosturePolicy.resolvedBookPosture(
+                wantsBookPosture: true,
+                currentBookPosture: false,
+                hasActiveModalPresentation: false
+            )
+        )
+        #expect(
+            !HCDuoFoldPosturePolicy.resolvedBookPosture(
+                wantsBookPosture: false,
+                currentBookPosture: true,
+                hasActiveModalPresentation: false
+            )
+        )
+    }
 }

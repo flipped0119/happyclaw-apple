@@ -15,6 +15,7 @@ struct ChatFeatureView: View {
     @Environment(\.hcPalette) var palette
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.hcToolbarVerticalEdge) var toolbarVerticalEdge
+    @Environment(\.hcSidebarTransientState) var shellTransientState
     #if canImport(UIKit)
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
     #endif
@@ -250,44 +251,59 @@ struct ChatFeatureView: View {
         #endif
 
         // Mac: plain toolbar glyphs like Mail and NetNewsWire, not one large glass capsule.
-        applyingChatToolbar(to: baseContent)
-        .task { await store.loadChatSkillsIfNeeded() }
-        #if canImport(UIKit) && canImport(SafariServices)
-        .sheet(item: $bindableScene.presentedWebPage) { page in
-            HCSafariView(url: page.url).ignoresSafeArea(edges: .bottom)
-        }
-        #endif
-        .sheet(item: Binding<WorkspaceGroup?>(
-            get: { scene.showWorkspaceFilesSheet ? scene.selectedWorkspace : nil },
-            set: {
-                if $0 == nil {
-                    scene.showWorkspaceFilesSheet = false
-                    scene.pendingFilesBrowserSubpath = ""
+        applyingChatShellSheetsIfNeeded(
+            to: applyingChatToolbar(to: baseContent)
+                .task { await store.loadChatSkillsIfNeeded() }
+        )
+    }
+
+    @ViewBuilder
+    private func applyingChatShellSheetsIfNeeded<V: View>(to view: V) -> some View {
+        // When hosted inside `UnifiedRegularSplitShell`, these scene-driven sheets (notably
+        // `WorkspaceFilesBrowserSheet` with unsaved file drafts) are presented above the
+        // Book Posture branch so hinge transitions never dismiss active editor sessions.
+        if shellTransientState != nil {
+            view
+        } else {
+            @Bindable var bindableScene = scene
+            view
+                #if canImport(UIKit) && canImport(SafariServices)
+                .sheet(item: $bindableScene.presentedWebPage) { page in
+                    HCSafariView(url: page.url).ignoresSafeArea(edges: .bottom)
                 }
-            }
-        )) { ws in
-            WorkspaceFilesBrowserSheet(
-                workspace: ws,
-                sessionId: scene.selectedSessionId,
-                initialSubpath: scene.pendingFilesBrowserSubpath
-            )
-        }
-        .sheet(item: $bindableScene.backgroundTasksSheet) { request in
-            BackgroundTasksSheetView(request: request)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-                .hcAdaptiveSheetFrame(minWidth: 520, idealWidth: 620, minHeight: 460, idealHeight: 640)
-        }
-        .sheet(isPresented: $bindableScene.showQuickSwitcher, onDismiss: {
-            if let jid = store.deferredSessionCreationWorkspaceJid {
-                store.deferredSessionCreationWorkspaceJid = nil
-                scene.newSessionWorkspaceJid = jid
-            }
-        }) {
-            QuickWorkspaceSwitcherSheet()
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-                .hcAdaptiveSheetFrame(minWidth: 460, idealWidth: 520, minHeight: 440, idealHeight: 560)
+                #endif
+                .sheet(item: Binding<WorkspaceGroup?>(
+                    get: { scene.showWorkspaceFilesSheet ? scene.selectedWorkspace : nil },
+                    set: {
+                        if $0 == nil {
+                            scene.showWorkspaceFilesSheet = false
+                            scene.pendingFilesBrowserSubpath = ""
+                        }
+                    }
+                )) { ws in
+                    WorkspaceFilesBrowserSheet(
+                        workspace: ws,
+                        sessionId: scene.selectedSessionId,
+                        initialSubpath: scene.pendingFilesBrowserSubpath
+                    )
+                }
+                .sheet(item: $bindableScene.backgroundTasksSheet) { request in
+                    BackgroundTasksSheetView(request: request)
+                        .presentationDetents([.medium, .large])
+                        .presentationDragIndicator(.visible)
+                        .hcAdaptiveSheetFrame(minWidth: 520, idealWidth: 620, minHeight: 460, idealHeight: 640)
+                }
+                .sheet(isPresented: $bindableScene.showQuickSwitcher, onDismiss: {
+                    if let jid = store.deferredSessionCreationWorkspaceJid {
+                        store.deferredSessionCreationWorkspaceJid = nil
+                        scene.newSessionWorkspaceJid = jid
+                    }
+                }) {
+                    QuickWorkspaceSwitcherSheet()
+                        .presentationDetents([.medium, .large])
+                        .presentationDragIndicator(.visible)
+                        .hcAdaptiveSheetFrame(minWidth: 460, idealWidth: 520, minHeight: 440, idealHeight: 560)
+                }
         }
     }
 

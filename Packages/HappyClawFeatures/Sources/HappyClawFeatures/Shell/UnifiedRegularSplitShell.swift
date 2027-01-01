@@ -85,10 +85,13 @@ struct UnifiedRegularSplitShell: View {
     @State private var lastDetailSection: AppTab = .chat
     @State private var sectionHistory: HCSectionKeepAlivePolicy?
     @State private var duoHingeState: HCDuoHingeState = .unavailable
+    @State private var committedBookPosture = false
     @State private var activeFoldBlurRadius: CGFloat = 0
     @State private var foldBlurSettleTask: Task<Void, Never>?
+    @State private var bookPostureReconcileTask: Task<Void, Never>?
     @State private var interactiveSidebarWidth: CGFloat?
     @State private var sidebarTransientState = HCSidebarTransientState()
+    @State private var modalProbe = HCDuoWindowModalProbeBox()
     /// Launch arguments apply once per process.
     @MainActor private static var didApplyLaunchArgs = false
 
@@ -105,11 +108,15 @@ struct UnifiedRegularSplitShell: View {
         HCShellChromePolicy.regularDetailSection(for: scene.selectedTab, lastDetailSection: lastDetailSection)
     }
 
-    private var isBookPosture: Bool {
+    private var wantsBookPosture: Bool {
         HCDuoAdaptiveLayoutPolicy.isBookPosture(
             posture: layoutMetrics.posture,
             hingeState: duoHingeState
         )
+    }
+
+    private var isBookPosture: Bool {
+        committedBookPosture
     }
 
     private var effectiveSidebarIdealWidth: CGFloat {
@@ -157,14 +164,72 @@ struct UnifiedRegularSplitShell: View {
         .blur(radius: (reduceMotion || reduceTransparency) ? 0 : activeFoldBlurRadius)
         .animation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion), value: activeFoldBlurRadius)
         .background {
-            HCDuoHingeObserverView { next in
+            HCDuoHingeObserverView(modalProbe: modalProbe) { next in
                 handleHingeStateChange(next)
             }
             .accessibilityHidden(true)
         }
+        .background {
+            // Hoist sidebar modals (`WorkspaceFilesBrowserSheet` + unsaved file drafts, rename alerts,
+            // icon picker) above the Book Posture branch so hinge transitions never dismiss them.
+            @Bindable var bindableSidebarState = sidebarTransientState
+            SessionsListModalsHost(
+                store: store,
+                scene: scene,
+                workspacePendingDelete: $bindableSidebarState.workspacePendingDelete,
+                workspacePendingRename: $bindableSidebarState.workspacePendingRename,
+                workspaceRenameDraft: $bindableSidebarState.workspaceRenameDraft,
+                workspaceForIconPicker: $bindableSidebarState.workspaceForIconPicker,
+                workspaceForFiles: $bindableSidebarState.workspaceForFiles,
+                settingsWorkspace: $bindableSidebarState.settingsWorkspace,
+                sessionPendingDelete: $bindableSidebarState.sessionPendingDelete,
+                sessionProtectedFromDelete: $bindableSidebarState.sessionProtectedFromDelete,
+                sessionPendingCreateGroup: $bindableSidebarState.sessionPendingCreateGroup,
+                newCustomGroupNameDraft: $bindableSidebarState.newCustomGroupNameDraft,
+                sessionPendingRename: $bindableSidebarState.sessionPendingRename,
+                sessionRenameDraft: $bindableSidebarState.sessionRenameDraft
+            )
+        }
         .environment(\.hcDuoHingeState, duoHingeState)
         .environment(\.hcSidebarTransientState, sidebarTransientState)
         .trackSectionHistory(policy, history: $sectionHistory)
+        #if canImport(UIKit) && canImport(SafariServices)
+        .sheet(item: $bindableScene.presentedWebPage) { page in
+            HCSafariView(url: page.url).ignoresSafeArea(edges: .bottom)
+        }
+        #endif
+        .sheet(item: Binding<WorkspaceGroup?>(
+            get: { scene.showWorkspaceFilesSheet ? scene.selectedWorkspace : nil },
+            set: {
+                if $0 == nil {
+                    scene.showWorkspaceFilesSheet = false
+                    scene.pendingFilesBrowserSubpath = ""
+                }
+            }
+        )) { ws in
+            WorkspaceFilesBrowserSheet(
+                workspace: ws,
+                sessionId: scene.selectedSessionId,
+                initialSubpath: scene.pendingFilesBrowserSubpath
+            )
+        }
+        .sheet(item: $bindableScene.backgroundTasksSheet) { request in
+            BackgroundTasksSheetView(request: request)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .hcAdaptiveSheetFrame(minWidth: 520, idealWidth: 620, minHeight: 460, idealHeight: 640)
+        }
+        .sheet(isPresented: $bindableScene.showQuickSwitcher, onDismiss: {
+            if let jid = store.deferredSessionCreationWorkspaceJid {
+                store.deferredSessionCreationWorkspaceJid = nil
+                scene.newSessionWorkspaceJid = jid
+            }
+        }) {
+            QuickWorkspaceSwitcherSheet()
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .hcAdaptiveSheetFrame(minWidth: 460, idealWidth: 520, minHeight: 440, idealHeight: 560)
+        }
         .sheet(isPresented: $bindableScene.settingsSheetPresented) {
             PlatformHubView(
                 isEmbeddedInSheet: true,
@@ -188,6 +253,10 @@ struct UnifiedRegularSplitShell: View {
             scene.seedSelectionSynchronouslyIfPossible()
             reconcileSelectedTabForRegular(from: scene.selectedTab, to: scene.selectedTab)
             enforceInspectorSidebarProtectionIfNeeded()
+            reconcileBookPosture()
+        }
+        .onChange(of: wantsBookPosture, initial: true) { _, _ in
+            reconcileBookPosture()
         }
         .onChange(of: scene.selectedTab) { oldTab, newTab in
             reconcileSelectedTabForRegular(from: oldTab, to: newTab)
@@ -241,6 +310,8 @@ struct UnifiedRegularSplitShell: View {
         .onDisappear {
             foldBlurSettleTask?.cancel()
             foldBlurSettleTask = nil
+            bookPostureReconcileTask?.cancel()
+            bookPostureReconcileTask = nil
             activeFoldBlurRadius = 0
         }
     }
@@ -406,6 +477,7 @@ struct UnifiedRegularSplitShell: View {
 
     private func handleHingeStateChange(_ next: HCDuoHingeState) {
         duoHingeState = next
+        reconcileBookPosture()
         let targetBlur = HCDuoAdaptiveLayoutPolicy.foldTransitionBlurRadius(
             hingeState: next,
             reduceMotion: reduceMotion,
@@ -423,6 +495,46 @@ struct UnifiedRegularSplitShell: View {
             }
             activeFoldBlurRadius = 0
             foldBlurSettleTask = nil
+        }
+    }
+
+    private func reconcileBookPosture() {
+        let desired = wantsBookPosture
+        let next = HCDuoFoldPosturePolicy.resolvedBookPosture(
+            wantsBookPosture: desired,
+            currentBookPosture: committedBookPosture,
+            hasActiveModalPresentation: modalProbe.hasActiveModalPresentation
+        )
+        if committedBookPosture != next {
+            committedBookPosture = next
+        }
+        if committedBookPosture == desired {
+            bookPostureReconcileTask?.cancel()
+            bookPostureReconcileTask = nil
+            return
+        }
+        guard bookPostureReconcileTask == nil else { return }
+        bookPostureReconcileTask = Task { @MainActor in
+            defer { bookPostureReconcileTask = nil }
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .milliseconds(250))
+                } catch {
+                    return
+                }
+                let latestDesired = wantsBookPosture
+                let resolved = HCDuoFoldPosturePolicy.resolvedBookPosture(
+                    wantsBookPosture: latestDesired,
+                    currentBookPosture: committedBookPosture,
+                    hasActiveModalPresentation: modalProbe.hasActiveModalPresentation
+                )
+                if committedBookPosture != resolved {
+                    committedBookPosture = resolved
+                }
+                if committedBookPosture == latestDesired {
+                    return
+                }
+            }
         }
     }
 

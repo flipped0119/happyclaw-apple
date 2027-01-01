@@ -177,4 +177,15 @@ public enum HCDuoFoldPosturePolicy: Sendable {
             : compactCreaseInset
         return HCDuoCreaseInsets(primaryTrailing: inset, secondaryLeading: inset)
     }
+
+    /// Defers Book Posture container swaps while an active modal presentation (such as a file
+    /// preview editor or full-page composer sheet) is mounted below the posture branch, preventing
+    /// incidental hinge adjustments from forcibly dismissing unsaved edits.
+    public static func resolvedBookPosture(
+        wantsBookPosture: Bool,
+        currentBookPosture: Bool,
+        hasActiveModalPresentation: Bool
+    ) -> Bool {
+        hasActiveModalPresentation ? currentBookPosture : wantsBookPosture
+    }
 }
