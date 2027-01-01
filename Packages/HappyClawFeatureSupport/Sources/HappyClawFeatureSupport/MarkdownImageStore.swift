@@ -204,7 +204,20 @@ public final class MarkdownImageStore {
     public func waiterCount(forRemote url: URL) -> Int { inFlight[Self.remoteCacheKey(url)]?.waiters.count ?? 0 }
     #endif
     public private(set) var resetGeneration: UInt64 = 0
-    public func decoded(forKey key: String) -> Decoded? { decodedCache.object(forKey: key as NSString) }
+    public func decoded(forKey key: String) -> Decoded? {
+        guard let hit = decodedCache.object(forKey: key as NSString) else { return nil }
+        if var slot = fingerprintByDecodedKey[key] {
+            decodedFingerprintClock &+= 1
+            let tick = decodedFingerprintClock
+            slot.used = tick
+            fingerprintByDecodedKey[key] = slot
+            if var bucket = decodedKeysByFingerprint[slot.fingerprint] {
+                bucket.used = tick
+                decodedKeysByFingerprint[slot.fingerprint] = bucket
+            }
+        }
+        return hit
+    }
     public func evictDecoded(forKey key: String) {
         decodedCache.removeObject(forKey: key as NSString)
         if let entry = fingerprintByDecodedKey.removeValue(forKey: key), var bucket = decodedKeysByFingerprint[entry.fingerprint] {
@@ -253,6 +266,7 @@ public final class MarkdownImageStore {
             let staleSlots = fingerprintByDecodedKey.sorted { $0.value.used < $1.value.used }.prefix(dropSlots)
             for (oldKey, oldSlot) in staleSlots {
                 fingerprintByDecodedKey.removeValue(forKey: oldKey)
+                decodedCache.removeObject(forKey: oldKey as NSString)
                 if var bucket = decodedKeysByFingerprint[oldSlot.fingerprint] {
                     bucket.keys.remove(oldKey)
                     if bucket.keys.isEmpty {
@@ -276,6 +290,7 @@ public final class MarkdownImageStore {
                     decodedKeysByFingerprint.removeValue(forKey: oldFP)
                     for oldKey in oldEntry.keys where fingerprintByDecodedKey[oldKey]?.fingerprint == oldFP {
                         fingerprintByDecodedKey.removeValue(forKey: oldKey)
+                        decodedCache.removeObject(forKey: oldKey as NSString)
                     }
                 }
             }

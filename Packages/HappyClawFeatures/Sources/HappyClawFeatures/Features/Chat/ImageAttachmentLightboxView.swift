@@ -252,6 +252,8 @@ struct ImageAttachmentLightboxView: View {
                 if hasOriginal, originalRawData?.count != data.count { return }
                 if let hiRes, (hiRes.cgImage.width > baseW || hiRes.cgImage.height > baseH) {
                     sharpenedImage = hiRes
+                } else {
+                    sharpenedImage = nil
                 }
                 sharpenedSourceSignature = sig
             } else if sharpenedImage != nil || sharpenedSourceSignature != nil {
@@ -326,6 +328,8 @@ struct ImageAttachmentLightboxView: View {
                         ChatImageMemoryCache.shared.store(bitmap.cgImage, forKey: originalKey, byteCost: bitmap.cgImage.bytesPerRow * bitmap.cgImage.height)
                     }
                     originalImage = bitmap
+                    sharpenedImage = nil
+                    sharpenedSourceSignature = nil
                 }
                 originalRawData = data
                 isAnimated = decoded.1

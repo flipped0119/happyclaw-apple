@@ -25,7 +25,7 @@ extension MarkdownProseText {
                 case let .images(imageBlocks):
                     MarkdownImageGalleryView(blocks: imageBlocks)
                         .equatable()
-                case let .block(.blockquote(id, text)):
+                case let .block(.blockquote(id, text)) where MarkdownBlockView.isSealed(.blockquote(id: id, text: text), lastID: lastID, isStreaming: isStreaming):
                     HCNativeQuote(
                         block: .blockquote(id: id, text: text),
                         allowSelection: allowSelection,

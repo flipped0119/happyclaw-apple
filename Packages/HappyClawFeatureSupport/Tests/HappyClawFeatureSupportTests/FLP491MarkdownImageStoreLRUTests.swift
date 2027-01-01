@@ -1,5 +1,7 @@
 import CoreGraphics
 import Foundation
+import HappyClawKit
+import HappyClawSession
 import ImageIO
 import Testing
 @testable import HappyClawFeatureSupport
@@ -77,7 +79,8 @@ struct FLP491MarkdownImageStoreLRUTests {
         store.evictDecoded(forKey: "slot-\(total - 1)")
         #expect(store.decodedFingerprintCount == beforeEvict - 1)
 
-        // Identical bytes loaded under hundreds of distinct slots also stay bounded by decodedSlotLimit.
+        // Identical bytes loaded under hundreds of distinct slots also stay bounded by decodedSlotLimit,
+        // and pruned slots are evicted from decodedCache together with their reverse mappings.
         let repeatedStore = MarkdownImageStore()
         let sharedBytes = Data("same-bytes-every-slot".utf8)
         for i in 0 ..< (MarkdownImageStore.decodedSlotLimit + 90) {
@@ -91,5 +94,33 @@ struct FLP491MarkdownImageStoreLRUTests {
         }
         #expect(repeatedStore.decodedFingerprintCount == 1)
         #expect(repeatedStore.decodedSlotMappingCount <= MarkdownImageStore.decodedSlotLimit)
+        // Oldest pruned slot was evicted from decodedCache in lockstep with its mapping.
+        #expect(repeatedStore.decoded(forKey: "repeated-slot-0") == nil)
+        #expect(repeatedStore.decoded(forKey: "repeated-slot-\(MarkdownImageStore.decodedSlotLimit + 89)") != nil)
+    }
+
+    @Test("No-store workspace response evicts previously cached decoded bitmaps")
+    @MainActor
+    func noStoreWorkspaceResponseEvictsPreviouslyCachedDecodedBitmap() async throws {
+        let bitmap = try Self.makeBitmap()
+        let payload = Data("sensitive-no-store-image".utf8)
+        let store = MarkdownImageStore()
+        let prepared = MarkdownImageStore.Decoded.makeOffMain(data: payload, bitmap: bitmap)
+        store.storeDecoded(prepared, forKey: "slot-no-store")
+        #expect(store.decoded(forKey: "slot-no-store") != nil)
+
+        let client = HappyClawAPIClient(baseURL: try #require(URL(string: "https://example.com")))
+        let workspace = MarkdownImageStore.WorkspaceContext(
+            client: client,
+            workspaceJid: "web:w1",
+            sessionId: "s1",
+            cachedDownload: { _, _, _ in
+                MarkdownImageStore.CachedDownloadResult(data: payload, cacheable: false)
+            }
+        )
+        let scope = AccountTaskScope()
+        let result = await store.loadWithPolicy(.workspace("secret.png"), workspace: workspace, scope: scope)
+        #expect(result?.cacheable == false)
+        #expect(store.decoded(forKey: "slot-no-store") == nil)
     }
 }

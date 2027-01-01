@@ -104,6 +104,21 @@ final class ChatImageGalleryModel {
         statesByID.removeAll()
     }
 
+    #if DEBUG
+    func setTestStateForSharpening(
+        id: String,
+        thumbnail: ChatBitmap?,
+        full: ChatBitmap?,
+        fullData: Data?
+    ) {
+        var state = statesByID[id] ?? ChatImageGalleryPageState()
+        state.thumbnailBitmap = thumbnail
+        state.fullBitmap = full
+        state.fullData = fullData
+        statesByID[id] = state
+    }
+    #endif
+
     func releaseSharpenedBitmap(for itemID: String) {
         if statesByID[itemID]?.sharpenedBitmap != nil || statesByID[itemID]?.sharpenedSourceSignature != nil {
             statesByID[itemID]?.sharpenedBitmap = nil
@@ -154,6 +169,9 @@ final class ChatImageGalleryModel {
             statesByID[id]?.sharpenedBitmap = hiRes
             statesByID[id]?.sharpenedSourceSignature = signature
         } else {
+            // Replacement decode produced no improvement over `fullBitmap`: clear any superseded
+            // thumbnail-derived sharpened bitmap so `displayedBitmap` shows the true original.
+            statesByID[id]?.sharpenedBitmap = nil
             statesByID[id]?.sharpenedSourceSignature = signature
         }
     }
@@ -294,6 +312,8 @@ final class ChatImageGalleryModel {
                 )
             }
             latest.fullBitmap = bitmap
+            latest.sharpenedBitmap = nil
+            latest.sharpenedSourceSignature = nil
         }
         latest.fullData = data
         latest.isAnimated = decoded.1

@@ -249,4 +249,22 @@ struct HCStreamPacerTests {
         driver.finish(at: 52.20)
         #expect(!pacer.isMonitoringRunLoop)
     }
+
+    @Test("HCStreamingInkRevealPolicy bounds animated tail to tailCharacterSpan and settles oversized bursts immediately")
+    func streamingInkPolicyBoundsPerFrameWork() {
+        // Normal incremental delta -> strictly capped at tailCharacterSpan (20 chars).
+        let range = HCStreamingInkRevealPolicy.fadeTailRange(
+            totalUTF16Length: 180,
+            previousUTF16Length: 120,
+            progress: 0.25
+        )
+        #expect(range == NSRange(location: 160, length: HCStreamingInkRevealPolicy.tailCharacterSpan))
+
+        // Oversized burst (> maxAnimatedDeltaUTF16) settles immediately with no per-frame fade.
+        #expect(HCStreamingInkRevealPolicy.shouldSettleImmediately(totalUTF16Length: 2_000, previousUTF16Length: 100))
+        #expect(HCStreamingInkRevealPolicy.fadeTailRange(totalUTF16Length: 2_000, previousUTF16Length: 100, progress: 0.1) == nil)
+
+        // Settled progress (1.0) returns nil.
+        #expect(HCStreamingInkRevealPolicy.fadeTailRange(totalUTF16Length: 100, previousUTF16Length: 90, progress: 1.0) == nil)
+    }
 }

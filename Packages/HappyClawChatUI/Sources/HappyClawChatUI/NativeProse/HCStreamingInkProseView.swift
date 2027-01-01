@@ -1,15 +1,13 @@
-#if canImport(UIKit)
 import CoreGraphics
-import HappyClawCore
-import HappyClawDesignSystem
-import QuartzCore
-import SwiftUI
-import UIKit
+import Foundation
 
 /// Pure ink-fade frontier policy for streaming native prose (Alma `ProseFlow` / `StreamTail` parity).
 public enum HCStreamingInkRevealPolicy {
-    /// Number of trailing characters over which the ink opacity gradient settles (`0.18 -> 1.0`).
+    /// Maximum number of trailing UTF-16 code units faded per display-link frame (`0.18 -> 1.0`).
     public static let tailCharacterSpan: Int = 20
+    /// Oversized bursts (e.g. reconnect snapshots or >32KB batch jumps) settle immediately without
+    /// per-frame attributed-string alpha animation so long replies stay cheap.
+    public static let maxAnimatedDeltaUTF16: Int = 256
     /// Duration (seconds) for newly arrived ink to settle to full opacity after the last delta.
     public static let settleDuration: TimeInterval = 0.24
     /// Minimum alpha at the leading edge of freshly arrived characters.
@@ -21,15 +19,27 @@ public enum HCStreamingInkRevealPolicy {
         return CGFloat(min(1.0, elapsed / settleDuration))
     }
 
-    /// Computes the trailing character range that should fade in, or `nil` once settled.
+    /// True when a delta growth should settle immediately instead of running ink-fade frames.
+    public nonisolated static func shouldSettleImmediately(
+        totalUTF16Length: Int,
+        previousUTF16Length: Int
+    ) -> Bool {
+        let newlyAdded = totalUTF16Length - previousUTF16Length
+        return previousUTF16Length <= 0 || newlyAdded <= 0 || newlyAdded > maxAnimatedDeltaUTF16
+    }
+
+    /// Computes the strictly bounded trailing character range (`<= tailCharacterSpan`) that should
+    /// fade in, or `nil` once settled or when the burst exceeds `maxAnimatedDeltaUTF16`.
     public nonisolated static func fadeTailRange(
         totalUTF16Length: Int,
         previousUTF16Length: Int,
         progress: CGFloat
     ) -> NSRange? {
         guard totalUTF16Length > 0, progress < 1.0 else { return nil }
-        let newlyAdded = max(0, totalUTF16Length - max(0, previousUTF16Length))
-        let span = min(totalUTF16Length, max(newlyAdded, tailCharacterSpan))
+        guard !shouldSettleImmediately(totalUTF16Length: totalUTF16Length, previousUTF16Length: previousUTF16Length) else {
+            return nil
+        }
+        let span = min(totalUTF16Length, tailCharacterSpan)
         guard span > 0 else { return nil }
         return NSRange(location: totalUTF16Length - span, length: span)
     }
@@ -43,6 +53,13 @@ public enum HCStreamingInkRevealPolicy {
         return min(1.0, max(edgeAlpha, raw))
     }
 }
+
+#if canImport(UIKit)
+import HappyClawCore
+import HappyClawDesignSystem
+import QuartzCore
+import SwiftUI
+import UIKit
 
 /// Draws the currently streaming open Markdown prose block natively with a smooth CoreGraphics
 /// ink-settling frontier over newly arrived characters. Rebuilds `NSAttributedString` only when
@@ -120,7 +137,10 @@ public final class HCStreamingInkUIView: UIView, UIGestureRecognizerDelegate {
         hasInlineCode = HCNativeInlineCodeBackgroundRenderer.containsInlineCode(in: attributed)
         cachedInlinePills = nil
 
-        if reduceMotion || attributed.length <= oldLength || oldLength == 0 {
+        if reduceMotion || HCStreamingInkRevealPolicy.shouldSettleImmediately(
+            totalUTF16Length: attributed.length,
+            previousUTF16Length: oldLength
+        ) {
             previousLength = attributed.length
             displayText = attributed
             stopDisplayLink()
