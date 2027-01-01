@@ -711,6 +711,111 @@ class AuditRegressionTest
     assert_includes opus_gate, '.github/workflows/ios-ci.yml'
     assert_includes opus_gate, 'ci/check_baseline_monotonicity.py'
   end
+
+  def test_release_notes_legacy_revision_compatibility
+    require 'fileutils'
+    require 'open3'
+    require 'tmpdir'
+
+    root = File.expand_path('..', __dir__)
+    release = YAML.load_file(File.join(root, '.github/workflows/release.yml'))
+    target_steps = {
+      'testflight' => 'Format structured TestFlight release notes',
+      'mac-testflight' => 'Format TestFlight release notes (same rules as iOS)',
+    }
+
+    new_generator_src = File.read(File.join(root, 'ci/generate_release_notes.rb'))
+    legacy_generator_src = <<~'RUBY'
+      #!/usr/bin/env ruby
+      locale_idx = ARGV.index("--locale")
+      locale = locale_idx && ARGV[locale_idx + 1] ? ARGV[locale_idx + 1] : "zh-Hans"
+      notes = "Legacy #{locale}: #{ENV.fetch('CUSTOM_RELEASE_NOTES', '')}"
+      File.write(ENV["OUTPUT_FILE"], notes) if ENV["OUTPUT_FILE"] && !ENV["OUTPUT_FILE"].empty?
+      puts notes
+    RUBY
+
+    target_steps.each do |job_name, step_name|
+      steps = release.dig('jobs', job_name, 'steps') || []
+      step = steps.find { |s| s['name'] == step_name }
+      assert(!step.nil?, "release.yml job #{job_name} missing step #{step_name.inspect}")
+      assert_equal '${{ github.sha }}', step.dig('env', 'WORKFLOW_SHA')
+
+      run_script = step['run'].to_s
+      assert_includes run_script, 'git show "${WORKFLOW_SHA}:ci/generate_release_notes.rb"'
+      assert_includes run_script, 'OUTPUT_FILE="${notes_zh_file}"'
+      assert_includes run_script, 'OUTPUT_FILE="${notes_en_file}"'
+
+      Dir.mktmpdir("hc-release-notes-compat-#{job_name}-") do |dir|
+        repo = File.join(dir, 'repo')
+        runner_temp = File.join(dir, 'runner_temp')
+        FileUtils.mkdir_p(File.join(repo, 'ci'))
+        FileUtils.mkdir_p(runner_temp)
+
+        git = ->(*args) do
+          out, status = Open3.capture2e('git', '-C', repo, *args)
+          raise "git #{args.join(' ')} failed: #{out}" unless status.success?
+          out.strip
+        end
+        git.call('init', '-q', '-b', 'main')
+        git.call('config', 'user.email', 'test@example.invalid')
+        git.call('config', 'user.name', 'test')
+        git.call('config', 'commit.gpgsign', 'false')
+
+        File.write(File.join(repo, 'ci/generate_release_notes.rb'), legacy_generator_src)
+        git.call('add', 'ci/generate_release_notes.rb')
+        git.call('commit', '-q', '-m', 'feat: legacy generator baseline')
+        legacy_sha = git.call('rev-parse', 'HEAD')
+
+        File.write(File.join(repo, 'ci/generate_release_notes.rb'), new_generator_src)
+        git.call('add', 'ci/generate_release_notes.rb')
+        git.call('commit', '-q', '-m', 'feat(ci): add bilingual generator')
+        workflow_sha = git.call('rev-parse', 'HEAD')
+
+        # Simulate checking out an older ref that still has the legacy generator.
+        git.call('checkout', '-q', legacy_sha)
+
+        base_env = {
+          'GITHUB_REF_TYPE' => 'branch',
+          'GITHUB_REF_NAME' => 'main',
+          'GITHUB_REPOSITORY' => 'flipped0119/happyclaw-apple',
+          'RUNNER_TEMP' => runner_temp,
+          'MARKETING_VERSION' => '0.4.1',
+          'BUILD_NUMBER' => '101',
+          'HAS_PREEXISTING_RELEASE' => 'false',
+        }
+
+        # Case 1: WORKFLOW_SHA is available -> uses workflow revision's bilingual generator.
+        gh_env_1 = File.join(dir, 'github_env_1')
+        File.write(gh_env_1, '')
+        env_1 = base_env.merge(
+          'GITHUB_ENV' => gh_env_1,
+          'WORKFLOW_SHA' => workflow_sha,
+          'INPUT_NOTES' => '中文测试说明',
+          'INPUT_NOTES_EN' => 'English test notes'
+        )
+        out_1, status_1 = Open3.capture2e(env_1, 'bash', '-c', run_script, chdir: repo)
+        assert(status_1.success?, "#{job_name} workflow-sha bilingual fallback failed: #{out_1}")
+        assert_equal '中文测试说明', File.read(File.join(runner_temp, 'release-notes-zh-Hans.txt')).strip
+        assert_equal 'English test notes', File.read(File.join(runner_temp, 'release-notes-en-US.txt')).strip
+
+        # Case 2: WORKFLOW_SHA unavailable -> falls back to legacy --locale + OUTPUT_FILE interface.
+        FileUtils.rm_f(File.join(runner_temp, 'release-notes-zh-Hans.txt'))
+        FileUtils.rm_f(File.join(runner_temp, 'release-notes-en-US.txt'))
+        gh_env_2 = File.join(dir, 'github_env_2')
+        File.write(gh_env_2, '')
+        env_2 = base_env.merge(
+          'GITHUB_ENV' => gh_env_2,
+          'WORKFLOW_SHA' => '',
+          'INPUT_NOTES' => 'Manual legacy note',
+          'INPUT_NOTES_EN' => ''
+        )
+        out_2, status_2 = Open3.capture2e(env_2, 'bash', '-c', run_script, chdir: repo)
+        assert(status_2.success?, "#{job_name} legacy CLI fallback failed: #{out_2}")
+        assert_equal 'Legacy zh-Hans: Manual legacy note', File.read(File.join(runner_temp, 'release-notes-zh-Hans.txt')).strip
+        assert_equal 'Legacy en-US: Manual legacy note', File.read(File.join(runner_temp, 'release-notes-en-US.txt')).strip
+      end
+    end
+  end
 end
 
 runner = AuditRegressionTest.new
