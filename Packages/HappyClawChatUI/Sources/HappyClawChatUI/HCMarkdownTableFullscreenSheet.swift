@@ -14,6 +14,7 @@ import AppKit
 /// Pure layout and export helpers for `HCMarkdownTableFullscreenSheet` (Alma `FullTable` parity).
 public enum HCMarkdownTableFullscreenPolicy {
     public static let minimumColumnWidth: CGFloat = 88
+    public static let minimumImageColumnWidth: CGFloat = 156
     public static let maximumColumnWidth: CGFloat = 360
     public static let cellHorizontalPadding: CGFloat = 14
     public static let cellVerticalPadding: CGFloat = 10
@@ -406,12 +407,20 @@ public struct HCMarkdownTableFullscreenSheet: View {
         #endif
 
         for (col, header) in headers.enumerated() where col < columnCount {
-            widths[col] = max(widths[col], measure(header, isHeader: true))
+            var measured = measure(header, isHeader: true)
+            if !MarkdownImageExtractor.extract(from: header).images.isEmpty {
+                measured = max(measured, HCMarkdownTableFullscreenPolicy.minimumImageColumnWidth)
+            }
+            widths[col] = max(widths[col], measured)
         }
         // Sample up to 200 rows so huge tables open instantaneously without stalling the sheet transition.
         for row in rows.prefix(200) {
             for (col, cell) in row.enumerated() where col < columnCount {
-                widths[col] = max(widths[col], measure(cell, isHeader: false))
+                var measured = measure(cell, isHeader: false)
+                if !MarkdownImageExtractor.extract(from: cell).images.isEmpty {
+                    measured = max(measured, HCMarkdownTableFullscreenPolicy.minimumImageColumnWidth)
+                }
+                widths[col] = max(widths[col], measured)
             }
         }
         return widths

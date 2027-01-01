@@ -373,8 +373,9 @@ public struct MarkdownBlockView: View, Equatable {
                     .fill(palette.surface.opacity(0.6))
             )
             .hcProseMeasure(enabled: !exportMode)
-        case .alert(_, let kind, let text):
+        case .alert(let id, let kind, let text):
             HCMarkdownAlertBlockView(
+                blockID: id,
                 kind: kind,
                 text: text,
                 allowSelection: allowSelection,
@@ -384,8 +385,9 @@ public struct MarkdownBlockView: View, Equatable {
                 foldPart: foldPart,
                 quoteDepth: quoteDepth
             )
-        case .details(_, let summary, let body):
+        case .details(let id, let summary, let body):
             HCMarkdownDetailsBlockView(
+                blockID: id,
                 summary: summary,
                 bodyText: body,
                 allowSelection: allowSelection,

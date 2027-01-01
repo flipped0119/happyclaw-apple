@@ -218,11 +218,12 @@ public enum HCAnswerParts {
     /// no match. A match that runs across a cut belongs to the part it starts in; a match on a
     /// huge code block's line belongs to the line chunk that holds that line.
     public static func partIndex(ofMatch query: String, in content: String) -> Int {
-        guard !query.isEmpty, content.utf8.count >= minimumBytes,
-              let hit = content.range(of: query, options: [.caseInsensitive]) else { return 0 }
-        let lines = Self.lines(content)
+        guard !query.isEmpty, content.utf8.count >= minimumBytes else { return 0 }
+        let effective = preprocessDocumentExtrasIfNeeded(content)
+        guard let hit = effective.range(of: query, options: [.caseInsensitive]) else { return 0 }
+        let lines = Self.lines(effective)
         guard let layout = Self.layout(lines, target: targetLines, targetSize: targetBytes) else { return 0 }
-        let hitLine = content[..<hit.lowerBound].utf8.reduce(0) { $1 == UInt8(ascii: "\n") ? $0 + 1 : $0 }
+        let hitLine = effective[..<hit.lowerBound].utf8.reduce(0) { $1 == UInt8(ascii: "\n") ? $0 + 1 : $0 }
         return layout.lastIndex { $0.lines.lowerBound <= hitLine } ?? 0
     }
 

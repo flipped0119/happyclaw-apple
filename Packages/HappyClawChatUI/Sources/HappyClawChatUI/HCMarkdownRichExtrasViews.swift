@@ -8,6 +8,8 @@ import HappyClawDesignTokens
 /// Restrained 2pt semantic left bar + low-saturation icon + title + body (no heavy card border).
 public struct HCMarkdownAlertBlockView: View {
     @Environment(\.hcPalette) private var palette
+    @Environment(\.chatRowStateScope) private var rowScope
+    public let blockID: Int
     public let kind: HCMarkdownAlertKind
     public let text: String
     public var allowSelection: Bool = true
@@ -18,6 +20,7 @@ public struct HCMarkdownAlertBlockView: View {
     public var quoteDepth: Int = 0
 
     public init(
+        blockID: Int = 0,
         kind: HCMarkdownAlertKind,
         text: String,
         allowSelection: Bool = true,
@@ -27,6 +30,7 @@ public struct HCMarkdownAlertBlockView: View {
         foldPart: Int? = nil,
         quoteDepth: Int = 0
     ) {
+        self.blockID = blockID
         self.kind = kind
         self.text = text
         self.allowSelection = allowSelection
@@ -35,6 +39,10 @@ public struct HCMarkdownAlertBlockView: View {
         self.isStreaming = isStreaming
         self.foldPart = foldPart
         self.quoteDepth = quoteDepth
+    }
+
+    private var nestedStateScope: String? {
+        rowScope.map { "\($0)|alert:\(blockID)" }
     }
 
     private var presentation: (icon: String, tint: Color) {
@@ -74,6 +82,7 @@ public struct HCMarkdownAlertBlockView: View {
                         foldPart: foldPart,
                         quoteDepth: quoteDepth + 1
                     )
+                    .environment(\.chatRowStateScope, nestedStateScope)
                 } else {
                     Text(ChatPlainLinkDetector.linkedInlineMarkdown(text, cacheResult: !isStreaming))
                         .font(palette.proseFont(size: 15))
@@ -101,6 +110,8 @@ public struct HCMarkdownAlertBlockView: View {
 public struct HCMarkdownDetailsBlockView: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.chatRowStateScope) private var rowScope
+    public let blockID: Int
     public let summary: String
     public let bodyText: String
     public var allowSelection: Bool = true
@@ -113,6 +124,7 @@ public struct HCMarkdownDetailsBlockView: View {
     @State private var isExpanded = false
 
     public init(
+        blockID: Int = 0,
         summary: String,
         bodyText: String,
         allowSelection: Bool = true,
@@ -122,6 +134,7 @@ public struct HCMarkdownDetailsBlockView: View {
         foldPart: Int? = nil,
         quoteDepth: Int = 0
     ) {
+        self.blockID = blockID
         self.summary = summary
         self.bodyText = bodyText
         self.allowSelection = allowSelection
@@ -130,6 +143,10 @@ public struct HCMarkdownDetailsBlockView: View {
         self.isStreaming = isStreaming
         self.foldPart = foldPart
         self.quoteDepth = quoteDepth
+    }
+
+    private var nestedStateScope: String? {
+        rowScope.map { "\($0)|details:\(blockID)" }
     }
 
     private var effectiveExpanded: Bool {
@@ -180,6 +197,7 @@ public struct HCMarkdownDetailsBlockView: View {
                             foldPart: foldPart,
                             quoteDepth: quoteDepth + 1
                         )
+                        .environment(\.chatRowStateScope, nestedStateScope)
                     } else {
                         Text(ChatPlainLinkDetector.linkedInlineMarkdown(bodyText, cacheResult: !isStreaming))
                             .font(palette.proseFont(size: 15))

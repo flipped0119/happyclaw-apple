@@ -134,21 +134,26 @@ public enum HCMarkdownDetails {
         return regex.firstMatch(in: trimmedLine, range: NSRange(location: 0, length: ns.length)) != nil
     }
 
-    /// Net nesting depth change across `<details>` (+1) and `</details>` (-1) tags on a single line.
+    /// Net nesting depth change across `<details>` (+1) and `</details>` (-1) tags outside inline
+    /// code spans on a single line.
     public static func depthDelta(in line: String) -> Int {
         guard line.utf8.contains(UInt8(ascii: "<")), let regex = detailsTagRegex else { return 0 }
-        let ns = line as NSString
-        let matches = regex.matches(in: line, range: NSRange(location: 0, length: ns.length))
         var delta = 0
-        for match in matches {
-            let token = ns.substring(with: match.range)
-            delta += token.hasPrefix("</") ? -1 : 1
+        _ = HCMarkdownInlineHTML.outsideCode(line) { segment in
+            guard segment.utf8.contains(UInt8(ascii: "<")) else { return segment }
+            let ns = segment as NSString
+            let matches = regex.matches(in: segment, range: NSRange(location: 0, length: ns.length))
+            for match in matches {
+                let token = ns.substring(with: match.range)
+                delta += token.hasPrefix("</") ? -1 : 1
+            }
+            return segment
         }
         return delta
     }
 
     /// Extracts `<summary>` title and inner Markdown body from a raw `<details>` block (including
-    /// partial unclosed streaming blocks).
+    /// partial unclosed streaming blocks), ignoring literal tags inside fenced or inline code.
     public static func extract(from rawBlock: String) -> (summary: String, body: String) {
         var working = rawBlock
 
@@ -160,11 +165,34 @@ public enum HCMarkdownDetails {
             }
         }
 
+        // Remove only the outermost structural closing `</details>` outside fenced and inline code.
         if let closeRegex = closeDetailsTagRegex {
-            let ns = working as NSString
-            if let last = closeRegex.matches(in: working, range: NSRange(location: 0, length: ns.length)).last,
-               let range = Range(last.range, in: working) {
-                working.removeSubrange(range)
+            var lines = HCMarkdownRegex.normalizeLineEndings(working).components(separatedBy: "\n")
+            var fence: (char: Character, count: Int)?
+            var lastStructuralClose: (lineIdx: Int, range: Range<String.Index>)?
+            for idx in lines.indices {
+                let line = lines[idx]
+                if let active = fence {
+                    if HCMarkdownRegex.isClosingFence(line, char: active.char, minCount: active.count) {
+                        fence = nil
+                    }
+                    continue
+                }
+                if let opened = HCMarkdownRegex.openingFence(line) {
+                    fence = opened
+                    continue
+                }
+                guard line.utf8.contains(UInt8(ascii: "<")) else { continue }
+                let shielded = maskBacktickSpans(in: line)
+                let ns = shielded as NSString
+                if let lastMatch = closeRegex.matches(in: shielded, range: NSRange(location: 0, length: ns.length)).last,
+                   let range = Range(lastMatch.range, in: line) {
+                    lastStructuralClose = (idx, range)
+                }
+            }
+            if let target = lastStructuralClose {
+                lines[target.lineIdx].removeSubrange(target.range)
+                working = lines.joined(separator: "\n")
             }
         }
 
@@ -195,6 +223,48 @@ public enum HCMarkdownDetails {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let body = working.trimmingCharacters(in: .whitespacesAndNewlines)
         return (summary: rewrittenSummary, body: body)
+    }
+
+    /// Replaces balanced backtick code spans with ASCII spaces of the exact same UTF-16 length so
+    /// regex match ranges on the masked line map 1:1 back onto the original line.
+    private static func maskBacktickSpans(in line: String) -> String {
+        guard line.utf8.contains(UInt8(ascii: "`")) else { return line }
+        let chars = Array(line)
+        let n = chars.count
+        var out = ""
+        out.reserveCapacity(line.count)
+        var i = 0
+        while i < n {
+            if chars[i] == "`" {
+                var runEnd = i
+                while runEnd < n, chars[runEnd] == "`" { runEnd += 1 }
+                let len = runEnd - i
+                var scan = runEnd
+                var closeEnd: Int?
+                while scan < n {
+                    if chars[scan] == "`" {
+                        var end = scan
+                        while end < n, chars[end] == "`" { end += 1 }
+                        if end - scan == len { closeEnd = end; break }
+                        scan = end
+                    } else {
+                        scan += 1
+                    }
+                }
+                if let closeEnd {
+                    let utf16Len = String(chars[i ..< closeEnd]).utf16.count
+                    out.append(String(repeating: " ", count: utf16Len))
+                    i = closeEnd
+                    continue
+                }
+                out.append(contentsOf: chars[i ..< runEnd])
+                i = runEnd
+                continue
+            }
+            out.append(chars[i])
+            i += 1
+        }
+        return out
     }
 }
 

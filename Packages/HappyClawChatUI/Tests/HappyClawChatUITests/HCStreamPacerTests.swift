@@ -198,4 +198,28 @@ struct HCStreamPacerTests {
         // Deterministic RAII lease releases on MainActor immediately during deinit without waiting for a frame.
         #expect(!pacer.isMonitoringRunLoop)
     }
+
+    @Test("StreamRevealDriver continues throttling to 250ms even after reply exceeds StreamReveal.revealUpTo")
+    @MainActor
+    func driverThrottlesOversizedRepliesBeyondRevealUpTo() {
+        let pacer = HCStreamPacer()
+        let driver = StreamRevealDriver(pacer: pacer)
+        let base = String(repeating: "a", count: 33_000)
+
+        driver.receive(base, revealing: true, at: 50.0)
+        #expect(driver.shown == base)
+
+        // While user is typing, an update within 250ms must NOT bypass throttle even though reveal.caughtUp is true.
+        pacer.noteTyping(at: 50.0)
+        let next = base + " tail"
+        driver.receive(next, revealing: true, at: 50.10)
+        #expect(driver.shown == base)
+        #expect(driver.isTicking)
+
+        // Once 250ms passes, tick flushes the buffered tail and stops cleanly.
+        driver.step(at: 50.26)
+        #expect(driver.shown == next)
+        #expect(!driver.isTicking)
+        #expect(!pacer.isMonitoringRunLoop)
+    }
 }

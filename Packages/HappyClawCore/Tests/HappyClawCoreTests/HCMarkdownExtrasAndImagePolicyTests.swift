@@ -445,5 +445,31 @@ struct HCMarkdownExtrasAndImagePolicyTests {
         #expect(detailsParts.count >= 2)
         let partWithOpen = detailsParts.first { $0.markdown.contains("<details>") }
         #expect(partWithOpen?.markdown.contains("</details>") == true)
+
+        // partIndex(ofMatch:in:) uses the exact same preprocessed coordinates as split()
+        let matchPart = HCAnswerParts.partIndex(ofMatch: "文末脚注说明", in: refAndFootnoteDoc)
+        #expect(matchPart == refParts.count - 1)
+    }
+
+    @Test("HCMarkdownDetails ignores literal </details> tags inside inline code and fenced code blocks")
+    func detailsIgnoresCodeSpanAndFencedDetailsTags() {
+        #expect(HCMarkdownDetails.depthDelta(in: "Use `</details>` or `<details>` as an example.") == 0)
+        #expect(HCMarkdownDetails.depthDelta(in: "Close `</details>` then </details>") == -1)
+
+        let raw = """
+        <details>
+        <summary>HTML 示例</summary>
+        在行内写 `</details>` 不会提前结束：
+        ```html
+        <details><summary>Demo</summary></details>
+        ```
+        尾部正文仍在折叠内。
+        </details>
+        """
+        let extracted = HCMarkdownDetails.extract(from: raw)
+        #expect(extracted.summary == "HTML 示例")
+        #expect(extracted.body.contains("`</details>`"))
+        #expect(extracted.body.contains("<details><summary>Demo</summary></details>"))
+        #expect(extracted.body.contains("尾部正文仍在折叠内。"))
     }
 }

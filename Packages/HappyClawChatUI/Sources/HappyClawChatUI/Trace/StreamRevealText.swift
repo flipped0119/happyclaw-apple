@@ -62,10 +62,10 @@ public final class StreamRevealDriver {
             stop()
             return
         }
-        if shown.isEmpty || pacer.shouldPublish(at: now, lastPublishAt: lastPublishAt) || reveal.caughtUp {
+        if shown.isEmpty || pacer.shouldPublish(at: now, lastPublishAt: lastPublishAt) {
             publish(at: now)
         }
-        if reveal.caughtUp { stop() } else { start() }
+        if reveal.caughtUp && reveal.revision == publishedRevision { stop() } else { start() }
     }
 
     public func finish(at now: CFTimeInterval = CACurrentMediaTime()) {
@@ -116,10 +116,10 @@ public final class StreamRevealDriver {
         let maxStep = pacer.isThrottled(at: time)
             ? HCStreamPacerState.throttledInterval
             : StreamReveal.maxStep
-        if reveal.advance(to: time, maxStep: maxStep) {
+        if reveal.advance(to: time, maxStep: maxStep) || reveal.revision != publishedRevision {
             publish(at: time)
         }
-        if reveal.caughtUp { stop() }
+        if reveal.caughtUp && reveal.revision == publishedRevision { stop() }
     }
 }
 
