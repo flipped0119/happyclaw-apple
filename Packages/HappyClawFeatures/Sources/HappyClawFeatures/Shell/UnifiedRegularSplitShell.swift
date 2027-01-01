@@ -86,12 +86,12 @@ struct UnifiedRegularSplitShell: View {
     @State private var lastDetailSection: AppTab = .chat
     @State private var sectionHistory: HCSectionKeepAlivePolicy?
     @State private var duoHingeState: HCDuoHingeState = .unavailable
+    @State private var lastHingeSampleUptime: TimeInterval?
     @State private var committedBookPosture = false
     @State private var activeFoldBlurRadius: CGFloat = 0
     @State private var foldBlurSettleTask: Task<Void, Never>?
     @State private var bookPostureReconcileTask: Task<Void, Never>?
     @State private var interactiveSidebarWidth: CGFloat?
-    @State private var sidebarTransientState = HCSidebarTransientState()
     @State private var modalProbe = HCDuoWindowModalProbeBox()
     /// Launch arguments apply once per process.
     @MainActor private static var didApplyLaunchArgs = false
@@ -151,10 +151,9 @@ struct UnifiedRegularSplitShell: View {
                 HCDuoBookArrangementHost(
                     primary: NavigationStack {
                         sidebarColumn(isBookMode: true)
-                    }
-                    .padding(.trailing, crease.primaryTrailing),
-                    secondary: detailColumn(policy: policy)
-                        .padding(.leading, crease.secondaryLeading)
+                    },
+                    secondary: detailColumn(policy: policy),
+                    creaseInsets: crease
                 )
                 .ignoresSafeArea()
             } else {
@@ -170,12 +169,14 @@ struct UnifiedRegularSplitShell: View {
             HCDuoHingeObserverView(modalProbe: modalProbe) { next in
                 handleHingeStateChange(next)
             }
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
         .background {
             // Hoist sidebar modals (`WorkspaceFilesBrowserSheet` + unsaved file drafts, rename alerts,
             // icon picker) above the Book Posture branch so hinge transitions never dismiss them.
-            @Bindable var bindableSidebarState = sidebarTransientState
+            @Bindable var bindableSidebarState = scene.sidebarTransientState
             SessionsListModalsHost(
                 store: store,
                 scene: scene,
@@ -194,7 +195,8 @@ struct UnifiedRegularSplitShell: View {
             )
         }
         .environment(\.hcDuoHingeState, duoHingeState)
-        .environment(\.hcSidebarTransientState, sidebarTransientState)
+        .environment(\.hcSidebarTransientState, scene.sidebarTransientState)
+        .environment(\.hcSidebarModalsHoisted, true)
         .trackSectionHistory(policy, history: $sectionHistory)
         #if canImport(UIKit) && canImport(SafariServices)
         .sheet(item: $bindableScene.presentedWebPage) { page in
@@ -218,7 +220,7 @@ struct UnifiedRegularSplitShell: View {
         }
         .sheet(item: $bindableScene.backgroundTasksSheet) { request in
             BackgroundTasksSheetView(request: request)
-                .presentationDetents([.medium, .large])
+                .hcMediumOrLargeSheetDetents()
                 .presentationDragIndicator(.visible)
                 .hcAdaptiveSheetFrame(minWidth: 520, idealWidth: 620, minHeight: 460, idealHeight: 640)
         }
@@ -229,7 +231,7 @@ struct UnifiedRegularSplitShell: View {
             }
         }) {
             QuickWorkspaceSwitcherSheet()
-                .presentationDetents([.medium, .large])
+                .hcMediumOrLargeSheetDetents()
                 .presentationDragIndicator(.visible)
                 .hcAdaptiveSheetFrame(minWidth: 460, idealWidth: 520, minHeight: 440, idealHeight: 560)
         }
@@ -253,6 +255,15 @@ struct UnifiedRegularSplitShell: View {
             .hcLargeContentSheetSizing()
         }
         .onAppear {
+            scene.hostsSharedInChatSearch = true
+            #if canImport(UIKit)
+            modalProbe.onWindowChanged = { [weak scene] window in
+                scene?.hostWindow = window
+            }
+            if let window = modalProbe.window {
+                scene.hostWindow = window
+            }
+            #endif
             scene.seedSelectionSynchronouslyIfPossible()
             reconcileSelectedTabForRegular(from: scene.selectedTab, to: scene.selectedTab)
             enforceInspectorSidebarProtectionIfNeeded()
@@ -314,10 +325,12 @@ struct UnifiedRegularSplitShell: View {
             }
         }
         .onDisappear {
+            scene.hostsSharedInChatSearch = false
             foldBlurSettleTask?.cancel()
             foldBlurSettleTask = nil
             bookPostureReconcileTask?.cancel()
             bookPostureReconcileTask = nil
+            lastHingeSampleUptime = nil
             activeFoldBlurRadius = 0
         }
     }
@@ -482,10 +495,16 @@ struct UnifiedRegularSplitShell: View {
     }
 
     private func handleHingeStateChange(_ next: HCDuoHingeState) {
+        let previous = duoHingeState
+        let now = ProcessInfo.processInfo.systemUptime
+        let elapsed = lastHingeSampleUptime.map { now - $0 } ?? 0
         duoHingeState = next
+        lastHingeSampleUptime = now
         reconcileBookPosture()
-        let targetBlur = HCDuoAdaptiveLayoutPolicy.foldTransitionBlurRadius(
-            hingeState: next,
+        let targetBlur = HCDuoAdaptiveLayoutPolicy.motionFoldTransitionBlurRadius(
+            previous: previous,
+            current: next,
+            elapsedSeconds: elapsed,
             reduceMotion: reduceMotion,
             reduceTransparency: reduceTransparency
         )

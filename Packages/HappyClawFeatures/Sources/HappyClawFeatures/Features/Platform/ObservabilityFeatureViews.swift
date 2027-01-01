@@ -147,7 +147,6 @@ struct MonitorFeatureView: View {
                         Text(store.wsConnected ? "已连接" : "重连中")
                     }
                 }
-                LabeledContent("服务端地址", value: store.serverURLString.isEmpty ? "未连接" : store.serverURLString)
             }
 
             Section {

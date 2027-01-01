@@ -161,7 +161,7 @@ struct MemoryAutoDreamBannerPresentation: Sendable, Equatable {
 
 struct MemoryAutoDreamBannerView: View {
     @Environment(\.hcPalette) private var palette
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var undoRun: MemoryDreamRunRecord?
 
     let status: WorkspaceMemoryDreamStatus
     let workspaceJid: String
@@ -170,143 +170,133 @@ struct MemoryAutoDreamBannerView: View {
 
     var body: some View {
         let model = MemoryAutoDreamBannerPresentation.make(from: status)
-        let stacked = dynamicTypeSize.isAccessibilitySize
-        let headerLayout = stacked
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
-            : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
+        let controlsDisabled = screen.isMutatingDream || screen.isDreamRunning
 
-        VStack(alignment: .leading, spacing: 10) {
-            headerLayout {
-                HStack(spacing: 6) {
-                    Image(systemName: "sparkles")
-                        .hcFont(.meta, weight: .semibold)
-                        .foregroundStyle(status.config.enabled ? palette.accent : palette.textMuted)
-                        .accessibilityHidden(true)
-                    Text("自动记忆整理")
-                        .hcFont(.meta, weight: .semibold)
-                        .foregroundStyle(palette.textPrimary)
-                }
-                if !stacked { Spacer(minLength: 4) }
+        Section {
+            LabeledContent("整理状态") {
                 HCStatusBadge(
                     model.statusLabel,
                     tone: model.statusTone,
                     showDot: model.showsActivityDot
                 )
-                .fixedSize()
             }
-
-            VStack(alignment: .leading, spacing: 5) {
-                Text(model.optInSummary)
-                    .hcFont(.caption, weight: .medium)
-                Text("上次整理：\(model.lastConsolidatedText)")
-                    .monospacedDigit()
-                    .foregroundStyle(palette.textMuted)
-                Text("整理模型：\(model.modelDisplayLabel)")
-                if let progress = model.pendingProgressText {
-                    Text(progress)
-                        .monospacedDigit()
-                }
-                if let detail = model.detailCaption, detail != model.latestSummaryText,
-                   model.showsActivityDot || model.statusTone == .warning || model.statusTone == .danger {
-                    Text(detail)
-                        .foregroundStyle(palette.textPrimary)
-                }
-                if let summary = model.latestSummaryText {
-                    Text("最近摘要：\(summary)")
-                        .foregroundStyle(palette.textPrimary)
-                }
-            }
-            .hcFont(.caption)
-            .foregroundStyle(palette.textSecondary)
-            .fixedSize(horizontal: false, vertical: true)
-
-            Divider()
 
             if screen.canWriteDream {
-                MemoryDreamControls(
-                    screen: screen, account: account, jid: workspaceJid, config: status.config,
-                    isDisabled: screen.isMutatingDream || screen.isDreamRunning
-                )
+                Toggle("自动整理", isOn: Binding(get: { status.config.enabled }, set: { enabled in
+                    guard enabled != status.config.enabled else { return }
+                    HCHaptics.light()
+                    Task { await screen.updateDreamConfig(for: account, workspaceJid: workspaceJid, enabled: enabled) }
+                }))
+                .disabled(controlsDisabled)
+
+                Picker("整理模式", selection: Binding(get: { status.config.mode }, set: { mode in
+                    guard mode != status.config.mode, mode != .unknown else { return }
+                    HCHaptics.light()
+                    Task { await screen.updateDreamConfig(for: account, workspaceJid: workspaceJid, mode: mode) }
+                })) {
+                    Text("提议确认").tag(MemoryDreamMode.propose)
+                    Text("自动应用").tag(MemoryDreamMode.auto)
+                    if status.config.mode == .unknown { Text("其他").tag(MemoryDreamMode.unknown) }
+                }
+                .pickerStyle(.segmented)
+                .disabled(controlsDisabled)
+
+                HStack(spacing: 10) {
+                    Button("预览整理") {
+                        HCHaptics.light()
+                        Task { await screen.previewDream(for: account, workspaceJid: workspaceJid) }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button("立即整理") {
+                        HCHaptics.light()
+                        Task { await screen.runDreamNow(for: account, workspaceJid: workspaceJid) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .tint(palette.accent)
+
+                    Spacer(minLength: 0)
+
+                    if let run = screen.latestUndoableRun {
+                        Button("撤回上次") { undoRun = run }
+                            .buttonStyle(.borderless)
+                            .controlSize(.small)
+                    }
+                }
+                .disabled(controlsDisabled)
             }
-            if screen.isMutatingDream { ProgressView().controlSize(.small) }
+
+            if screen.isMutatingDream {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在更新自动整理…")
+                        .hcFont(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                }
+            }
             if let notice = screen.dreamActionNotice {
-                Text(notice).hcFont(.caption).foregroundStyle(palette.textSecondary)
+                Text(notice)
+                    .hcFont(.caption)
+                    .foregroundStyle(palette.textSecondary)
             }
             if let error = screen.dreamActionError {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .hcFont(.caption, weight: .medium)
+                    .foregroundStyle(palette.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let run = screen.blockedRun, run.summary == nil || run.summary != model.latestSummaryText {
-                Text(run.summary ?? "请在 Web 中审阅变更后再试。").hcFont(.caption)
+                Text(run.summary ?? "请在 Web 中审阅变更后再试。")
+                    .hcFont(.caption)
+                    .foregroundStyle(palette.warning)
             }
+
+            DisclosureGroup("整理详情与诊断") {
+                Text(model.optInSummary)
+                    .hcFont(.caption, weight: .medium)
+                    .foregroundStyle(palette.textSecondary)
+                LabeledContent("上次整理", value: model.lastConsolidatedText)
+                    .hcFont(.caption)
+                    .monospacedDigit()
+                LabeledContent("整理模型", value: model.modelDisplayLabel)
+                    .hcFont(.caption)
+                if let progress = model.pendingProgressText {
+                    Text(progress)
+                        .hcFont(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(palette.textSecondary)
+                }
+                if let detail = model.detailCaption, detail != model.latestSummaryText,
+                   model.showsActivityDot || model.statusTone == .warning || model.statusTone == .danger {
+                    Text(detail)
+                        .hcFont(.caption)
+                        .foregroundStyle(palette.textPrimary)
+                }
+                if let summary = model.latestSummaryText {
+                    Text("最近摘要：\(summary)")
+                        .hcFont(.caption)
+                        .foregroundStyle(palette.textPrimary)
+                }
+            }
+            .hcFont(.meta)
 
             OpenInWebButton(
                 title: "在 Web 中配置",
                 route: .memory(workspaceJid: workspaceJid),
                 systemImage: "safari"
             )
-            .buttonStyle(.borderless)
-            .hcFont(.caption, weight: .semibold)
+        } header: {
+            Label("自动记忆整理", systemImage: "sparkles")
+                .textCase(nil)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .hcPaperCard(cornerRadius: 14)
-    }
-}
-
-private struct MemoryDreamControls: View {
-    let screen: WorkspaceMemoryScreenModel
-    let account: AccountSession?
-    let jid: String
-    let config: MemoryDreamConfig
-    let isDisabled: Bool
-    @State private var undoRun: MemoryDreamRunRecord?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Toggle("自动整理", isOn: Binding(get: { config.enabled }, set: { enabled in
-                guard enabled != config.enabled else { return }
-                HCHaptics.light()
-                Task { await screen.updateDreamConfig(for: account, workspaceJid: jid, enabled: enabled) }
-            }))
-            Picker("整理模式", selection: Binding(get: { config.mode }, set: { mode in
-                guard mode != config.mode, mode != .unknown else { return }
-                HCHaptics.light()
-                Task { await screen.updateDreamConfig(for: account, workspaceJid: jid, mode: mode) }
-            })) {
-                Text("提议确认").tag(MemoryDreamMode.propose)
-                Text("自动应用").tag(MemoryDreamMode.auto)
-                if config.mode == .unknown { Text("其他").tag(MemoryDreamMode.unknown) }
-            }
-            .pickerStyle(.segmented)
-
-            HStack {
-                Button("预览整理") {
-                    HCHaptics.light()
-                    Task { await screen.previewDream(for: account, workspaceJid: jid) }
-                }
-                Button("立即整理") {
-                    HCHaptics.light()
-                    Task { await screen.runDreamNow(for: account, workspaceJid: jid) }
-                }
-            }
-            .buttonStyle(.bordered)
-            if let run = screen.latestUndoableRun {
-                Button("撤回上次整理") { undoRun = run }
-                    .buttonStyle(.borderless)
-            }
-        }
-        .disabled(isDisabled)
-        .controlSize(.small)
-        .hcFont(.meta)
         .confirmationDialog("撤回这次整理？", isPresented: Binding(
             get: { undoRun != nil }, set: { if !$0 { undoRun = nil } }
         ), titleVisibility: .visible, presenting: undoRun) { run in
             Button("撤回整理", role: .destructive) {
                 HCHaptics.medium()
-                Task { await screen.undoDreamRun(runId: run.id, for: account, workspaceJid: jid) }
+                Task { await screen.undoDreamRun(runId: run.id, for: account, workspaceJid: workspaceJid) }
             }
             Button("取消", role: .cancel) {}
         } message: { run in

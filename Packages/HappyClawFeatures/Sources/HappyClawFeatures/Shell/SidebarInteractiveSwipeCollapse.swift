@@ -51,7 +51,7 @@ extension View {
 
 /// Bridges `UISplitViewController` into a snapshot-overlay gesture controller so dragging the sidebar
 /// divider or non-row sidebar chrome never triggers per-frame SwiftUI layout reflows.
-private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
+struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
     let isEnabled: Bool
     let isCollapsed: Bool
     let minSidebarWidth: CGFloat
@@ -97,11 +97,11 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
         var onExpand: @MainActor () -> Void = {}
         var onCommitWidth: @MainActor (CGFloat) -> Void = { _ in }
 
-        private weak var attachedSplit: UISplitViewController?
-        private weak var gestureHostView: UIView?
-        private var openPan: UIPanGestureRecognizer?
-        private var closePan: UIPanGestureRecognizer?
-        private var activeDrag: ActiveDrag?
+        weak var attachedSplit: UISplitViewController?
+        weak var gestureHostView: UIView?
+        var openPan: UIPanGestureRecognizer?
+        var closePan: UIPanGestureRecognizer?
+        var activeDrag: ActiveDrag?
         private var savedSplitGestureState: (
             presentsWithGesture: Bool,
             displayModeButtonVisibility: UISplitViewController.DisplayModeButtonVisibility
@@ -109,13 +109,13 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
         private var hasPendingAttachmentSync = false
         private var attachmentGeneration: UInt64 = 0
 
-        private struct SnapshotStrip {
+        struct SnapshotStrip {
             let container: UIView
             let image: UIView
             let sourceRange: ClosedRange<CGFloat>
         }
 
-        private struct ActiveDrag {
+        struct ActiveDrag {
             let opening: Bool
             let beside: Bool
             let isRTL: Bool
@@ -263,127 +263,6 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
         private func tearDownDragOverlay() {
             activeDrag?.overlay.removeFromSuperview()
             activeDrag = nil
-        }
-
-        // MARK: - UIGestureRecognizerDelegate
-
-        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
-            guard isInteractiveEnabled,
-                  activeDrag == nil,
-                  let split = attachedSplit,
-                  let hostView = gestureHostView,
-                  hostView.window != nil,
-                  hostView.bounds.width > 0,
-                  split.presentedViewController == nil,
-                  split.parent?.presentedViewController == nil,
-                  let pan = recognizer as? UIPanGestureRecognizer else {
-                return false
-            }
-
-            let velocity = pan.velocity(in: hostView)
-            let translation = pan.translation(in: hostView)
-            let location = pan.location(in: hostView)
-            let startX = location.x - translation.x
-            let startY = location.y - translation.y
-            let isRTL = hostView.effectiveUserInterfaceLayoutDirection == .rightToLeft
-            let logicalStartX = isRTL ? (hostView.bounds.width - startX) : startX
-            let logicalVx = isRTL ? -velocity.x : velocity.x
-
-            let policy = currentPolicy(containerWidth: hostView.bounds.width)
-            let sidebarShown = !isCollapsed && split.displayMode != .secondaryOnly
-
-            if recognizer === openPan {
-                guard !sidebarShown else { return false }
-                let hostIncludesRail = hostView !== split.view
-                return policy.shouldBeginOpenDrag(
-                    startX: logicalStartX,
-                    vx: logicalVx,
-                    vy: velocity.y,
-                    hasLeadingRail: isCollapsed && hostIncludesRail,
-                    canGoBack: detailCanGoBack(in: split)
-                )
-            }
-
-            guard recognizer === closePan, sidebarShown else { return false }
-            let currentWidth = resolvedSidebarWidth(split: split)
-            let beside = Self.isBeside(split)
-            let overSwipeableRow = isPointOverSwipeableListRow(
-                CGPoint(x: startX, y: startY),
-                in: hostView
-            )
-            return policy.shouldBeginCloseDrag(
-                startX: logicalStartX,
-                currentSidebarWidth: currentWidth,
-                vx: logicalVx,
-                vy: velocity.y,
-                beside: beside,
-                isOverSwipeableRow: overSwipeableRow
-            )
-        }
-
-        func gestureRecognizer(
-            _ recognizer: UIGestureRecognizer,
-            shouldBeRequiredToFailBy other: UIGestureRecognizer
-        ) -> Bool {
-            guard isInteractiveEnabled,
-                  let hostView = gestureHostView,
-                  recognizer === openPan || recognizer === closePan,
-                  other !== openPan,
-                  other !== closePan,
-                  other is UIPanGestureRecognizer,
-                  let otherView = other.view else {
-                return false
-            }
-            // Never delay system screen-edge gestures (e.g. detail navigation interactive pop).
-            if other is UIScreenEdgePanGestureRecognizer {
-                return false
-            }
-            return otherView.isDescendant(of: hostView)
-        }
-
-        private func isPointOverSwipeableListRow(_ point: CGPoint, in hostView: UIView) -> Bool {
-            var current = hostView.hitTest(point, with: nil)
-            while let view = current, view !== hostView {
-                if view is UICollectionViewCell || view is UITableViewCell {
-                    return true
-                }
-                current = view.superview
-            }
-            return false
-        }
-
-        private func detailCanGoBack(in split: UISplitViewController) -> Bool {
-            guard let detail = split.viewController(for: .secondary),
-                  let detailRootView = detail.viewIfLoaded else { return false }
-            var stack: [UIViewController] = [detail]
-            while let next = stack.popLast() {
-                if let nav = next as? UINavigationController,
-                   nav.viewControllers.count > 1,
-                   let navView = nav.viewIfLoaded,
-                   navView.window != nil,
-                   Self.isViewVisibleInHierarchy(navView, upTo: detailRootView) {
-                    return true
-                }
-                stack.append(contentsOf: next.children)
-            }
-            return false
-        }
-
-        /// Rejects kept-alive inactive `HCSectionStack` tabs (which hide via `.opacity(0)` /
-        /// `.allowsHitTesting(false)` / `.disabled(true)`) so an inactive section's pushed route
-        /// never blocks leading-edge sidebar expansion in the active section.
-        private static func isViewVisibleInHierarchy(_ view: UIView, upTo root: UIView) -> Bool {
-            var current: UIView? = view
-            while let candidate = current {
-                if candidate.isHidden || candidate.alpha <= 0.01 || candidate.layer.opacity <= 0.01 || !candidate.isUserInteractionEnabled {
-                    return false
-                }
-                if candidate === root {
-                    return true
-                }
-                current = candidate.superview
-            }
-            return true
         }
 
         // MARK: - Gesture Lifecycle
@@ -725,7 +604,7 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
             return lo ... hi
         }
 
-        private func currentPolicy(
+        func currentPolicy(
             containerWidth: CGFloat,
             railWidth customRailWidth: CGFloat? = nil
         ) -> HCSidebarInteractiveDragPolicy {
@@ -738,7 +617,7 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
             )
         }
 
-        private func resolvedSidebarWidth(split: UISplitViewController) -> CGFloat {
+        func resolvedSidebarWidth(split: UISplitViewController) -> CGFloat {
             let live = split.primaryColumnWidth
             if live.isFinite, live > 0 {
                 return live
@@ -746,7 +625,7 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
             return preferredSidebarWidth
         }
 
-        private static func isBeside(_ split: UISplitViewController) -> Bool {
+        static func isBeside(_ split: UISplitViewController) -> Bool {
             split.displayMode == .oneBesideSecondary || split.displayMode == .twoBesideSecondary
         }
 

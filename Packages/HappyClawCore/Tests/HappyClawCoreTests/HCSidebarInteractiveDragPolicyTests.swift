@@ -156,25 +156,51 @@ struct HCSidebarInteractiveDragPolicyTests {
         #expect(!HCSidebarInteractiveDragPolicy.isHorizontalDominant(dx: 0, dy: 0))
         #expect(!HCSidebarInteractiveDragPolicy.isHorizontalDominant(dx: -40, dy: 200))
 
-        // Divider band (±24pt around 280pt) allows leftward collapse and rightward widen in beside mode.
-        #expect(policy.shouldBeginCloseDrag(startX: 280, currentSidebarWidth: 280, vx: -200, vy: 20, beside: true, isOverSwipeableRow: true))
-        #expect(policy.shouldBeginCloseDrag(startX: 295, currentSidebarWidth: 280, vx: 200, vy: 20, beside: true, isOverSwipeableRow: false))
+        // Divider seam is narrowed to ±8pt (272...288 around 280pt) and NEVER hijacks swipeable rows.
+        #expect(HCSidebarInteractiveDragPolicy.dividerGrabHalfWidth == 8)
+        #expect(!policy.shouldBeginCloseDrag(startX: 280, currentSidebarWidth: 280, vx: -200, vy: 20, beside: true, isOverSwipeableRow: true))
+        #expect(!policy.shouldBeginCloseDrag(startX: 274, currentSidebarWidth: 280, vx: -200, vy: 20, beside: true, isOverSwipeableRow: true))
+        #expect(policy.shouldBeginCloseDrag(startX: 280, currentSidebarWidth: 280, vx: -200, vy: 20, beside: true, isOverSwipeableRow: false))
+        #expect(policy.shouldBeginCloseDrag(startX: 288, currentSidebarWidth: 280, vx: 200, vy: 20, beside: true, isOverSwipeableRow: false))
+        #expect(!policy.shouldBeginCloseDrag(startX: 289, currentSidebarWidth: 280, vx: 200, vy: 20, beside: true, isOverSwipeableRow: false))
         // Overlay mode disallows rightward close drag on divider.
         #expect(!policy.shouldBeginCloseDrag(startX: 280, currentSidebarWidth: 280, vx: 200, vy: 20, beside: false, isOverSwipeableRow: false))
 
         // Sidebar interior: non-row chrome allows leftward collapse, swipeable rows keep their own .swipeActions.
         #expect(policy.shouldBeginCloseDrag(startX: 120, currentSidebarWidth: 280, vx: -240, vy: 30, beside: true, isOverSwipeableRow: false))
         #expect(!policy.shouldBeginCloseDrag(startX: 120, currentSidebarWidth: 280, vx: -240, vy: 30, beside: true, isOverSwipeableRow: true))
-        // Sidebar interior rejects rightward drag and detail-column drags outside divider band.
+        // Sidebar interior rejects rightward drag and detail-column drags outside divider seam.
         #expect(!policy.shouldBeginCloseDrag(startX: 120, currentSidebarWidth: 280, vx: 240, vy: 30, beside: true, isOverSwipeableRow: false))
         #expect(!policy.shouldBeginCloseDrag(startX: 400, currentSidebarWidth: 280, vx: -240, vy: 30, beside: true, isOverSwipeableRow: false))
 
-        // Leading-edge open drag: allowed across rail+edge when detail cannot go back, rejected when detail can go back.
+        // Leading-edge open drag: tightened to rail + 12pt (68pt) or bare 28pt, rejected when detail can go back or inside horizontal scroll.
         #expect(policy.shouldBeginOpenDrag(startX: 60, vx: 220, vy: 20, hasLeadingRail: true, canGoBack: false))
+        #expect(policy.shouldBeginOpenDrag(startX: 68, vx: 220, vy: 20, hasLeadingRail: true, canGoBack: false))
+        #expect(!policy.shouldBeginOpenDrag(startX: 69, vx: 220, vy: 20, hasLeadingRail: true, canGoBack: false))
         #expect(!policy.shouldBeginOpenDrag(startX: 60, vx: 220, vy: 20, hasLeadingRail: true, canGoBack: true))
         #expect(!policy.shouldBeginOpenDrag(startX: 60, vx: -220, vy: 20, hasLeadingRail: true, canGoBack: false))
-        #expect(!policy.shouldBeginOpenDrag(startX: 140, vx: 220, vy: 20, hasLeadingRail: true, canGoBack: false))
-        #expect(policy.shouldBeginOpenDrag(startX: 30, vx: 220, vy: 20, hasLeadingRail: false, canGoBack: false))
-        #expect(!policy.shouldBeginOpenDrag(startX: 60, vx: 220, vy: 20, hasLeadingRail: false, canGoBack: false))
+        #expect(!policy.shouldBeginOpenDrag(startX: 60, vx: 220, vy: 20, hasLeadingRail: true, canGoBack: false, isInsideHorizontalScrollContainer: true))
+        #expect(policy.shouldBeginOpenDrag(startX: 28, vx: 220, vy: 20, hasLeadingRail: false, canGoBack: false))
+        #expect(!policy.shouldBeginOpenDrag(startX: 30, vx: 220, vy: 20, hasLeadingRail: false, canGoBack: false))
+    }
+
+    @Test("Early touch gates reject non-hot-zones, swipeable rows, and nested horizontal scroll containers")
+    func shouldReceiveEarlyTouchGates() {
+        // Close touch: accepts sidebar chrome and ±8pt divider seam, rejects detail column, swipeable rows, and horizontal scrollers.
+        #expect(policy.shouldReceiveCloseTouch(startX: 120, currentSidebarWidth: 280, isOverSwipeableRow: false))
+        #expect(policy.shouldReceiveCloseTouch(startX: 288, currentSidebarWidth: 280, isOverSwipeableRow: false))
+        #expect(!policy.shouldReceiveCloseTouch(startX: 289, currentSidebarWidth: 280, isOverSwipeableRow: false))
+        #expect(!policy.shouldReceiveCloseTouch(startX: 276, currentSidebarWidth: 280, isOverSwipeableRow: true))
+        #expect(!policy.shouldReceiveCloseTouch(startX: 120, currentSidebarWidth: 280, isOverSwipeableRow: false, isInsideHorizontalScrollContainer: true))
+        #expect(!policy.shouldReceiveCloseTouch(startX: .nan, currentSidebarWidth: 280, isOverSwipeableRow: false))
+
+        // Open touch: accepts tightened rail/edge zone, rejects detail content, back-navigable stacks, and horizontal scrollers.
+        #expect(policy.shouldReceiveOpenTouch(startX: 56, hasLeadingRail: true, canGoBack: false))
+        #expect(policy.shouldReceiveOpenTouch(startX: 68, hasLeadingRail: true, canGoBack: false))
+        #expect(!policy.shouldReceiveOpenTouch(startX: 72, hasLeadingRail: true, canGoBack: false))
+        #expect(!policy.shouldReceiveOpenTouch(startX: 24, hasLeadingRail: true, canGoBack: true))
+        #expect(!policy.shouldReceiveOpenTouch(startX: 24, hasLeadingRail: true, canGoBack: false, isInsideHorizontalScrollContainer: true))
+        #expect(policy.shouldReceiveOpenTouch(startX: 28, hasLeadingRail: false, canGoBack: false))
+        #expect(!policy.shouldReceiveOpenTouch(startX: 29, hasLeadingRail: false, canGoBack: false))
     }
 }

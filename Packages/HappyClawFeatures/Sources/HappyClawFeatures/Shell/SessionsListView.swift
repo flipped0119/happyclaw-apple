@@ -65,9 +65,9 @@ struct SessionsListContentView: View {
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.hcIsSidebarVisible) var isSidebarVisible
     @Environment(\.hcIsSectionActive) var isSectionActive
-    @Environment(\.hcDuoTrailingActionRailShown) var duoTrailingActionRailShown
     @Environment(\.hcToolbarVerticalEdge) var toolbarVerticalEdge
     @Environment(\.hcSidebarTransientState) private var injectedTransientState
+    @Environment(\.hcSidebarModalsHoisted) private var isSidebarModalsHoisted
     @Binding var preferredCompactColumn: NavigationSplitViewColumn
     var onOpenCompactSession: ((String, String) -> Void)?
 
@@ -453,8 +453,8 @@ struct SessionsListContentView: View {
             .background {
                 // When hosted inside `UnifiedRegularSplitShell`, modals (`WorkspaceFilesBrowserSheet`,
                 // rename alerts, icon picker) are hoisted above the Book Posture branch so unsaved
-                // editor drafts never dismiss across hinge posture changes.
-                if injectedTransientState == nil {
+                // editor drafts never dismiss across hinge posture changes. Compact shells keep their local host.
+                if HCSidebarModalsHostPolicy.shouldMountLocalModalsHost(modalsHoistedByShell: isSidebarModalsHoisted) {
                     @Bindable var bindableUIState = uiState
                     SessionsListModalsHost(
                         store: store,

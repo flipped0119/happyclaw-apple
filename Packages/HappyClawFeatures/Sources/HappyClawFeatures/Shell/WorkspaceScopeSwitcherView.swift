@@ -13,8 +13,10 @@ enum WorkspaceScopeAction {
 
 struct WorkspaceScopeTrigger<Label: View>: View {
     @Environment(\.hcPalette) private var palette
+    @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
     #if canImport(UIKit)
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     #endif
     @State private var showWorkspaceScopeSwitcher = false
     @State private var pending: WorkspaceScopeAction?
@@ -30,7 +32,11 @@ struct WorkspaceScopeTrigger<Label: View>: View {
 
     private var usePopover: Bool {
         #if canImport(UIKit)
-        sidebar || sizeClass == .regular
+        HCAdaptivePresentationLock.effectivePrefersPopover(
+            prefersPopover: sidebar || sizeClass == .regular,
+            isCompactHeight: verticalSizeClass == .compact,
+            hasVerticalToolbar: toolbarVerticalEdge != nil
+        )
         #else
         true
         #endif

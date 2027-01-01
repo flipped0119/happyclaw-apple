@@ -76,6 +76,7 @@ struct GlassChatComposerModalsHost: View {
             }
             .background {
                 GlassChatComposerLifecycleDriver(
+                    scene: scene,
                     isSectionActive: isSectionActive,
                     hasPresentedModal: hasPresentedModal,
                     pendingCompactAttachAction: pendingCompactAttachAction,
@@ -265,6 +266,7 @@ private struct GlassChatComposerFileImporterDriver: View {
 }
 
 private struct GlassChatComposerLifecycleDriver: View {
+    let scene: SceneSession
     let isSectionActive: Bool
     let hasPresentedModal: Bool
     let pendingCompactAttachAction: Binding<CompactAttachAction?>
@@ -298,9 +300,12 @@ private struct GlassChatComposerLifecycleDriver: View {
                     #endif
                 }
             }
-            .onChange(of: hasPresentedModal) { _, presented in
+            .onChange(of: hasPresentedModal, initial: true) { _, presented in
                 if isComposerModalPresented.wrappedValue != presented {
                     isComposerModalPresented.wrappedValue = presented
+                }
+                if scene.composerModalPresented != presented {
+                    scene.composerModalPresented = presented
                 }
             }
             .onChange(of: isSectionActive) { _, active in
@@ -340,6 +345,11 @@ private struct GlassChatComposerInputObserversDriver: View {
             }
             .onChange(of: isKeyboardActive, initial: true) { oldValue, newValue in
                 onKeyboardActiveChanged(oldValue, newValue)
+            }
+            .onChange(of: scene.pendingComposerFocusRequest, initial: true) { _, pending in
+                guard pending else { return }
+                scene.pendingComposerFocusRequest = false
+                isComposerFocused.wrappedValue = true
             }
     }
 }

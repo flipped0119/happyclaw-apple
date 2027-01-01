@@ -23,10 +23,32 @@ struct SessionsListModalsHost: View {
     @Binding var sessionPendingRename: (workspaceJid: String, session: SessionInfo)?
     @Binding var sessionRenameDraft: String
 
+    private var hasAnySidebarModal: Bool {
+        workspacePendingDelete != nil
+            || workspacePendingRename != nil
+            || workspaceForIconPicker != nil
+            || workspaceForFiles != nil
+            || settingsWorkspace != nil
+            || sessionPendingDelete != nil
+            || sessionProtectedFromDelete != nil
+            || sessionPendingCreateGroup != nil
+            || sessionPendingRename != nil
+    }
+
     var body: some View {
         Color.clear
             .allowsHitTesting(false)
             .accessibilityHidden(true)
+            .onChange(of: hasAnySidebarModal, initial: true) { _, active in
+                if scene.sidebarModalPresented != active {
+                    scene.sidebarModalPresented = active
+                }
+            }
+            .onDisappear {
+                if scene.sidebarModalPresented {
+                    scene.sidebarModalPresented = false
+                }
+            }
             .background {
                 SessionsListWorkspaceDialogsDriver(
                     store: store,

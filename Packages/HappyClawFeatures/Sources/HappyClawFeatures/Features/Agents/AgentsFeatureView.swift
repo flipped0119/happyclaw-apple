@@ -345,6 +345,7 @@ struct AgentProfileDetailView: View {
             promptSection("AGENTS · 执行工作流", content: profile.agentsPrompt)
             promptSection("TOOLS · 能力与工具策略", content: profile.toolsPrompt)
         }
+        .hcGroupedFormStyle()
         .hcReadableDetailMargins()
         .navigationTitle(profile.name)
         #if canImport(UIKit)

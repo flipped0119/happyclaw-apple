@@ -13,9 +13,9 @@ public struct HCSidebarInteractiveDragPolicy: Equatable, Hashable, Sendable {
     public static let defaultMaxBlurRadius: CGFloat = 5
     public static let defaultArmedScrimAlpha: CGFloat = 0.28
     public static let horizontalDominanceRatio: CGFloat = 1.5
-    public static let dividerGrabHalfWidth: CGFloat = 24
-    public static let edgeOpenExtraHitWidth: CGFloat = 28
-    public static let bareEdgeOpenHitWidth: CGFloat = 44
+    public static let dividerGrabHalfWidth: CGFloat = 8
+    public static let edgeOpenExtraHitWidth: CGFloat = 12
+    public static let bareEdgeOpenHitWidth: CGFloat = 28
 
     public let minWidth: CGFloat
     public let maxWidth: CGFloat
@@ -218,23 +218,68 @@ public struct HCSidebarInteractiveDragPolicy: Equatable, Hashable, Sendable {
         return abs(dx) > abs(dy) * ratio
     }
 
+    /// Early touch gate (`gestureRecognizer(_:shouldReceive:)`) for closing/resizing an expanded sidebar.
+    /// Rejects detail-column touches, swipeable list rows, and nested horizontal scroll containers up front
+    /// so vertical scrolling and row `.swipeActions` never incur gesture-failure lag.
+    public func shouldReceiveCloseTouch(
+        startX: CGFloat,
+        currentSidebarWidth: CGFloat,
+        isOverSwipeableRow: Bool,
+        isInsideHorizontalScrollContainer: Bool = false
+    ) -> Bool {
+        guard startX.isFinite,
+              currentSidebarWidth.isFinite,
+              currentSidebarWidth > 0,
+              !isOverSwipeableRow,
+              !isInsideHorizontalScrollContainer else {
+            return false
+        }
+        return startX >= 0 && startX <= currentSidebarWidth + Self.dividerGrabHalfWidth
+    }
+
+    /// Early touch gate (`gestureRecognizer(_:shouldReceive:)`) for expanding a collapsed sidebar.
+    /// Rejects touches outside the tightened leading edge/rail zone, when the detail stack can pop back,
+    /// or inside nested horizontal scroll containers (code blocks, tables, carousels).
+    public func shouldReceiveOpenTouch(
+        startX: CGFloat,
+        hasLeadingRail: Bool,
+        canGoBack: Bool,
+        isInsideHorizontalScrollContainer: Bool = false
+    ) -> Bool {
+        guard !canGoBack,
+              !isInsideHorizontalScrollContainer,
+              startX.isFinite,
+              startX >= 0 else {
+            return false
+        }
+        let edgeHitLimit = hasLeadingRail
+            ? (railWidth + Self.edgeOpenExtraHitWidth)
+            : Self.bareEdgeOpenHitWidth
+        return startX <= edgeHitLimit
+    }
+
     /// Arbitrates whether a pan gesture may begin collapsing/resizing an expanded sidebar.
     ///
-    /// - Along the divider grab band (`±dividerGrabHalfWidth` around `currentSidebarWidth`),
+    /// - Swipeable list rows (`isOverSwipeableRow`) and nested horizontal scroll containers always win
+    ///   first so `.swipeActions` and horizontal scrolling are never hijacked.
+    /// - Along the narrowed divider seam (`±dividerGrabHalfWidth` around `currentSidebarWidth`),
     ///   horizontal drags begin for leftward collapse/shrink (and rightward widen in `beside` mode).
-    /// - Inside the sidebar body, only leftward drags on non-row chrome (`!isOverSwipeableRow`)
-    ///   begin, preserving list row `.swipeActions` completely.
+    /// - Inside non-row sidebar chrome, only leftward drags begin collapse.
     public func shouldBeginCloseDrag(
         startX: CGFloat,
         currentSidebarWidth: CGFloat,
         vx: CGFloat,
         vy: CGFloat,
         beside: Bool,
-        isOverSwipeableRow: Bool = false
+        isOverSwipeableRow: Bool = false,
+        isInsideHorizontalScrollContainer: Bool = false
     ) -> Bool {
-        guard startX.isFinite,
-              currentSidebarWidth.isFinite,
-              currentSidebarWidth > 0,
+        guard shouldReceiveCloseTouch(
+            startX: startX,
+            currentSidebarWidth: currentSidebarWidth,
+            isOverSwipeableRow: isOverSwipeableRow,
+            isInsideHorizontalScrollContainer: isInsideHorizontalScrollContainer
+        ),
               Self.isHorizontalDominant(dx: vx, dy: vy) else {
             return false
         }
@@ -244,8 +289,7 @@ public struct HCSidebarInteractiveDragPolicy: Equatable, Hashable, Sendable {
         if abs(startX - currentSidebarWidth) <= Self.dividerGrabHalfWidth {
             return true
         }
-        guard !isOverSwipeableRow,
-              startX >= 0,
+        guard startX >= 0,
               startX < currentSidebarWidth else {
             return false
         }
@@ -253,24 +297,25 @@ public struct HCSidebarInteractiveDragPolicy: Equatable, Hashable, Sendable {
     }
 
     /// Arbitrates whether a pan gesture from the leading edge may begin expanding a collapsed sidebar.
-    /// Yields completely whenever the detail navigation stack `canGoBack`.
+    /// Yields completely whenever the detail navigation stack `canGoBack` or the touch starts inside
+    /// a nested horizontal scroll container.
     public func shouldBeginOpenDrag(
         startX: CGFloat,
         vx: CGFloat,
         vy: CGFloat,
         hasLeadingRail: Bool,
-        canGoBack: Bool
+        canGoBack: Bool,
+        isInsideHorizontalScrollContainer: Bool = false
     ) -> Bool {
-        guard !canGoBack,
-              startX.isFinite,
-              startX >= 0,
-              vx > 0,
+        guard vx > 0,
               Self.isHorizontalDominant(dx: vx, dy: vy) else {
             return false
         }
-        let edgeHitLimit = hasLeadingRail
-            ? (railWidth + Self.edgeOpenExtraHitWidth)
-            : Self.bareEdgeOpenHitWidth
-        return startX <= edgeHitLimit
+        return shouldReceiveOpenTouch(
+            startX: startX,
+            hasLeadingRail: hasLeadingRail,
+            canGoBack: canGoBack,
+            isInsideHorizontalScrollContainer: isInsideHorizontalScrollContainer
+        )
     }
 }

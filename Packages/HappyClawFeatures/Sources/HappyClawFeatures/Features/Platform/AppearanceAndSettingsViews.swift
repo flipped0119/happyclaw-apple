@@ -294,14 +294,13 @@ struct AppearanceSettingsView: View {
                 Text("代码块与 Diff 高亮")
             }
 
-            // 6. Composer & Keyboard Preferences. Only the Mac honours it: on iPhone / iPad the
-            // on-screen Return always inserts a newline (HCComposerLayoutPolicy.touchReturnKeySends).
-            if HCPlatform.isMac {
+            // 6. Composer & Keyboard Preferences (applies on macOS and iPad/iPhone hardware keyboards;
+            // on-screen touch keyboards always insert a newline).
             Section {
                 Toggle(isOn: $preferences.appearance.returnKeySendsMessage) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("键盘发送 / 回车键直接发送")
-                        Text("关闭后按回车仅换行，需点击发送按钮发出（macOS 支持 Shift+↩ 换行）")
+                        Text("硬件键盘回车直接发送")
+                        Text("连接外接键盘或 macOS 时按回车直接发送（支持 Shift+↩ 换行）；纯触屏软键盘回车始终换行")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -312,7 +311,6 @@ struct AppearanceSettingsView: View {
                 .listRowBackground(palette.groupedCard)
             } header: {
                 Text("输入与快捷键")
-            }
             }
 
             // 7. Assistant Icon Style, Brand Accent & Haptics

@@ -64,7 +64,7 @@ struct WorkspaceIconPickerSheet: View {
                 }
             }
             .disabled(workspace.readOnly == true)
-            .formStyle(.grouped)
+            .hcGroupedFormStyle()
             .navigationTitle("设置图标")
             .toolbar { HCSheetClose { dismiss() } }
         }

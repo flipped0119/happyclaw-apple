@@ -13,8 +13,18 @@ extension EnvironmentValues {
     /// Live hinge status & opening angle (radians) reported by iOS 27.1+ `UIHingeInteraction`.
     @Entry var hcDuoHingeState: HCDuoHingeState = .unavailable
     /// Lifted sidebar transient UI state (rename drafts, filters, expanded work-item groups, sheets)
-    /// owned by `UnifiedRegularSplitShell` so switching into/out of Duo Book Posture preserves edits.
+    /// owned by `SceneSession` so switching into/out of Duo Book Posture preserves edits and shares search state.
     @Entry var hcSidebarTransientState: HCSidebarTransientState? = nil
+    /// True only when an enclosing regular shell (`UnifiedRegularSplitShell`) mounts a hoisted
+    /// `SessionsListModalsHost`; compact shells leave this `false` so `SessionsListContentView` mounts its own host.
+    @Entry var hcSidebarModalsHoisted = false
+}
+
+/// Pure policy ensuring compact shells always retain a sidebar modal host even when `hcSidebarTransientState` is shared.
+enum HCSidebarModalsHostPolicy: Equatable, Sendable {
+    static func shouldMountLocalModalsHost(modalsHoistedByShell: Bool) -> Bool {
+        !modalsHoistedByShell
+    }
 }
 
 /// Lifted transient UI state for `SessionsListContentView` so folding between flat `NavigationSplitView`
@@ -50,6 +60,50 @@ final class HCSidebarTransientState {
     var inChatSearchVisible = false
     var inChatSearchQuery = ""
     var inChatSearchMatchIndex = 0
+    var inChatSearchFocusTrigger: Int = 0
+
+    var hasActiveModal: Bool {
+        workspacePendingDelete != nil
+            || workspacePendingRename != nil
+            || workspaceForFiles != nil
+            || settingsWorkspace != nil
+            || workspaceForIconPicker != nil
+            || sessionPendingDelete != nil
+            || sessionProtectedFromDelete != nil
+            || sessionPendingCreateGroup != nil
+            || sessionPendingRename != nil
+    }
+
+    func reset() {
+        workspacePendingDelete = nil
+        workspacePendingRename = nil
+        workspaceRenameDraft = ""
+        workspaceForFiles = nil
+        settingsWorkspace = nil
+        directoryFilterMode = .all
+        workItemGroupExpandedByWorkspace = [:]
+        workItemGroupLimitByWorkspace = [:]
+        directoryFilterBarManualOpen = false
+        archivedSectionExpanded = false
+        workspaceForIconPicker = nil
+        sessionPendingDelete = nil
+        sessionProtectedFromDelete = nil
+        sessionPendingCreateGroup = nil
+        newCustomGroupNameDraft = ""
+        sessionPendingRename = nil
+        sessionRenameDraft = ""
+        agentsSearchText = ""
+        automationsSearchText = ""
+        queuedFollowUpsCollapsed = false
+        queuedFollowUpsExpandedIds = []
+        queuedFollowUpEditingId = nil
+        queuedFollowUpEditingDraft = ""
+        queuedFollowUpEditingSessionKey = nil
+        inChatSearchVisible = false
+        inChatSearchQuery = ""
+        inChatSearchMatchIndex = 0
+        inChatSearchFocusTrigger = 0
+    }
 }
 
 /// Lightweight transition-protection probe box bound to the shell window so Book Posture transitions
@@ -63,7 +117,12 @@ final class HCDuoWindowModalProbeBox {
     var modalPresentationOverride: (() -> Bool)?
 
     #if canImport(UIKit)
-    weak var window: UIWindow?
+    weak var window: UIWindow? {
+        didSet {
+            onWindowChanged?(window)
+        }
+    }
+    var onWindowChanged: ((UIWindow?) -> Void)?
 
     var hasActiveModalPresentation: Bool {
         if let modalPresentationOverride { return modalPresentationOverride() }
@@ -166,7 +225,7 @@ struct HCDuoHingeObserverView: UIViewRepresentable {
         }
 
         private func report(_ state: HCDuoHingeState) {
-            guard state != lastReported else { return }
+            guard HCDuoFoldPosturePolicy.shouldReportHingeChange(from: lastReported, to: state) else { return }
             lastReported = state
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
@@ -226,6 +285,7 @@ enum HCDuoBookGlideAnimator {
 struct HCDuoBookArrangementHost<Primary: View, Secondary: View>: UIViewControllerRepresentable {
     let primary: Primary
     let secondary: Secondary
+    var creaseInsets: HCDuoCreaseInsets = .zero
 
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
@@ -237,6 +297,7 @@ struct HCDuoBookArrangementHost<Primary: View, Secondary: View>: UIViewControlle
     @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
     @Environment(\.hcDuoHingeState) private var duoHingeState
     @Environment(\.hcSidebarTransientState) private var sidebarTransientState
+    @Environment(\.hcSidebarModalsHoisted) private var sidebarModalsHoisted
 
     private func hosted<V: View>(_ content: V) -> AnyView {
         let base = content
@@ -249,6 +310,7 @@ struct HCDuoBookArrangementHost<Primary: View, Secondary: View>: UIViewControlle
             .environment(\.hcToolbarVerticalEdge, toolbarVerticalEdge)
             .environment(\.hcDuoHingeState, duoHingeState)
             .environment(\.hcSidebarTransientState, sidebarTransientState)
+            .environment(\.hcSidebarModalsHoisted, sidebarModalsHoisted)
             .tint(palette.accent)
         if let appEnvironment {
             return AnyView(base.environment(appEnvironment))
@@ -261,6 +323,7 @@ struct HCDuoBookArrangementHost<Primary: View, Secondary: View>: UIViewControlle
             primary: hosted(primary),
             secondary: hosted(secondary)
         )
+        controller.applyCreaseInsets(creaseInsets)
         controller.applyPaletteBackgrounds(
             sidebar: UIColor(palette.groupedBackground),
             detail: UIColor(palette.canvas)
@@ -270,6 +333,7 @@ struct HCDuoBookArrangementHost<Primary: View, Secondary: View>: UIViewControlle
 
     func updateUIViewController(_ controller: HCDuoBookArrangementController, context: Context) {
         controller.updateContent(primary: hosted(primary), secondary: hosted(secondary))
+        controller.applyCreaseInsets(creaseInsets)
         controller.applyPaletteBackgrounds(
             sidebar: UIColor(palette.groupedBackground),
             detail: UIColor(palette.canvas)
@@ -284,6 +348,7 @@ final class HCDuoBookArrangementController: UIArrangementViewController {
     private let secondaryHost: UIHostingController<AnyView>
     private var lastPrimaryFrame: CGRect?
     private var lastSecondaryFrame: CGRect?
+    private var pendingCreaseInsets: HCDuoCreaseInsets = .zero
 
     init(primary: AnyView, secondary: AnyView) {
         self.primaryHost = UIHostingController(rootView: primary)
@@ -302,11 +367,31 @@ final class HCDuoBookArrangementController: UIArrangementViewController {
         updateArrangement(.split)
         setViewController(primaryHost, for: .primary)
         setViewController(secondaryHost, for: .secondary)
+        applyCreaseInsets(pendingCreaseInsets)
     }
 
     func updateContent(primary: AnyView, secondary: AnyView) {
         primaryHost.rootView = primary
         secondaryHost.rootView = secondary
+    }
+
+    /// Applies Book Posture physical-hinge safe insets via `additionalSafeAreaInsets` so
+    /// navigation bars remain full-bleed across each pane while safe-area content clears the crease.
+    func applyCreaseInsets(_ crease: HCDuoCreaseInsets) {
+        pendingCreaseInsets = crease
+        let isRTL = viewIfLoaded?.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let primaryInsets = isRTL
+            ? UIEdgeInsets(top: 0, left: crease.primaryTrailing, bottom: 0, right: 0)
+            : UIEdgeInsets(top: 0, left: 0, bottom: 0, right: crease.primaryTrailing)
+        let secondaryInsets = isRTL
+            ? UIEdgeInsets(top: 0, left: 0, bottom: 0, right: crease.secondaryLeading)
+            : UIEdgeInsets(top: 0, left: crease.secondaryLeading, bottom: 0, right: 0)
+        if primaryHost.additionalSafeAreaInsets != primaryInsets {
+            primaryHost.additionalSafeAreaInsets = primaryInsets
+        }
+        if secondaryHost.additionalSafeAreaInsets != secondaryInsets {
+            secondaryHost.additionalSafeAreaInsets = secondaryInsets
+        }
     }
 
     func applyPaletteBackgrounds(sidebar: UIColor, detail: UIColor) {
@@ -316,6 +401,7 @@ final class HCDuoBookArrangementController: UIArrangementViewController {
     }
 
     override func viewDidLayoutSubviews() {
+        applyCreaseInsets(pendingCreaseInsets)
         let previousFrames = capturedPreviousFrames()
         super.viewDidLayoutSubviews()
         if !previousFrames.isEmpty {

@@ -155,8 +155,6 @@ struct AutomationsFeatureView: View {
                                             presentation: activeAccount?.workItemsStore.presentation(for: item)
                                         )
                                     }
-                                    .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-                                    .listRowBackground(Color.clear)
                                 }
                             }
                         }
@@ -170,8 +168,6 @@ struct AutomationsFeatureView: View {
                                         presentation: activeAccount?.workItemsStore.presentation(for: item)
                                     )
                                 }
-                                .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-                                .listRowBackground(Color.clear)
                             }
                         }
                     }
@@ -412,6 +408,7 @@ struct AutomationDetailView: View {
                 Button("刷新运行记录", systemImage: "arrow.clockwise") { Task { await account?.loadAutomationRuns(id: item.id) } }.frame(minHeight: 44)
             }
         }
+        .hcGroupedListStyle()
         .hcReadableDetailMargins()
         .navigationTitle(item.name)
         .task(id: item.id) { await account?.loadAutomationRuns(id: item.id) }

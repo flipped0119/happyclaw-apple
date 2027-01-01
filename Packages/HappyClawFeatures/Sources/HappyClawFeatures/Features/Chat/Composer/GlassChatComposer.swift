@@ -68,6 +68,8 @@ struct GlassChatComposer: View {
     @State var showPageEditor = false
     #if canImport(UIKit)
     @State var compositionCommitter = HCComposerCompositionCommitter()
+    @GestureState private var isSwipeDismissDragActive = false
+    @State private var swipeDismissTracker = HCComposerSwipeDismissTracker()
     #endif
 
     var isDesktopLayout: Bool {
@@ -273,7 +275,13 @@ struct GlassChatComposer: View {
             trigger: autocompleteTrigger,
             optionsCount: autocompleteOptionsCount
         )
-        let escapeCommandActive = showsAutocompleteOverlay || scene.replyingToMessage != nil || (streaming && !stopping)
+        let escapeCommandActive = HCWindowCommandPolicy.isComposerEscapeCommandActive(
+            showsAutocompleteOverlay: showsAutocompleteOverlay,
+            hasReplyQuote: scene.replyingToMessage != nil,
+            isRunning: streaming,
+            isStopping: stopping,
+            modal: scene.escapeModalState
+        )
         let isDesktop = isDesktopLayout
         let presentation = HCComposerPresentation.resolve(
             isDesktop: isDesktop,
@@ -400,12 +408,25 @@ struct GlassChatComposer: View {
             #if canImport(UIKit)
             .simultaneousGesture(
                 DragGesture(minimumDistance: 16, coordinateSpace: .local)
+                    .onChanged { _ in
+                        swipeDismissTracker.recordChange(
+                            gestureWasActive: isSwipeDismissDragActive,
+                            isAtTop: isComposerTextAtTopForSwipeDismiss
+                        )
+                    }
+                    .updating($isSwipeDismissDragActive) { _, state, _ in
+                        state = true
+                    }
                     .onEnded { value in
-                        if HCComposerSwipeDismissPolicy.shouldDismiss(
-                            translation: value.translation,
-                            predictedEndTranslation: value.predictedEndTranslation,
-                            isKeyboardActive: isSoftwareKeyboardVisible || isComposerFocused.wrappedValue
-                        ) {
+                        let eligible = swipeDismissTracker.consumeOnEnd(
+                            isAtTop: isComposerTextAtTopForSwipeDismiss
+                        )
+                        if eligible,
+                           HCComposerSwipeDismissPolicy.shouldDismiss(
+                               translation: value.translation,
+                               predictedEndTranslation: value.predictedEndTranslation,
+                               isKeyboardActive: isSoftwareKeyboardVisible || isComposerFocused.wrappedValue
+                           ) {
                             dismissKeyboardViaAccessibility()
                         }
                     }
@@ -499,11 +520,66 @@ struct GlassChatComposer: View {
             onDeactivateOrDisappear: { isDisappear in
                 releasePostSendCardHold()
                 voiceDictation.cancel()
-                if isDisappear, isComposerModalPresented.wrappedValue {
-                    isComposerModalPresented.wrappedValue = false
+                if isDisappear {
+                    if isComposerModalPresented.wrappedValue {
+                        isComposerModalPresented.wrappedValue = false
+                    }
+                    if scene.composerModalPresented {
+                        scene.composerModalPresented = false
+                    }
                 }
             }
         )
+    }
+
+    #if canImport(UIKit)
+    private var isComposerTextAtTopForSwipeDismiss: Bool {
+        guard let textView = compositionCommitter.view else { return true }
+        return HCComposerSwipeDismissGate.canDismissKeyboard(
+            isTextScrollable: textView.isScrollEnabled
+                && textView.contentSize.height > textView.bounds.height + 1,
+            contentOffsetY: textView.contentOffset.y,
+            topAdjustedInset: textView.adjustedContentInset.top,
+            isTextViewDecelerating: textView.isDecelerating
+        )
+    }
+    #endif
+}
+
+/// Gesture-lifecycle tracker for composer pull-down keyboard dismissal.
+/// Pairing `@GestureState` (`gestureWasActive`) with `recordChange` guarantees that a cancelled
+/// drag never leaves stale `startedAtTop` state behind for the next pull gesture.
+struct HCComposerSwipeDismissTracker: Equatable, Sendable {
+    private(set) var startedAtTop: Bool?
+
+    mutating func recordChange(gestureWasActive: Bool, isAtTop: Bool) {
+        if !gestureWasActive || startedAtTop == nil {
+            startedAtTop = isAtTop
+        }
+    }
+
+    mutating func consumeOnEnd(isAtTop: Bool) -> Bool {
+        defer { startedAtTop = nil }
+        return (startedAtTop ?? isAtTop) && isAtTop
+    }
+}
+
+/// Pure gate preventing pull-down keyboard dismissal from firing while the user is scrolling back up
+/// through a multi-line draft inside the composer text view.
+enum HCComposerSwipeDismissGate {
+    static func canDismissKeyboard(
+        isTextScrollable: Bool,
+        contentOffsetY: CGFloat,
+        topAdjustedInset: CGFloat,
+        isTextViewDecelerating: Bool
+    ) -> Bool {
+        guard isTextScrollable else { return true }
+        guard !isTextViewDecelerating,
+              contentOffsetY.isFinite,
+              topAdjustedInset.isFinite else {
+            return false
+        }
+        return contentOffsetY <= -topAdjustedInset + 1
     }
 }
 

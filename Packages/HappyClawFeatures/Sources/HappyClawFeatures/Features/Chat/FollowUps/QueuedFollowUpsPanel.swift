@@ -249,11 +249,12 @@ struct QueuedFollowUpsPanel: View {
                                     editingDraft = ""
                                     editingSessionKey = nil
                                 }
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(palette.textSecondary)
-                                .buttonStyle(.plain)
+                                .buttonStyle(.bordered)
+                                .buttonBorderShape(.capsule)
+                                .controlSize(.small)
+                                .tint(palette.textSecondary)
 
-                                Button {
+                                Button("保存") {
                                     let nextText = editingDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                                     guard !nextText.isEmpty else { return }
                                     let originScope = store.taskScope
@@ -279,15 +280,11 @@ struct QueuedFollowUpsPanel: View {
                                             scene.recoverUnsentMessageToDraft(sessionKey: targetKey, text: nextText)
                                         }
                                     }
-                                } label: {
-                                    Text("保存")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(palette.onAccent)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 5)
-                                        .background(Capsule().fill(palette.accent))
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.borderedProminent)
+                                .buttonBorderShape(.capsule)
+                                .controlSize(.small)
+                                .tint(palette.accent)
                                 .disabled(editingDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isActing)
                             }
                         }
@@ -433,7 +430,7 @@ struct QueuedFollowUpsPanel: View {
                 .fill(palette.isDark ? Color.white.opacity(0.06) : palette.elevated.opacity(0.92))
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(palette.border.opacity(0.65), lineWidth: 0.65)
+                        .strokeBorder(palette.border.opacity(0.65), lineWidth: 0.5)
                 )
         )
     }

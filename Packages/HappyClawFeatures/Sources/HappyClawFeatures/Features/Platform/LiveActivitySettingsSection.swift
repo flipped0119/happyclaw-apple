@@ -43,42 +43,43 @@ struct LiveActivitySettingsSection: View {
                               showDot: true)
             }
 
-            LabeledContent("设备绑定阶段", value: activationLabel(activationState))
-
             if snapshot.isSupportedOnPlatform {
-                LabeledContent("系统权限", value: snapshot.areActivitiesEnabled ? "已允许" : "已在系统设置关闭")
-                LabeledContent("活跃实时活动", value: "\(snapshot.activeActivityCount)")
-                LabeledContent("远程启动令牌", value: snapshot.hasPushToStartToken ? "已就绪" : "等待系统下发")
-                if let instanceId = snapshot.fleetInstanceID, !instanceId.isEmpty {
-                    LabeledContent("当前实例", value: String(instanceId.prefix(8)))
-                }
-                if let lastReconcileAt = snapshot.lastReconcileAt {
-                    LabeledContent("最近对账") {
-                        Text(lastReconcileAt, style: .relative)
+                DisclosureGroup("实时活动诊断") {
+                    LabeledContent("设备绑定阶段", value: activationLabel(activationState))
+                    LabeledContent("系统权限", value: snapshot.areActivitiesEnabled ? "已允许" : "已在系统设置关闭")
+                    LabeledContent("活跃实时活动", value: "\(snapshot.activeActivityCount)")
+                    LabeledContent("远程启动令牌", value: snapshot.hasPushToStartToken ? "已就绪" : "等待系统下发")
+                    if let instanceId = snapshot.fleetInstanceID, !instanceId.isEmpty {
+                        LabeledContent("当前实例", value: String(instanceId.prefix(8)))
+                    }
+                    if let lastReconcileAt = snapshot.lastReconcileAt {
+                        LabeledContent("最近对账") {
+                            Text(lastReconcileAt, style: .relative)
+                                .hcFont(.caption)
+                                .foregroundStyle(palette.textSecondary)
+                        }
+                    }
+                    if let message = snapshot.lastStatusMessage, !message.isEmpty {
+                        Text(message)
                             .hcFont(.caption)
                             .foregroundStyle(palette.textSecondary)
                     }
-                }
-                if let message = snapshot.lastStatusMessage, !message.isEmpty {
-                    Text(message)
-                        .hcFont(.caption)
-                        .foregroundStyle(palette.textSecondary)
-                }
-                if let hook = activeSession?.liveActivityCoordinator {
-                    Button {
-                        guard !isReconciling else { return }
-                        isReconciling = true
-                        Task {
-                            defer { isReconciling = false }
-                            await hook.startAndReconcile()
+                    if let hook = activeSession?.liveActivityCoordinator {
+                        Button {
+                            guard !isReconciling else { return }
+                            isReconciling = true
+                            Task {
+                                defer { isReconciling = false }
+                                await hook.startAndReconcile()
+                            }
+                        } label: {
+                            Label(
+                                isReconciling ? "正在同步灵动岛状态…" : "重新同步灵动岛状态",
+                                systemImage: "arrow.triangle.2.circlepath"
+                            )
                         }
-                    } label: {
-                        Label(
-                            isReconciling ? "正在同步灵动岛状态…" : "重新同步灵动岛状态",
-                            systemImage: "arrow.triangle.2.circlepath"
-                        )
+                        .disabled(isReconciling)
                     }
-                    .disabled(isReconciling)
                 }
             } else {
                 Text("当前设备或构建未启用 Live Activities 能力；可在开启扩展签名的 iOS 构建中使用灵动岛实时任务投影。")

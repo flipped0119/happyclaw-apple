@@ -28,10 +28,7 @@ extension SessionsListContentView {
     var toolbarLayout: HCConversationListToolbarLayout {
         HCConversationListToolbarLayout(
             pendingInboxCount: store.pendingInboxBadgeCount,
-            isSidebarColumn: isSidebarColumn,
-            omitsNewSession: HCDuoAdaptiveLayoutPolicy.omitsDuplicatedSidebarActions(
-                showsTrailingActionRail: duoTrailingActionRailShown
-            )
+            isSidebarColumn: isSidebarColumn
         )
     }
 

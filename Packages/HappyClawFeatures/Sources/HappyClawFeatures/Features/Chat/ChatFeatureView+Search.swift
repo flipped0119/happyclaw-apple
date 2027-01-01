@@ -115,6 +115,7 @@ private struct ChatInChatSearchBarView: View {
                         return .handled
                     }
                     .onAppear {
+                        isSearchFieldFocused.wrappedValue = true
                         if !query.isEmpty {
                             let anchoredId = activeMatchMessageId
                                 ?? (cachedMatchIds.indices.contains(activeMatchIndex)
@@ -131,6 +132,11 @@ private struct ChatInChatSearchBarView: View {
                             if let targetId = activeMatchMessageId {
                                 onJump(targetId)
                             }
+                        }
+                    }
+                    .onChange(of: scene.sidebarTransientState.inChatSearchFocusTrigger) { _, _ in
+                        if isSearchBarVisible {
+                            isSearchFieldFocused.wrappedValue = true
                         }
                     }
                     .onChange(of: query) { _, _ in

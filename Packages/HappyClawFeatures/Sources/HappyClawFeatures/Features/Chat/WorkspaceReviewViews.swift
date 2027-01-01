@@ -58,7 +58,7 @@ struct WorkspaceFilePreview: View {
                 let error = localError ?? store.domainErrors[target.id]
                 // With nothing loaded the error is shown in the placeholder below, once.
                 if let error, text != nil || localURL != nil || editing {
-                    Text(error).foregroundStyle(.red).padding(.horizontal).textSelection(.enabled)
+                    Text(error).foregroundStyle(palette.danger).padding(.horizontal).textSelection(.enabled)
                 }
                 if loading { ProgressView("正在加载…").frame(maxWidth: .infinity) }
                 if editing {
@@ -100,8 +100,13 @@ struct WorkspaceFilePreview: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { if dirty { closeAfterDiscard = true; confirmDiscard = true } else { dismiss() } }.disabled(busy)
+                HCSheetClose(id: "workspace-file-preview-close", disabled: busy, doneOnMac: !editing) {
+                    if dirty {
+                        closeAfterDiscard = true
+                        confirmDiscard = true
+                    } else {
+                        dismiss()
+                    }
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
                     if editing {
@@ -370,6 +375,7 @@ private struct PDFFileView: NSViewRepresentable {
 
 struct GitChangesView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.hcPalette) private var palette
     let target: WorkspaceReviewTarget
     @State private var scope = "working"
     @State private var wraps = true
@@ -387,7 +393,7 @@ struct GitChangesView: View {
                 Text("工作目录").tag("working"); Text("整个分支").tag("branch")
             }.pickerStyle(.segmented).padding(.horizontal)
             Toggle("自动换行", isOn: $wraps).padding(.horizontal).frame(minHeight: 44)
-            if let error = store.domainErrors[target.id] { Text(error).foregroundStyle(.red) }
+            if let error = store.domainErrors[target.id] { Text(error).foregroundStyle(palette.danger) }
             if loading { ProgressView("正在加载变更…") }
             if let status {
                 if status.state != "ok" {
@@ -396,7 +402,7 @@ struct GitChangesView: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 12) {
                             if let branch = status.branch { Text("分支：\(branch)").font(.caption).padding(.horizontal) }
-                            if status.truncated == true { Text("文件列表已截断，共 \(status.total_files ?? 0) 个文件").foregroundStyle(.orange).padding() }
+                            if status.truncated == true { Text("文件列表已截断，共 \(status.total_files ?? 0) 个文件").foregroundStyle(palette.warning).padding() }
                             if status.files?.isEmpty != false { Text("没有变更").padding() }
                             ForEach(status.files ?? []) { file in
                                 GitFileDisclosure(
@@ -439,6 +445,7 @@ struct GitChangesView: View {
 
 private struct GitFileDisclosure: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.hcPalette) private var palette
     let target: WorkspaceReviewTarget
     let file: GitReviewFile
     let scope: String
@@ -463,9 +470,9 @@ private struct GitFileDisclosure: View {
         DisclosureGroup(isExpanded: $expanded) {
             VStack(alignment: .leading) {
                 if loading { ProgressView("正在加载 Diff…") }
-                if let error { Text(error).foregroundStyle(.red); Button("重试") { retry = UUID() }.frame(minHeight: 44) }
+                if let error { Text(error).foregroundStyle(palette.danger); Button("重试") { retry = UUID() }.frame(minHeight: 44) }
                 if let diff {
-                    if diff.state != "ok" { Text(diff.message ?? diff.error ?? "无法获取 Diff").foregroundStyle(.orange) }
+                    if diff.state != "ok" { Text(diff.message ?? diff.error ?? "无法获取 Diff").foregroundStyle(palette.warning) }
                     else if diff.binary == true { Text("二进制文件，无法显示文本差异") }
                     else if (diff.diff ?? "").isEmpty { Text("没有可显示的文本差异") }
                     else {
@@ -477,7 +484,7 @@ private struct GitFileDisclosure: View {
                             selectionController: selectionController
                         )
                     }
-                    if diff.truncated == true { Text("Diff 已被服务器截断").foregroundStyle(.orange) }
+                    if diff.truncated == true { Text("Diff 已被服务器截断").foregroundStyle(palette.warning) }
                 }
             }
         } label: {
@@ -486,8 +493,8 @@ private struct GitFileDisclosure: View {
                 if let original = file.orig_path { Text("原路径：\(original)").font(.caption).foregroundStyle(.secondary) }
                 HStack {
                     Text(statusLabel(file.status)).font(.caption)
-                    Text("+\(file.additions.map(String.init) ?? "—")").foregroundStyle(.green)
-                    Text("−\(file.deletions.map(String.init) ?? "—")").foregroundStyle(.red)
+                    Text("+\(file.additions.map(String.init) ?? "—")").foregroundStyle(palette.success)
+                    Text("−\(file.deletions.map(String.init) ?? "—")").foregroundStyle(palette.danger)
                 }.font(.caption.monospacedDigit())
             }.frame(minHeight: 44)
         }

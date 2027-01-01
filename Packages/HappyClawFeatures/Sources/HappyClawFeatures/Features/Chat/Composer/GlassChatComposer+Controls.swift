@@ -284,9 +284,15 @@ extension GlassChatComposer {
             escapeCommandActive: escapeCommandActive,
             selectionResetGeneration: composerSelectionResetGeneration,
             compositionCommitter: compositionCommitter,
-            onReturn: {
+            isSoftwareKeyboardVisible: isSoftwareKeyboardVisible,
+            onReturn: { isHandlingPaste, anySoftwareKeyboardVisible in
                 if applyCompletion() { return true }
-                guard HCComposerLayoutPolicy.touchReturnKeySends else { return false }
+                guard HCWindowCommandPolicy.shouldReturnKeySendOnUIKit(
+                    hardwareKeyboardAttached: HCComposerFocusPolicy.hardwareKeyboardAttached,
+                    isSoftwareKeyboardVisible: anySoftwareKeyboardVisible,
+                    isHandlingPaste: isHandlingPaste,
+                    returnKeySendsMessage: scene.environment.preferences.appearance.returnKeySendsMessage
+                ) else { return false }
                 if canSend && !scene.isSending {
                     triggerSendDraft()
                 }
@@ -322,7 +328,7 @@ extension GlassChatComposer {
             textFieldFocused: $textFieldFocused,
             onSyncMacCaretSelection: { text, textView in syncMacCaretSelection(for: text, expectedTextView: textView) },
             hasMacMarkedText: { hasMacMarkedText },
-            onReturn: {
+            onReturn: { _, _ in
                 if applyCompletion() { return true }
                 guard HCComposerLayoutPolicy.touchReturnKeySends else { return false }
                 if canSend && !scene.isSending {

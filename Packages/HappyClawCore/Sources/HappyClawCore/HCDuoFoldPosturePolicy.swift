@@ -54,8 +54,20 @@ public struct HCDuoCreaseInsets: Equatable, Hashable, Sendable {
 /// Pure-value policy governing iPhone Duo hinge angle blur, Book Posture detection,
 /// and physical crease safe margins (zero SwiftUI/UIKit dependencies).
 public enum HCDuoFoldPosturePolicy: Sendable {
-    /// Peak blur radius (pt) applied during continuous half-fold transitions.
+    /// Peak blur radius (pt) applied during active folding motion transitions.
     public static let maxFoldTransitionBlurRadius: CGFloat = 6
+
+    /// Minimum hinge angle change (radians, ~2.0°) required to suppress handheld micro-jitter.
+    public static let hingeAngleDeadzoneRadians: Double = 0.035
+
+    /// Minimum angular speed (rad/s, ~14°/s) before active fold-transition blur engages.
+    public static let foldBlurMinAngularVelocityRadPerSec: Double = 0.25
+
+    /// Angular speed (rad/s, ~92°/s) at which fold-transition blur reaches its spatial envelope peak.
+    public static let foldBlurPeakAngularVelocityRadPerSec: Double = 1.6
+
+    /// Maximum sample interval (seconds) considered part of one continuous folding motion.
+    public static let foldBlurMaxSampleIntervalSeconds: Double = 0.6
 
     /// Standard safe inset (pt) applied on each side of the physical hinge in Book Posture.
     public static let standardCreaseInset: CGFloat = 12
@@ -107,6 +119,69 @@ public enum HCDuoFoldPosturePolicy: Sendable {
             reduceMotion: reduceMotion,
             reduceTransparency: reduceTransparency
         )
+    }
+
+    /// Suppresses sub-threshold handheld hinge jitter (`< 0.035 rad`, ~2°) while always forwarding
+    /// status transitions (`.fullyOpen` / `.partiallyOpen` / `.closed` / `.unknown`) and angle availability changes.
+    public static func shouldReportHingeChange(
+        from previous: HCDuoHingeState?,
+        to next: HCDuoHingeState,
+        deadzoneRadians: Double = hingeAngleDeadzoneRadians
+    ) -> Bool {
+        guard let previous else { return true }
+        if previous.status != next.status { return true }
+        switch (previous.angleRadians, next.angleRadians) {
+        case (nil, nil):
+            return false
+        case (nil, _), (_, nil):
+            return true
+        case let (prevAngle?, nextAngle?):
+            let threshold = deadzoneRadians.isFinite ? max(0, deadzoneRadians) : hingeAngleDeadzoneRadians
+            return abs(nextAngle - prevAngle) >= threshold
+        }
+    }
+
+    /// Velocity-gated fold-transition blur so holding a Duo stationary in Book Posture never stays blurred.
+    ///
+    /// Returns `0pt` when `reduceMotion` / `reduceTransparency` is enabled, when `current.status != .partiallyOpen`,
+    /// when angular displacement is inside `hingeAngleDeadzoneRadians`, when `elapsedSeconds` is outside
+    /// `(0, foldBlurMaxSampleIntervalSeconds]`, or when angular velocity is below `foldBlurMinAngularVelocityRadPerSec`.
+    public static func motionFoldTransitionBlurRadius(
+        previous: HCDuoHingeState?,
+        current: HCDuoHingeState,
+        elapsedSeconds: Double,
+        reduceMotion: Bool,
+        reduceTransparency: Bool
+    ) -> CGFloat {
+        guard !reduceMotion,
+              !reduceTransparency,
+              current.status == .partiallyOpen,
+              let prevAngle = previous?.angleRadians,
+              let currAngle = current.angleRadians,
+              prevAngle.isFinite,
+              currAngle.isFinite,
+              elapsedSeconds.isFinite,
+              elapsedSeconds > 0,
+              elapsedSeconds <= foldBlurMaxSampleIntervalSeconds else {
+            return 0
+        }
+        let delta = abs(currAngle - prevAngle)
+        guard delta >= hingeAngleDeadzoneRadians else {
+            return 0
+        }
+        let angularVelocity = delta / elapsedSeconds
+        guard angularVelocity >= foldBlurMinAngularVelocityRadPerSec else {
+            return 0
+        }
+        let velocitySpan = max(foldBlurPeakAngularVelocityRadPerSec - foldBlurMinAngularVelocityRadPerSec, 0.001)
+        let velocityFactor = min(max((angularVelocity - foldBlurMinAngularVelocityRadPerSec) / velocitySpan, 0), 1)
+        let spatialEnvelope = foldTransitionBlurRadius(
+            angleRadians: currAngle,
+            status: current.status,
+            reduceMotion: false,
+            reduceTransparency: false
+        )
+        return spatialEnvelope * CGFloat(velocityFactor)
     }
 
     /// Determines whether the foldable should present Book Posture (physical crease split).

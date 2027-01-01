@@ -122,12 +122,11 @@ public enum HCDuoAdaptiveLayoutPolicy: Equatable, Sendable {
         return preferredSplitColumnVisibility(posture: next.posture, hasActiveSession: next.selection != nil)
     }
 
-    // MARK: - Regular / Unfolded Duo Draggable Split Divider & Optional Trailing Action Rail
+    // MARK: - Regular / Unfolded Duo Draggable Split Divider
 
     public static let draggableSidebarWidthRange: ClosedRange<CGFloat> = 220 ... 340
     public static let sidebarCollapseThreshold: CGFloat = 180
     public static let collapsedIconRailWidth: CGFloat = 56
-    public static let trailingActionRailWidth: CGFloat = 48
 
     public enum SidebarDragOutcome: Equatable, Sendable {
         case resize(CGFloat)
@@ -184,54 +183,8 @@ public enum HCDuoAdaptiveLayoutPolicy: Equatable, Sendable {
         )
     }
 
-    /// Trailing thumb action rail activates strictly on unfolded landscape iPhone Duo when opted in.
-    /// Folded Duo cover display (`.compact`), portrait Duo (`.tallRegular`), ordinary iPhone (`.compact`),
-    /// iPad (`toolbarVerticalEdge == nil`), and macOS (`isMac == true`) always return `nil`.
-    public static func trailingActionRailEdge(
-        enabledInPreferences: Bool,
-        posture: HCDuoWindowPosture,
-        toolbarVerticalEdge: HorizontalEdge?,
-        isMac: Bool
-    ) -> HorizontalEdge? {
-        guard enabledInPreferences,
-              !isMac,
-              posture == .wideRegular,
-              let toolbarVerticalEdge
-        else {
-            return nil
-        }
-        return toolbarVerticalEdge
-    }
-
-    public static func showsTrailingActionRail(
-        enabledInPreferences: Bool,
-        posture: HCDuoWindowPosture,
-        toolbarVerticalEdge: HorizontalEdge?,
-        isMac: Bool
-    ) -> Bool {
-        trailingActionRailEdge(
-            enabledInPreferences: enabledInPreferences,
-            posture: posture,
-            toolbarVerticalEdge: toolbarVerticalEdge,
-            isMac: isMac
-        ) != nil
-    }
-
-    /// When the trailing thumb action rail is shown, it owns Settings (`.platform`), so sidebar
-    /// navigation bars omit `.platform` to stay single-owner while keeping Chat, Agents, and
-    /// Automations 1-tap reachable.
-    public static func omitsPlatformTabFromSidebarChrome(showsTrailingActionRail: Bool) -> Bool {
-        showsTrailingActionRail
-    }
-
-    /// Keeps New Chat, Search, and Settings single-owner: omitted from the sidebar bar and
-    /// collapsed leading icon rail whenever the trailing thumb action rail owns them.
-    public static func omitsDuplicatedSidebarActions(showsTrailingActionRail: Bool) -> Bool {
-        showsTrailingActionRail
-    }
-
-    /// Resolves the target workspace for creating a new conversation from the collapsed or trailing
-    /// action rail, matching `SessionFeedModel.activeTargetWorkspace` so an explicit sidebar scope
+    /// Resolves the target workspace for creating a new conversation from the collapsed
+    /// leading rail, matching `SessionFeedModel.activeTargetWorkspace` so an explicit sidebar scope
     /// always takes precedence over the detail column's open workspace.
     public static func resolvedRailNewSessionWorkspaceJid(
         feedTargetWorkspaceJid: String?,
@@ -271,6 +224,22 @@ public enum HCDuoAdaptiveLayoutPolicy: Equatable, Sendable {
     ) -> CGFloat {
         HCDuoFoldPosturePolicy.foldTransitionBlurRadius(
             hingeState: hingeState,
+            reduceMotion: reduceMotion,
+            reduceTransparency: reduceTransparency
+        )
+    }
+
+    public static func motionFoldTransitionBlurRadius(
+        previous: HCDuoHingeState?,
+        current: HCDuoHingeState,
+        elapsedSeconds: Double,
+        reduceMotion: Bool,
+        reduceTransparency: Bool
+    ) -> CGFloat {
+        HCDuoFoldPosturePolicy.motionFoldTransitionBlurRadius(
+            previous: previous,
+            current: current,
+            elapsedSeconds: elapsedSeconds,
             reduceMotion: reduceMotion,
             reduceTransparency: reduceTransparency
         )
