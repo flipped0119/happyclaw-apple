@@ -275,7 +275,7 @@ public struct HCMermaidDiagramCard: View {
                 themeSignature: theme.cacheSignature
             )
 
-            Divider().overlay(palette.border.opacity(0.6))
+            Divider().overlay(palette.border.opacity(0.45))
 
             switch presentation {
             case .streamingSource:
@@ -302,7 +302,7 @@ public struct HCMermaidDiagramCard: View {
                 .fill(palette.codeBackground)
                 .overlay(
                     RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .strokeBorder(palette.border.opacity(palette.borderOpacity), lineWidth: 0.7)
+                        .strokeBorder(palette.border.opacity(palette.borderOpacity), lineWidth: HCCodeBlockMetrics.borderLineWidth)
                 )
         )
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
@@ -368,7 +368,7 @@ public struct HCMermaidDiagramCard: View {
         HStack(spacing: 4) {
             Image(systemName: "point.3.connected.trianglepath.dotted")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(palette.accent)
+                .foregroundStyle(palette.textSecondary)
             Text(title)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(palette.textPrimary)
@@ -390,18 +390,18 @@ public struct HCMermaidDiagramCard: View {
                         } label: {
                             Text(mode.shortLabel)
                                 .hcFont(.micro, weight: selected ? .semibold : .medium)
-                                .foregroundStyle(selected ? palette.accent : palette.textSecondary)
                                 .fixedSize()
-                                .padding(.horizontal, 7)
+                                .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                                 .background(
-                                    Capsule(style: .continuous)
-                                        .fill(selected ? palette.accentSoft : Color.clear)
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(selected ? palette.textPrimary.opacity(palette.isDark ? 0.12 : 0.065) : Color.clear)
                                 )
                                 .frame(minHeight: 36)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.borderless)
+                        .tint(selected ? palette.textPrimary : palette.textSecondary)
                         .accessibilityLabel("切换到\(mode.shortLabel)视图")
                         .accessibilityAddTraits(selected ? [.isSelected] : [])
                     }
@@ -419,11 +419,11 @@ public struct HCMermaidDiagramCard: View {
                 } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(palette.textSecondary)
                         .frame(minWidth: 32, minHeight: 36)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
+                .tint(palette.textSecondary)
                 .accessibilityLabel("全屏预览图表")
             }
 
@@ -432,11 +432,11 @@ public struct HCMermaidDiagramCard: View {
             } label: {
                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(copied ? palette.success : palette.textSecondary)
                     .frame(minWidth: 32, minHeight: 36)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
+            .tint(copied ? palette.success : palette.textSecondary)
             .accessibilityLabel(copied ? "已复制 Mermaid 源码" : "复制 Mermaid 源码")
         }
         .padding(.horizontal, 12)
@@ -523,19 +523,18 @@ public struct HCMermaidDiagramCard: View {
                     } label: {
                         Label("重试", systemImage: "arrow.clockwise")
                             .hcFont(.micro, weight: .semibold)
-                            .foregroundStyle(palette.accent)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Capsule().fill(palette.accentSoft))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .tint(palette.accent)
                     .accessibilityLabel("重试渲染 Mermaid 图表")
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .background(palette.surface.opacity(0.65))
 
-                Divider().overlay(palette.border.opacity(0.5))
+                Divider().overlay(palette.border.opacity(0.45))
 
                 switch HCMermaidDisplayPolicy.failureFallback(hasStructure: hasStructure) {
                 case .structure:
@@ -560,12 +559,11 @@ public struct HCMermaidDiagramCard: View {
                     } label: {
                         Text("先看结构预览")
                             .hcFont(.micro, weight: .medium)
-                            .foregroundStyle(palette.accent)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Capsule().fill(palette.accentSoft))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .tint(palette.accent)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -739,12 +737,12 @@ public struct HCMermaidEdgeRow: View {
             .padding(.vertical, 5)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(accented ? palette.accentSoft : palette.surface)
+                    .fill(accented ? palette.accent.opacity(palette.isDark ? 0.14 : 0.075) : palette.surface)
                     .overlay(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .strokeBorder(
-                                accented ? palette.accent.opacity(0.28) : palette.border.opacity(0.75),
-                                lineWidth: 0.7
+                                accented ? palette.accent.opacity(0.24) : palette.border.opacity(0.65),
+                                lineWidth: HCCodeBlockMetrics.borderLineWidth
                             )
                     )
             )
