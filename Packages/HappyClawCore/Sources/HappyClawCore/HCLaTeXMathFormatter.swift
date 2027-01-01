@@ -322,6 +322,21 @@ public enum HCLaTeXMathFormatter {
         }
     }
 
+    /// Strips outer math delimiters (`$$...$$`, `\[...\]`, `\(...\)`, `$...$`) and surrounding whitespace.
+    public static func stripDelimiters(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("$$") && s.hasSuffix("$$") && s.count >= 4 {
+            s = String(s.dropFirst(2).dropLast(2))
+        } else if s.hasPrefix("\\[") && s.hasSuffix("\\]") && s.count >= 4 {
+            s = String(s.dropFirst(2).dropLast(2))
+        } else if s.hasPrefix("\\(") && s.hasSuffix("\\)") && s.count >= 4 {
+            s = String(s.dropFirst(2).dropLast(2))
+        } else if s.hasPrefix("$") && s.hasSuffix("$") && s.count >= 2 {
+            s = String(s.dropFirst().dropLast())
+        }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// 是否在离线格式化的 UTF-8 字节预算内。
     public static func canFormat(_ latex: String) -> Bool {
         latex.utf8.count <= maximumSourceBytes

@@ -30,6 +30,7 @@ let package = Package(
             ],
             resources: [
                 .copy("Resources/Mermaid"),
+                .copy("Resources/KaTeX"),
             ],
             swiftSettings: [
                 .swiftLanguageMode(.v6),

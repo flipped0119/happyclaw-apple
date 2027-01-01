@@ -27,8 +27,7 @@ public enum HCNativeProse {
     /// Whether `block` is plain styled text the native view draws.
     public static func isNativeText(_ block: MarkdownBlock) -> Bool {
         switch block {
-        case .heading, .bullet, .numbered: true
-        case let .paragraph(_, text): !MarkdownReader.containsInlineMath(text)
+        case .heading, .bullet, .numbered, .paragraph: true
         default: false
         }
     }

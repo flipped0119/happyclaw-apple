@@ -287,6 +287,7 @@ public struct HCFormulaMetrics: Sendable, Equatable {
         let prefix: String
         let maskedMarkdown: String
         let replacements: [(placeholder: String, formatted: String)]
+        let rawLatex: [String]
     }
 
     private static let placeholderTerminatorScalar = Unicode.Scalar(0xE002)
@@ -332,17 +333,19 @@ public struct HCFormulaMetrics: Sendable, Equatable {
         var masked = ""
         masked.reserveCapacity(raw.utf8.count)
         var replacements: [(placeholder: String, formatted: String)] = []
+        var rawLatex: [String] = []
         for segment in segments {
             switch segment {
             case let .text(chunk):
                 masked.append(chunk)
-            case let .math(_, formatted):
+            case let .math(raw, formatted):
                 let token = "\(prefix)\(replacements.count)\u{E002}"
                 masked.append(token)
                 replacements.append((token, formatted))
+                rawLatex.append(HCLaTeXMathFormatter.stripDelimiters(raw))
             }
         }
-        return MaskedInlineMath(prefix: prefix, maskedMarkdown: masked, replacements: replacements)
+        return MaskedInlineMath(prefix: prefix, maskedMarkdown: masked, replacements: replacements, rawLatex: rawLatex)
     }
 
     /// Single-pass O(n) scan over Unicode scalars that locates every placeholder token
@@ -499,28 +502,20 @@ public struct HCFormulaMetrics: Sendable, Equatable {
         return rebuilt
     }
 
-    /// Builds inline attributed text with prose runs, neutral-tracking inline code runs, and
-    /// dynamically sized + baseline-aligned inline LaTeX math runs while preserving surrounding
-    /// Markdown emphasis and links across formulas.
-    public static func inlineAttributedText(
+    struct ResolvedMaskedAttributed {
+        let masked: MaskedInlineMath
+        let combined: AttributedString
+        let matches: [(range: Range<AttributedString.Index>, replacementIndex: Int)]
+    }
+
+    static func resolveMaskedAttributed(
         _ raw: String,
         basePointSize: CGFloat,
         dynamicTypeSize: DynamicTypeSize,
         palette: HappyClawPalette,
         cacheResult: Bool
-    ) -> AttributedString {
-        guard let initialMasked = maskInlineMath(raw) else {
-            return stylingInlineCodeSpans(
-                ChatPlainLinkDetector.linkedInlineMarkdown(raw, cacheResult: cacheResult),
-                palette: palette
-            )
-        }
-        let metrics = resolve(
-            basePointSize: basePointSize,
-            dynamicTypeSize: dynamicTypeSize,
-            textSize: palette.textSize,
-            isBlock: false
-        )
+    ) -> ResolvedMaskedAttributed? {
+        guard let initialMasked = maskInlineMath(raw) else { return nil }
         var masked = initialMasked
         var combined = stylingInlineCodeSpans(
             ChatPlainLinkDetector.linkedInlineMarkdown(masked.maskedMarkdown, cacheResult: cacheResult),
@@ -545,18 +540,43 @@ public struct HCFormulaMetrics: Sendable, Equatable {
                     expectedCount: masked.replacements.count
                 )
             }
-            guard located != nil else {
-                return stylingInlineCodeSpans(
-                    ChatPlainLinkDetector.linkedInlineMarkdown(raw, cacheResult: cacheResult),
-                    palette: palette
-                )
-            }
         }
-        guard let matches = located else { return combined }
+        guard let matches = located else { return nil }
+        return ResolvedMaskedAttributed(masked: masked, combined: combined, matches: matches)
+    }
+
+    /// Builds inline attributed text with prose runs, neutral-tracking inline code runs, and
+    /// dynamically sized + baseline-aligned inline LaTeX math runs while preserving surrounding
+    /// Markdown emphasis and links across formulas.
+    public static func inlineAttributedText(
+        _ raw: String,
+        basePointSize: CGFloat,
+        dynamicTypeSize: DynamicTypeSize,
+        palette: HappyClawPalette,
+        cacheResult: Bool
+    ) -> AttributedString {
+        guard let resolved = resolveMaskedAttributed(
+            raw,
+            basePointSize: basePointSize,
+            dynamicTypeSize: dynamicTypeSize,
+            palette: palette,
+            cacheResult: cacheResult
+        ) else {
+            return stylingInlineCodeSpans(
+                ChatPlainLinkDetector.linkedInlineMarkdown(raw, cacheResult: cacheResult),
+                palette: palette
+            )
+        }
+        let metrics = resolve(
+            basePointSize: basePointSize,
+            dynamicTypeSize: dynamicTypeSize,
+            textSize: palette.textSize,
+            isBlock: false
+        )
         return replacingPlaceholders(
-            in: combined,
-            matches: matches,
-            replacements: masked.replacements,
+            in: resolved.combined,
+            matches: resolved.matches,
+            replacements: resolved.masked.replacements,
             metrics: metrics
         )
     }

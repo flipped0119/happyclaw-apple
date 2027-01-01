@@ -27,14 +27,14 @@ struct HCNativeProseSegmentTests {
         #expect(segments.map(\.id) == [0, 4, 5])
     }
 
-    @Test func inlineMathParagraphsQuotesTablesAndTasksStayBlocks() {
+    @Test func inlineMathParagraphsStayNativeWhileQuotesTablesAndTasksStayBlocks() {
         let math = MarkdownBlock.paragraph(id: 0, text: "面积 $a^2$ 平方")
         #expect(MarkdownReader.containsInlineMath("面积 $a^2$ 平方"))
-        #expect(!HCNativeProse.isNativeText(math))
+        #expect(HCNativeProse.isNativeText(math))
         #expect(!HCNativeProse.isNativeText(.blockquote(id: 1, text: "引用")))
         #expect(!HCNativeProse.isNativeText(.table(id: 2, headers: ["a"], rows: [["1"]])))
         #expect(!HCNativeProse.isNativeText(.task(id: 3, checked: true, text: "完成")))
-        #expect(HCNativeProse.segments([math]) == [.block(math)])
+        #expect(HCNativeProse.segments([math]) == [.text([math])])
     }
 
     @Test func emptyInputHasNoSegments() {
