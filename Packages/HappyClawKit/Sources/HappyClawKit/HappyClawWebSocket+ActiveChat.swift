@@ -71,6 +71,35 @@ extension HappyClawWebSocketClient {
         }
     }
 
+    /// Forgets the resume cursor, so the next connect is a fresh one (no `afterSeq`) and
+    /// the app pulls once. A generation fence prevents stale async acks from restoring it.
+    public func invalidateResumeCursor(generation: UInt64? = nil) {
+        if let generation {
+            guard generation >= cursorAckGeneration else { return }
+            cursorAckGeneration = generation
+        } else {
+            cursorAckGeneration &+= 1
+        }
+        lastReceivedSeq = 0
+        lastStreamId = nil
+    }
+
+    /// Advances the reconnect resume cursor only after the downstream single-writer (`EventRouter`)
+    /// has durably committed the frame or backfill cursor to SQLite. When `generation` is provided,
+    /// stale out-of-order acknowledgements older than a newer commit or invalidation are ignored.
+    public func acknowledgeCommittedCursor(seq: Int64, streamId: String?, generation: UInt64? = nil) {
+        if let generation {
+            guard generation >= cursorAckGeneration else { return }
+            cursorAckGeneration = generation
+        } else {
+            cursorAckGeneration &+= 1
+        }
+        let clamped = Int(clamping: max(0, seq))
+        let normalized = streamId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        lastReceivedSeq = clamped
+        lastStreamId = (normalized?.isEmpty == false) ? normalized : nil
+    }
+
     func makeWebSocketURL() -> URL? {
         guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
             return nil

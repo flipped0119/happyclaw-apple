@@ -23,6 +23,259 @@ extension EventRouter {
         }
     }
 
+    // MARK: - Ordered Transport Cursor Mutations & Stream/Run Epoch Helpers
+
+    func enqueueTransportCursorCommit() {
+        transportCursorGeneration &+= 1
+        let gen = transportCursorGeneration
+        let seq = cursor
+        let sid = streamId
+        guard let handler = onTransportCursorMutation else { return }
+        let previous = transportCursorTaskTail
+        transportCursorTaskTail = Task { @MainActor in
+            await previous?.value
+            await handler(seq, sid, gen)
+        }
+    }
+
+    func enqueueTransportCursorInvalidation() {
+        transportCursorGeneration &+= 1
+        let gen = transportCursorGeneration
+        guard let handler = onTransportCursorMutation else { return }
+        let previous = transportCursorTaskTail
+        transportCursorTaskTail = Task { @MainActor in
+            await previous?.value
+            await handler(nil, nil, gen)
+        }
+    }
+
+    public func drainTransportCursorMutations() async {
+        while let tail = transportCursorTaskTail {
+            await tail.value
+            if transportCursorTaskTail == tail {
+                transportCursorTaskTail = nil
+                break
+            }
+        }
+    }
+
+    func appendToResyncBuffer(_ frame: SequencedSocketFrame) {
+        if resyncBuffer.count >= budget.maxBufferedFrames {
+            bufferedFrameOverflowCount += 1
+            resyncBufferDroppedFrame = true
+            resyncBuffer.removeFirst()
+            HCDiagnosticSink.record(
+                category: .websocket,
+                level: .warning,
+                title: "EventRouter resync buffer reached capacity",
+                detail: "maxBufferedFrames=\(budget.maxBufferedFrames) droppedOldest=\(bufferedFrameOverflowCount)"
+            )
+        }
+        let epoch = Self.runBoundarySessionKey(for: frame.event).flatMap { resyncRunEpochBySessionKey[$0] } ?? 0
+        resyncBuffer.append((frame: frame, runEpoch: epoch))
+    }
+
+    enum BufferedEpochAction {
+        case dropStale
+        case keepCurrent
+        case switchedEpoch(expected: String, actual: String)
+    }
+
+    /// Evaluates stream epoch compatibility for a frame arriving while buffering.
+    func handleBufferedStreamEpoch(seq: Int64?, streamId incomingStreamId: String?) -> BufferedEpochAction {
+        if let incoming = EventSequenceClassifier.normalizedNonEmpty(incomingStreamId),
+           let target = pendingResyncTargetStreamId,
+           incoming != target {
+            if incoming == streamId {
+                // Stale frame from the pre-reset stream; drop before buffering or projection.
+                return .dropStale
+            }
+            // Newer stream epoch arrived mid-buffering: discard superseded-stream buffer & epochs
+            // and bump `resyncGeneration` so any in-flight backfill for the old epoch is fenced,
+            // then caller signals `eventRouterDidDetectGap` so a replacement backfill drains it.
+            resyncBuffer.removeAll()
+            resyncBufferDroppedFrame = false
+            resyncBackfilledSessions.removeAll()
+            pendingResyncTargetStreamId = incoming
+            pendingResyncTargetCursor = nil
+            resyncFollowUpTargetCursor = nil
+            resyncIsStreamReset = true
+            resyncContiguousSeq = seq
+            resyncSequenceFrozen = false
+            seedResyncRunTrackingFromLiveRuns()
+            resyncGeneration += 1
+            armResyncWatchdog(generation: resyncGeneration)
+            return .switchedEpoch(expected: target, actual: incoming)
+        }
+        if let seq {
+            observeBufferedSequence(seq, streamId: incomingStreamId)
+        }
+        return .keepCurrent
+    }
+
+    func observeBufferedSequence(_ seq: Int64, streamId incomingStreamId: String? = nil) {
+        if let incoming = EventSequenceClassifier.normalizedNonEmpty(incomingStreamId),
+           let target = pendingResyncTargetStreamId,
+           incoming != target {
+            if incoming == streamId { return }
+            resyncBuffer.removeAll()
+            resyncBufferDroppedFrame = false
+            resyncBackfilledSessions.removeAll()
+            pendingResyncTargetStreamId = incoming
+            pendingResyncTargetCursor = nil
+            resyncFollowUpTargetCursor = nil
+            resyncIsStreamReset = true
+            resyncContiguousSeq = seq
+            resyncSequenceFrozen = false
+            seedResyncRunTrackingFromLiveRuns()
+            resyncGeneration += 1
+            armResyncWatchdog(generation: resyncGeneration)
+            return
+        }
+        if let run = resyncContiguousSeq {
+            let (nextExpected, overflow) = run.addingReportingOverflow(1)
+            if !overflow && seq == nextExpected && !resyncSequenceFrozen {
+                resyncContiguousSeq = seq
+            } else if overflow || seq > nextExpected {
+                resyncSequenceFrozen = true
+            }
+            return
+        }
+        if let target = pendingResyncTargetCursor {
+            guard seq > target else { return }
+            let (nextExpected, overflow) = target.addingReportingOverflow(1)
+            if !overflow && seq == nextExpected && !resyncSequenceFrozen {
+                resyncContiguousSeq = seq
+            } else {
+                resyncSequenceFrozen = true
+            }
+            return
+        }
+        resyncContiguousSeq = seq
+    }
+
+    private static let maxRecentRunIdsPerSession = 16
+
+    /// Registers a server-issued `runId` learned out-of-band (e.g. REST `disposition == "started"`
+    /// receipt) so a delayed matching WS `run_started` during gap buffering is recognized as the
+    /// same run instead of bumping the run epoch and suppressing that run's buffered terminal event.
+    public func noteKnownRunId(_ runId: String?, for sessionKey: String) {
+        guard let normalized = EventSequenceClassifier.normalizedNonEmpty(runId) else { return }
+        rememberLiveRunId(normalized, for: sessionKey)
+        if isBufferingForResync {
+            resyncSeenRunIdsBySessionKey[sessionKey, default: []].insert(normalized)
+            if resyncObservedRunIdBySessionKey[sessionKey] == nil {
+                resyncObservedRunIdBySessionKey[sessionKey] = normalized
+            }
+        }
+    }
+
+    func rememberLiveRunId(_ runId: String, for chatJid: String) {
+        var recent = recentLiveRunIdsBySessionKey[chatJid] ?? []
+        if let idx = recent.firstIndex(of: runId) {
+            recent.remove(at: idx)
+        }
+        recent.append(runId)
+        if recent.count > Self.maxRecentRunIdsPerSession {
+            recent.removeFirst(recent.count - Self.maxRecentRunIdsPerSession)
+        }
+        recentLiveRunIdsBySessionKey[chatJid] = recent
+    }
+
+    func seedResyncRunTrackingFromLiveRuns() {
+        resyncRunEpochBySessionKey.removeAll()
+        resyncObservedRunIdBySessionKey = Dictionary(
+            recentLiveRunIdsBySessionKey.compactMap { key, list -> (String, String)? in
+                guard let latest = list.last else { return nil }
+                return (key, latest)
+            },
+            uniquingKeysWith: { _, latest in latest }
+        )
+        resyncSeenRunIdsBySessionKey = Dictionary(
+            recentLiveRunIdsBySessionKey.map { ($0.key, Set($0.value)) },
+            uniquingKeysWith: { existing, latest in existing.union(latest) }
+        )
+    }
+
+    func recordLiveRunIdentity(for event: HappyClawSocketEvent) {
+        switch event {
+        case let .runStarted(chatJid, runId):
+            if let normalized = EventSequenceClassifier.normalizedNonEmpty(runId) {
+                rememberLiveRunId(normalized, for: chatJid)
+            }
+        case let .streamEvent(chatJid, payload):
+            let isNested = (payload.isNested == true) || !(payload.parentToolUseId?.isEmpty ?? true)
+            guard !isNested, let normalized = EventSequenceClassifier.normalizedNonEmpty(payload.runId) else { return }
+            rememberLiveRunId(normalized, for: chatJid)
+        case let .streamSnapshot(chatJid, runId, _):
+            if let normalized = EventSequenceClassifier.normalizedNonEmpty(runId) {
+                rememberLiveRunId(normalized, for: chatJid)
+            }
+        case let .activeRunSnapshot(runs, _, _):
+            for run in runs {
+                if let normalized = EventSequenceClassifier.normalizedNonEmpty(run.runId) {
+                    rememberLiveRunId(normalized, for: run.chatJid)
+                }
+            }
+        case let .runFinished(chatJid, runId), let .agentError(chatJid, _, runId):
+            if let normalized = EventSequenceClassifier.normalizedNonEmpty(runId) {
+                rememberLiveRunId(normalized, for: chatJid)
+            }
+        default:
+            break
+        }
+    }
+
+    static func runBoundarySessionKey(for event: HappyClawSocketEvent) -> String? {
+        switch event {
+        case let .agentError(chatJid, _, _),
+             let .runFinished(chatJid, _),
+             let .runStarted(chatJid, _),
+             let .agentReply(chatJid, _, _),
+             let .streamSnapshot(chatJid, _, _),
+             let .streamEvent(chatJid, _):
+            return chatJid
+        default:
+            return nil
+        }
+    }
+
+    func recordResyncImmediateRunBoundary(for event: HappyClawSocketEvent) {
+        func advanceIfNewRun(_ rawRunId: String?, for chatJid: String, allowUntaggedAdvance: Bool) {
+            if let normalized = EventSequenceClassifier.normalizedNonEmpty(rawRunId) {
+                // Ignore duplicate run_started / delta for the same or already-seen run so a
+                // legitimate buffered terminal event for that run is never suppressed.
+                guard resyncObservedRunIdBySessionKey[chatJid] != normalized,
+                      resyncSeenRunIdsBySessionKey[chatJid]?.contains(normalized) != true else {
+                    return
+                }
+                resyncObservedRunIdBySessionKey[chatJid] = normalized
+                resyncSeenRunIdsBySessionKey[chatJid, default: []].insert(normalized)
+                rememberLiveRunId(normalized, for: chatJid)
+                resyncRunEpochBySessionKey[chatJid, default: 0] &+= 1
+            } else if allowUntaggedAdvance {
+                resyncObservedRunIdBySessionKey.removeValue(forKey: chatJid)
+                resyncRunEpochBySessionKey[chatJid, default: 0] &+= 1
+            }
+        }
+        switch event {
+        case let .runStarted(chatJid, runId):
+            advanceIfNewRun(runId, for: chatJid, allowUntaggedAdvance: true)
+        case let .streamEvent(chatJid, payload):
+            let isNested = (payload.isNested == true) || !(payload.parentToolUseId?.isEmpty ?? true)
+            guard !isNested else { return }
+            advanceIfNewRun(payload.runId, for: chatJid, allowUntaggedAdvance: false)
+        case let .streamSnapshot(chatJid, runId, _):
+            advanceIfNewRun(runId, for: chatJid, allowUntaggedAdvance: false)
+        case let .activeRunSnapshot(runs, _, _):
+            for run in runs {
+                advanceIfNewRun(run.runId, for: run.chatJid, allowUntaggedAdvance: false)
+            }
+        default:
+            break
+        }
+    }
+
     // MARK: - Connection Lifecycle
 
     /// A fresh (non-resuming) connection starts a new server sequence for this client: the next
@@ -30,6 +283,7 @@ extension EventRouter {
     /// The full domain resync triggered by `.socketConnected` covers anything missed meanwhile.
     public func beginFreshConnection() {
         flushAllStreamDeltas()
+        resyncBackfilledSessions.removeAll()
         abortResyncBuffering()
         adoptNextSequenceAsBaseline = true
     }
@@ -41,6 +295,12 @@ extension EventRouter {
         resyncBuffer.removeAll()
         pendingResyncTargetCursor = nil
         pendingResyncTargetStreamId = nil
+        resyncFollowUpTargetCursor = nil
+        resyncIsStreamReset = false
+        resyncBackfilledSessions.removeAll()
+        resyncRunEpochBySessionKey.removeAll()
+        resyncObservedRunIdBySessionKey.removeAll()
+        resyncSeenRunIdsBySessionKey.removeAll()
         resyncContiguousSeq = nil
         resyncSequenceFrozen = false
         resyncBufferDroppedFrame = false
@@ -72,12 +332,34 @@ extension EventRouter {
 
     /// Serial consumer for the production WebSocket loop: one frame at a time, in arrival order.
     /// A fresh connection resets the sequence baseline before its lifecycle event is routed.
-    public func consume(socketFrame frame: HappyClawSocketFrame) async {
+    ///
+    /// Transport resume-cursor updates are serialized through `onTransportCursorMutation` (or the
+    /// optional standalone callbacks when `onTransportCursorMutation == nil`). A SQLite commit
+    /// failure invalidates the transport cursor, retains any failed durable frame in the resync
+    /// buffer so backfill replays it atomically (never advancing past it unapplied), and triggers
+    /// an authoritative `.persistenceFailure` resync.
+    @discardableResult
+    public func consume(
+        socketFrame frame: HappyClawSocketFrame,
+        acknowledgeCursor: (@Sendable (Int64, String?) async -> Void)? = nil,
+        invalidateCursor: (@Sendable () async -> Void)? = nil
+    ) async -> Bool {
         if case .connected(resuming: false) = frame.event {
             beginFreshConnection()
         }
+        let cursorBefore = cursor
+        let streamBefore = streamId
+        let wasAdoptingBaseline = adoptNextSequenceAsBaseline
         do {
             try await route(socketFrame: frame)
+            await drainTransportCursorMutations()
+            if onTransportCursorMutation == nil,
+               !isBufferingForResync,
+               frame.seq != nil || frame.resumeAck != nil,
+               cursor != cursorBefore || streamId != streamBefore {
+                await acknowledgeCursor?(cursor, streamId)
+            }
+            return true
         } catch {
             HCDiagnosticSink.record(
                 category: .websocket,
@@ -85,6 +367,52 @@ extension EventRouter {
                 title: "EventRouter failed to route WebSocket frame",
                 detail: "seq=\(frame.seq.map(String.init) ?? "nil") error=\(error.localizedDescription)"
             )
+            enqueueTransportCursorInvalidation()
+            await drainTransportCursorMutations()
+            if onTransportCursorMutation == nil {
+                await invalidateCursor?()
+            }
+            if !isStopped,
+               frame.seq != nil || frame.resumeAck != nil || Self.isPersistentMessageEvent(frame.event) {
+                await acquireRouteGate()
+                defer { releaseRouteGate() }
+                if let ack = frame.resumeAck {
+                    let resetsEpoch = wasAdoptingBaseline
+                        || ack.latestSeq < cursor
+                        || (EventSequenceClassifier.normalizedNonEmpty(ack.streamId) != nil
+                            && streamId != nil
+                            && EventSequenceClassifier.normalizedNonEmpty(ack.streamId) != streamId)
+                    beginResyncBuffering(
+                        targetCursor: ack.latestSeq,
+                        targetStreamId: ack.streamId,
+                        resetsStreamEpoch: resetsEpoch
+                    )
+                } else {
+                    let incomingStream = EventSequenceClassifier.normalizedNonEmpty(frame.streamId)
+                    let resetsEpoch = wasAdoptingBaseline
+                        || (frame.seq.map { $0 <= cursor } ?? false)
+                        || (incomingStream != nil && streamId != nil && incomingStream != streamId)
+                    if !isBufferingForResync {
+                        beginResyncBuffering(targetCursor: nil, targetStreamId: frame.streamId, resetsStreamEpoch: resetsEpoch)
+                    }
+                    if Self.isPersistentMessageEvent(frame.event) {
+                        // Retain the failed durable frame in arrival order so backfill replays it
+                        // atomically with subsequent frames instead of advancing the cursor past it.
+                        let sequenced = SequencedSocketFrame(seq: frame.seq, streamId: frame.streamId, event: frame.event)
+                        if let seq = frame.seq {
+                            observeBufferedSequence(seq, streamId: frame.streamId)
+                        }
+                        appendToResyncBuffer(sequenced)
+                    } else if frame.seq != nil {
+                        // Non-persistent sequenced frame failed before commit: freeze cursor advance
+                        // so recovery covers it instead of skipping ahead.
+                        resyncSequenceFrozen = true
+                        resyncBufferDroppedFrame = true
+                    }
+                }
+                projectionSink?.eventRouterDidDetectGap(.persistenceFailure)
+            }
+            return false
         }
     }
 
@@ -100,6 +428,8 @@ extension EventRouter {
         pendingStreamDeltasBySession.removeAll()
         lastStreamFlushAtBySession.removeAll()
         abortResyncBuffering()
+        resyncBackfilledSessions.removeAll()
+        recentLiveRunIdsBySessionKey.removeAll()
         cursor = 0
         streamId = nil
         adoptNextSequenceAsBaseline = true

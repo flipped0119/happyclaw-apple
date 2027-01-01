@@ -64,6 +64,9 @@ final class ShareModel {
     private let messageID = UUID().uuidString.lowercased()
     private var createdSessionID: String?
     private var didFinishExtension = false
+    private var loadTask: Task<Void, Never>?
+    private var sessionsTask: Task<Void, Never>?
+    private var sendTask: Task<Void, Never>?
 
     private let lockGate: HCShareExtensionLockGate
 
@@ -262,6 +265,7 @@ final class ShareModel {
             lockStateAtAuthorization: initialLockState
         ) {
         case .authorized:
+            guard generation == current, !Task.isCancelled else { return }
             break
         case let .locked(message):
             guard generation == current, !Task.isCancelled else { return }
@@ -293,13 +297,27 @@ final class ShareModel {
                 }
             } else { id = session }
             guard generation == current, !Task.isCancelled else { return }
-            guard try verifyCredentialConsistencyAfterStep(
-                expectedCredentials: expectedCredentials,
-                authenticationContext: cachedAuthContext,
-                lockStateAtAuthorization: initialLockState
-            ) else { return }
-            _ = try await client.sendMessage(workspaceJid: target, sessionId: id, content: text,
-                                             attachments: images, clientMessageId: messageID)
+            let verifyDispatchGate: @Sendable () async throws -> Void = { @MainActor [weak self] in
+                guard let self, self.generation == current, !Task.isCancelled else {
+                    throw CancellationError()
+                }
+                guard try self.verifyCredentialConsistencyAfterStep(
+                    expectedCredentials: expectedCredentials,
+                    authenticationContext: cachedAuthContext,
+                    lockStateAtAuthorization: initialLockState
+                ) else {
+                    throw CancellationError()
+                }
+            }
+            _ = try await client.sendMessage(
+                workspaceJid: target,
+                sessionId: id,
+                content: text,
+                attachments: images,
+                clientMessageId: messageID,
+                beforeAttachmentStep: verifyDispatchGate,
+                beforeMessageDispatch: verifyDispatchGate
+            )
             guard generation == current, !Task.isCancelled else { return }
             guard try verifyCredentialConsistencyAfterStep(
                 expectedCredentials: expectedCredentials,
@@ -336,8 +354,41 @@ final class ShareModel {
         }
     }
 
+    func startLoad() {
+        loadTask?.cancel()
+        loadTask = Task { [weak self] in
+            await self?.load()
+        }
+    }
+
+    func startLoadSessions() {
+        sessionsTask?.cancel()
+        sessionsTask = Task { [weak self] in
+            await self?.loadSessions()
+        }
+    }
+
+    func startSend() {
+        guard sendTask == nil, !sending else { return }
+        let current = generation
+        sendTask = Task { [weak self] in
+            defer {
+                if let self, self.generation == current {
+                    self.sendTask = nil
+                }
+            }
+            await self?.send()
+        }
+    }
+
     func cancel() {
         generation = UUID()
+        loadTask?.cancel()
+        loadTask = nil
+        sessionsTask?.cancel()
+        sessionsTask = nil
+        sendTask?.cancel()
+        sendTask = nil
         clearSensitiveDraftAndSession()
         guard !didFinishExtension else { return }
         didFinishExtension = true
@@ -432,7 +483,7 @@ private struct ShareScreen: View {
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                         Button("重新验证") {
-                            Task { await model.load() }
+                            model.startLoad()
                         }
                         .buttonStyle(.borderedProminent)
                         .frame(minHeight: 44)
@@ -459,7 +510,7 @@ private struct ShareScreen: View {
                             TextEditor(text: $model.text).frame(minHeight: 120).accessibilityLabel("分享文本与链接")
                             if !model.images.isEmpty { Text("已附加 \(model.images.count) 张图片") }
                         }.disabled(model.sending || model.attemptedSend)
-                        Button("发送到 HappyClaw") { Task { await model.send() } }
+                        Button("发送到 HappyClaw") { model.startSend() }
                             .frame(minHeight: 44).accessibilityLabel("发送到 HappyClaw")
                             .disabled(model.loading || model.sending || model.workspace.isEmpty || (model.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.images.isEmpty))
                         if model.sending { ProgressView("正在发送…") }
@@ -469,7 +520,7 @@ private struct ShareScreen: View {
             .navigationTitle("分享到 HappyClaw")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { model.cancel() }.frame(minHeight: 44) } }
         }
-        .task { await model.load() }
-        .onChange(of: model.workspace) { _, _ in Task { await model.loadSessions() } }
+        .task { model.startLoad() }
+        .onChange(of: model.workspace) { _, _ in model.startLoadSessions() }
     }
 }

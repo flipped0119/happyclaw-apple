@@ -443,7 +443,8 @@ extension HappyClawWebSocketClient {
 
         case "agent_error":
             let message = (json["error"] as? String) ?? (json["message"] as? String) ?? "运行失败"
-            return .agentError(chatJid: chatJid, message: message)
+            let runId = (json["runId"] as? String) ?? (json["run_id"] as? String)
+            return .agentError(chatJid: chatJid, message: message, runId: runId)
 
         default:
             return nil

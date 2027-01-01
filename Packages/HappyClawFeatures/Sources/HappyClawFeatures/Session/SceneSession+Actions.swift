@@ -338,7 +338,9 @@ extension SceneSession {
 
         switch route {
         case let .session(_, id):
-            if !skipContentFetch {
+            let targetKey = SessionAddress.runtimeJid(workspaceJid: ws.jid, sessionId: id)
+            let effectiveSkipFetch = skipContentFetch && session.isSessionContentLoadOrResyncInFlight(for: targetKey)
+            if !effectiveSkipFetch {
                 await backing.refreshSessions(workspaceJid: ws.jid)
                 guard scope.isActive, !lock.effectiveIsLocked else { return false }
                 await backing.ensureSessionLoaded(workspaceJid: ws.jid, sessionId: id)

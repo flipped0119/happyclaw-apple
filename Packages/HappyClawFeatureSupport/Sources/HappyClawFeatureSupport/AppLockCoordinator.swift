@@ -48,9 +48,9 @@ public final class AppLockCoordinator {
     private static let delayDefaultsKey = "happyclaw.apple.app_lock_delay.v1"
     private static let migratedToKeychainDefaultsKey = "happyclaw.apple.app_lock_migrated_to_keychain.v1"
 
-    public private(set) var isEnabled: Bool
+    public internal(set) var isEnabled: Bool
     public private(set) var lockDelay: LockDelay
-    public private(set) var isLocked: Bool = false {
+    public internal(set) var isLocked: Bool = false {
         didSet {
             if oldValue && !isLocked {
                 notifyDidUnlock()
@@ -70,26 +70,26 @@ public final class AppLockCoordinator {
     /// switcher, Control Center, system prompts), on macOS every window in the background. Kept
     /// per window, so one window leaving the foreground never covers another one that stays
     /// active (iPad Split View, Stage Manager, a second window on an external display).
-    public private(set) var obscuredScenes: Set<UUID> = []
+    public internal(set) var obscuredScenes: Set<UUID> = []
     /// The lock overlay may ask for authentication on its own once per lock. Face ID and the
     /// passcode sheet make the scene inactive and active again; without this, a cancelled or
     /// failed attempt would prompt again at once and the user could never stay on the lock
     /// screen. Retries after that go through the unlock button.
-    @ObservationIgnored public private(set) var autoPromptPending: Bool = false
+    @ObservationIgnored public internal(set) var autoPromptPending: Bool = false
 
     @ObservationIgnored private let userDefaults: UserDefaults
     @ObservationIgnored private let lockStateStore: any AppLockStateStoring
     @ObservationIgnored private let hasProtectedCredentialsProvider: @Sendable () -> Bool
     @ObservationIgnored private let contextAuthenticator: ContextAuthenticator
     @ObservationIgnored let now: @Sendable () -> ContinuousClock.Instant
-    @ObservationIgnored private let wallNow: @Sendable () -> Date
+    @ObservationIgnored let wallNow: @Sendable () -> Date
     /// Most recently evaluated `LAContext` from interactive auth; cleared on lock/disable.
-    @ObservationIgnored public private(set) var lastAuthenticatedContext: HCAuthContextBox?
-    @ObservationIgnored private var lastActiveWallTime: Date?
+    @ObservationIgnored public internal(set) var lastAuthenticatedContext: HCAuthContextBox?
+    @ObservationIgnored var lastActiveWallTime: Date?
     /// Tracks the last `HCAppLockState` written to `lockStateStore` so repeated scene transitions
     /// do not issue redundant Keychain writes on the main thread when nothing changed.
     @ObservationIgnored private var lastPersistedState: HCAppLockState?
-    @ObservationIgnored private var scenePhases: [UUID: ScenePhase] = [:]
+    @ObservationIgnored var scenePhases: [UUID: ScenePhase] = [:]
     @ObservationIgnored private(set) var autoUnlockTask: Task<Void, Never>?
     @ObservationIgnored var unlockDeparture: (instant: ContinuousClock.Instant, wall: Date)?
     @ObservationIgnored var backgroundedAt: ContinuousClock.Instant?
@@ -480,6 +480,7 @@ public final class AppLockCoordinator {
         scenePhases[scene] = phase
         if phase == .active { unlockDeparture = nil }
         guard isEnabled else {
+            recordDepartureWhileDisabledIfAuthenticating(wasForeground: wasForeground)
             endGracePeriod()
             obscuredScenes.removeAll()
             return
@@ -534,13 +535,16 @@ public final class AppLockCoordinator {
         let wasForeground = hasForegroundScene
         guard scenePhases.removeValue(forKey: scene) != nil else { return }
         obscuredScenes.remove(scene)
-        guard isEnabled else { return }
+        guard isEnabled else {
+            recordDepartureWhileDisabledIfAuthenticating(wasForeground: wasForeground)
+            return
+        }
         if wasForeground, !hasForegroundScene {
             appDidEnterBackground()
         }
     }
 
-    private var hasForegroundScene: Bool {
+    var hasForegroundScene: Bool {
         scenePhases.values.contains { $0 != .background }
     }
 
@@ -572,7 +576,7 @@ public final class AppLockCoordinator {
     /// On iOS this is deliberate even for short interruptions — a permission alert, Control Centre,
     /// the Face ID sheet itself: `.inactive` is also the state the app switcher shows live, and
     /// nothing distinguishes the two. Applies only while App Lock is enabled.
-    private static func coversWindow(in phase: ScenePhase) -> Bool {
+    static func coversWindow(in phase: ScenePhase) -> Bool {
         #if os(iOS)
         return phase != .active
         #else
@@ -597,9 +601,10 @@ public final class AppLockCoordinator {
                 return record(.persisted)
             }
         }
+        if nextEnabled { prepareDepartureForEnable() }
         isUnlocking = true
         lastError = nil
-        defer { isUnlocking = false }
+        defer { unlockDeparture = nil; isUnlocking = false }
         let action = nextEnabled ? "开启" : "关闭"
         let (outcome, context) = await contextAuthenticator("验证身份以\(action) HappyClaw 应用锁")
         switch outcome {
@@ -611,27 +616,20 @@ public final class AppLockCoordinator {
             if !nextEnabled { return disable(context: context) }
         }
 
-        let activeAt: Date? = isLocked ? nil : wallNow()
-        let state = HCAppLockState(enabled: true, delaySeconds: lockDelay.rawValue, lastActiveAt: activeAt)
+        let policy = resolveEnableBackgroundPolicy(wallNow: wallNow)
+        let state = HCAppLockState(enabled: true, delaySeconds: lockDelay.rawValue, lastActiveAt: policy.activeAt)
         let save = lockStateStore.saveWithResult(state)
         let priorCredentialIssues = outstandingCredentialIssues
         if case .failed = save {
             return finish(state, .enable, Self.mergingIssues(save.persistenceIssues, priorCredentialIssues), failed: true)
         }
-        isEnabled = true
-        if !isLocked { lastAuthenticatedContext = context }
-        lastActiveWallTime = activeAt
+        applyEnablePolicyAfterSave(policy, context: context)
         syncDefaults(state)
-        // Retrying enable while locked without an evaluated auth context cannot certify earlier
-        // credential sync failures; retain them until an authenticated sync succeeds.
-        let securityIssues: [AppLockPersistenceIssue]
-        if isLocked, context == nil, !priorCredentialIssues.isEmpty {
-            securityIssues = priorCredentialIssues
-        } else {
-            securityIssues = persistSecurity(.enable, enabled: true, locked: isLocked, context: context)
-        }
+        let securityIssues = (isLocked && context == nil && !priorCredentialIssues.isEmpty)
+            ? priorCredentialIssues
+            : persistSecurity(.enable, enabled: true, locked: isLocked, context: context)
         let issues = Self.mergingIssues(save.persistenceIssues, securityIssues)
-        notifyStateDidChange()
+        if !scheduleGraceExpiration() { notifyStateDidChange() }
         return finish(state, .enable, issues)
     }
 

@@ -274,7 +274,7 @@ struct LiveE2ETests {
                                 wsError: wsError
                             )
                         }
-                    case let .agentError(jid, err):
+                    case let .agentError(jid, err, _):
                         print("[E2E][WS] agentError jid=\(jid) err=\(err)")
                         if jid == runtimeJid || jid == createdWs.jid {
                             wsError = err

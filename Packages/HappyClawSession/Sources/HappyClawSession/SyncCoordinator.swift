@@ -78,10 +78,15 @@ public final class SyncCoordinator: AccountSessionSyncCoordinatorHook {
     @ObservationIgnored private var socketResumeTask: Task<Void, Never>?
     @ObservationIgnored private var bootstrapTask: Task<Void, Never>?
     @ObservationIgnored private var latestVisibleSessionKeys: Set<String> = []
+    @ObservationIgnored private var activeResyncMessageSessionKeys: Set<String> = []
     @ObservationIgnored private var isStopped: Bool = false
 
     public var isResyncInFlight: Bool {
         activeResyncTask != nil
+    }
+
+    public func isMessageResyncInFlight(for sessionKey: String) -> Bool {
+        activeResyncTask != nil && activeResyncMessageSessionKeys.contains(sessionKey)
     }
 
     public init(
@@ -329,6 +334,7 @@ public final class SyncCoordinator: AccountSessionSyncCoordinatorHook {
 
         activeResyncTask?.cancel()
         activeResyncTask = nil
+        activeResyncMessageSessionKeys.removeAll()
 
         activeHousekeepingTask?.cancel()
         activeHousekeepingTask = nil
@@ -433,21 +439,23 @@ public final class SyncCoordinator: AccountSessionSyncCoordinatorHook {
         phase = .syncing
 
         let taskID = UUID()
+        activeResyncTaskID = taskID
+        activeResyncMessageSessionKeys = domains.contains(.messages) ? visibleSessionKeys : []
         let task = Task { @MainActor [weak self, weak executor] in
             defer {
                 if let self, self.activeResyncTaskID == taskID {
                     self.activeResyncTask = nil
+                    self.activeResyncMessageSessionKeys.removeAll()
                     self.settlePhaseIfIdle()
                 }
             }
-            guard let executor else { return }
+            guard !Task.isCancelled, let self, self.activeResyncTaskID == taskID, let executor else { return }
             await executor.resync(
                 domains: domains,
                 visibleSessionKeys: visibleSessionKeys,
                 resumeID: activeResumeID
             )
         }
-        activeResyncTaskID = taskID
         activeResyncTask = task
         return task
     }

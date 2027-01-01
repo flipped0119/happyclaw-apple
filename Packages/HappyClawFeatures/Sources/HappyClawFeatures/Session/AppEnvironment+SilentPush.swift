@@ -130,9 +130,10 @@ extension AppEnvironment {
         return num.int64Value
     }
 
-    private func commitSilentPushSyncRev(_ syncRev: Int64, for accountHash: String) {
+    func commitSilentPushSyncRev(_ syncRev: Int64, for accountHash: String) {
         let key = Self.silentPushSyncRevKeyPrefix + accountHash.lowercased()
-        userDefaults.set(NSNumber(value: syncRev), forKey: key)
+        let merged = max(lastCommittedSilentPushSyncRev(for: accountHash) ?? 0, syncRev)
+        userDefaults.set(NSNumber(value: merged), forKey: key)
     }
 
     private func executeSilentPushRefresh(
@@ -188,11 +189,16 @@ extension AppEnvironment {
             return .failed
         }
 
-        // Re-verify session identity right before writing to disk so an account switch never commits stale data.
+        // Re-verify session identity and monotonic revision right before writing to disk so an
+        // account switch or faster concurrent silent push never commits stale data.
         guard currentSession === session,
               session.id == capturedSessionID,
               !session.isClosed,
               !Task.isCancelled else {
+            return .noData
+        }
+        if let committed = lastCommittedSilentPushSyncRev(for: resolvedHash),
+           signal.syncRev <= committed {
             return .noData
         }
 
@@ -215,11 +221,16 @@ extension AppEnvironment {
         return .newData
     }
 
-    private func resolveAccountHash(for session: AccountSession) -> String? {
+    func resolveAccountHash(for session: AccountSession) -> String? {
+        if let liveHash = session.liveActivityCoordinator?.accountHash?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !liveHash.isEmpty {
+            return liveHash
+        }
         let rawServer = session.serverURL.isEmpty ? session.store.serverURLString : session.serverURL
         let normalized = ServerURLPolicy.normalize(rawServer)
+        let rawUserId = session.store.currentUser?.id ?? session.store.sharedData.cachedAccountUserId
         guard !normalized.isEmpty,
-              let userId = session.store.currentUser?.id.trimmingCharacters(in: .whitespacesAndNewlines),
+              let userId = rawUserId?.trimmingCharacters(in: .whitespacesAndNewlines),
               !userId.isEmpty else {
             return nil
         }

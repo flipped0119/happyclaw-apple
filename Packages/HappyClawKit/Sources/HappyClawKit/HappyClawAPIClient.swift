@@ -527,7 +527,7 @@ public actor HappyClawAPIClient {
             )
         } catch let err as URLError where retryTransientErrors && Self.isTransientNetworkError(err) {
             // Safe to retry once because HappyClaw deduplicates by `clientMessageId`.
-            try? await Task.sleep(nanoseconds: 450_000_000)
+            try await Task.sleep(nanoseconds: 450_000_000)
             return try await request(
                 "POST",
                 path: "/api/messages",

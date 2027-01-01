@@ -8,20 +8,71 @@ extension EventRouter {
 
     /// Switches the router into resync buffering mode so real-time frames arriving while REST
     /// backfill is in flight are queued and replayed after REST data commits.
-    public func beginResyncBuffering(targetCursor: Int64? = nil, targetStreamId: String? = nil) {
+    public func beginResyncBuffering(
+        targetCursor: Int64? = nil,
+        targetStreamId: String? = nil,
+        resetsStreamEpoch: Bool = false,
+        preservedBackfilledSessions: Set<String> = [],
+        preserveDroppedFrameFence: Bool = false
+    ) {
+        let normalizedTargetStream = EventSequenceClassifier.normalizedNonEmpty(targetStreamId)
+        let isSamePendingResetTarget: Bool = {
+            guard isBufferingForResync, resyncIsStreamReset else { return false }
+            if let incoming = normalizedTargetStream, let pending = pendingResyncTargetStreamId {
+                return incoming == pending
+            }
+            if normalizedTargetStream == nil && pendingResyncTargetStreamId == nil,
+               let incomingCursor = targetCursor,
+               let pendingCursor = pendingResyncTargetCursor {
+                return incomingCursor >= pendingCursor
+            }
+            return false
+        }()
+        let streamChangedWhileBuffering = isBufferingForResync && !isSamePendingResetTarget && (
+            resetsStreamEpoch
+            || (normalizedTargetStream != nil && pendingResyncTargetStreamId != nil && normalizedTargetStream != pendingResyncTargetStreamId)
+            || (normalizedTargetStream != nil && streamId != nil && normalizedTargetStream != streamId && !resyncIsStreamReset)
+        )
+        let wasBuffering = isBufferingForResync
         if !isBufferingForResync {
             isBufferingForResync = true
             resyncContiguousSeq = nil
-            resyncSequenceFrozen = false
-            resyncBufferDroppedFrame = false
+            resyncSequenceFrozen = preserveDroppedFrameFence
+            resyncBufferDroppedFrame = preserveDroppedFrameFence
+            resyncIsStreamReset = resetsStreamEpoch
+            resyncBackfilledSessions = preservedBackfilledSessions
+            seedResyncRunTrackingFromLiveRuns()
+            resyncGeneration += 1
+            armResyncWatchdog(generation: resyncGeneration)
+        } else if streamChangedWhileBuffering {
+            // Stream epoch changed mid-buffering: discard superseded-stream buffered mutations,
+            // run tracking, and bump `resyncGeneration` so any in-flight backfill for the old
+            // epoch is immediately fenced and cannot commit stale data onto the new stream.
+            resyncBuffer.removeAll()
+            resyncBufferDroppedFrame = preserveDroppedFrameFence
+            resyncBackfilledSessions = preservedBackfilledSessions
+            resyncIsStreamReset = true
+            resyncContiguousSeq = nil
+            resyncSequenceFrozen = preserveDroppedFrameFence
+            pendingResyncTargetCursor = nil
+            resyncFollowUpTargetCursor = nil
+            seedResyncRunTrackingFromLiveRuns()
             resyncGeneration += 1
             armResyncWatchdog(generation: resyncGeneration)
         }
         if let targetCursor {
-            pendingResyncTargetCursor = targetCursor
+            // Never advance an already-established buffering episode's target cursor on a repeated
+            // handshake (including episodes started by a live sequence jump where targetCursor was
+            // nil): frames past the current episode's range were neither buffered nor covered by an
+            // already-started REST fetch. Record the higher target for an immediate follow-up pass.
+            if !wasBuffering || streamChangedWhileBuffering {
+                pendingResyncTargetCursor = targetCursor
+            } else if targetCursor > (resyncContiguousSeq ?? pendingResyncTargetCursor ?? cursor) {
+                resyncFollowUpTargetCursor = max(resyncFollowUpTargetCursor ?? targetCursor, targetCursor)
+            }
         }
-        if let targetStreamId, !targetStreamId.isEmpty {
-            pendingResyncTargetStreamId = targetStreamId
+        if let normalizedTargetStream {
+            pendingResyncTargetStreamId = normalizedTargetStream
         }
     }
 
@@ -31,23 +82,9 @@ extension EventRouter {
 
     var isResyncActive: Bool { resyncInFlightCount > 0 || isBackfillRunning }
 
-    func observeBufferedSequence(_ seq: Int64) {
-        guard let run = resyncContiguousSeq else {
-            resyncContiguousSeq = seq
-            return
-        }
-        // A second jump freezes the run: the cursor stops before it, so the next live frame
-        // after the backfill re-detects that gap.
-        if seq == run + 1, !resyncSequenceFrozen {
-            resyncContiguousSeq = seq
-        } else if seq > run + 1 {
-            resyncSequenceFrozen = true
-        }
-    }
-
     /// Buffering must never outlive a lost resync request: if no backfill has taken over when the
     /// watchdog fires, drop the buffer (the cursor stays put) and ask for a resync again.
-    private func armResyncWatchdog(generation: Int) {
+    func armResyncWatchdog(generation: Int) {
         resyncWatchdogTask?.cancel()
         let delay = resyncWatchdogDelay
         resyncWatchdogTask = Task { [weak self] in
@@ -75,18 +112,18 @@ extension EventRouter {
         sessions: [String],
         fetchPage: @escaping @Sendable (_ sessionKey: String, _ beforeSequence: Int?) async throws -> ResyncBackfillPage
     ) async throws -> ResyncBackfillOutcome {
-        // Single flight: a backfill already draining this buffer owns it; a second caller
-        // (e.g. a newer resync) must neither replay it nor commit the cursor.
-        guard !isBackfillRunning else {
+        // Single flight per resync generation: a duplicate caller for the same generation exits
+        // early, while a replacement resync after a stream epoch bump immediately takes ownership.
+        if !isBufferingForResync {
+            beginResyncBuffering()
+        }
+        let generation = resyncGeneration
+        guard activeBackfillGeneration != generation else {
             return ResyncBackfillOutcome(
                 pagesFetched: 0, holesFilled: 0, remainingGapsBySession: [:], budgetExhausted: false,
                 replayedBufferedFrames: 0, deduplicatedMessageCount: 0, failedSessions: [:]
             )
         }
-        if !isBufferingForResync {
-            beginResyncBuffering()
-        }
-        let generation = resyncGeneration
         let targetStore = localStore
         func checkBackfillTarget() throws {
             guard !isStopped, resyncGeneration == generation, localStore === targetStore else {
@@ -95,37 +132,66 @@ extension EventRouter {
         }
         // A thrown commit or dedup lookup must never leave live frames buffered forever.
         var finishedBuffering = false
-        isBackfillRunning = true
+        activeBackfillGeneration = generation
         defer {
-            isBackfillRunning = false
+            if activeBackfillGeneration == generation { activeBackfillGeneration = nil }
             if !finishedBuffering, resyncGeneration == generation { abortResyncBuffering() }
         }
 
         var pagesFetched = 0
         var holesFilled = 0
         var budgetExhausted = false
+        var skippedSessionsDueToBudget = false
         var failedSessions: [String: String] = [:]
         var persistedIdsBySession: [String: Set<String>] = [:]
 
-        for sessionKey in sessions {
+        // Preserve progress across budget-limited passes so >maxPages visible sessions converge
+        // instead of re-fetching the first maxPages sessions indefinitely.
+        let pendingSessions = sessions.filter { !resyncBackfilledSessions.contains($0) }
+        let orderedSessions = pendingSessions.isEmpty ? sessions : pendingSessions
+        var fetchedLatestThisPass: [String] = []
+
+        // Phase 1: Fetch the latest page for each uncovered visible session first so historical
+        // hole filling on one session never starves another visible session's latest page.
+        for sessionKey in orderedSessions {
             try checkBackfillTarget()
             if pagesFetched >= budget.maxPages {
                 budgetExhausted = true
+                skippedSessionsDueToBudget = true
                 break
             }
-
             do {
                 let latestPage = try await fetchPage(sessionKey, nil)
                 try checkBackfillTarget()
                 pagesFetched += 1
                 try await commitBackfillPage(latestPage)
+                try checkBackfillTarget()
                 for msg in latestPage.messages {
                     persistedIdsBySession[sessionKey, default: []].insert(msg.id)
                 }
-
+                fetchedLatestThisPass.append(sessionKey)
+                resyncBackfilledSessions.insert(sessionKey)
+            } catch let cancellation as CancellationError {
+                throw cancellation
+            } catch {
                 try checkBackfillTarget()
-                if let store = targetStore {
+                failedSessions[sessionKey] = error.localizedDescription
+                HCDiagnosticSink.record(
+                    category: .websocket,
+                    level: .warning,
+                    title: "EventRouter gap backfill failed for session",
+                    detail: "session=\(sessionKey) error=\(error.localizedDescription)"
+                )
+            }
+        }
+
+        // Phase 2: Spend any remaining page/hole budget filling historical coverage gaps.
+        if let store = targetStore {
+            for sessionKey in fetchedLatestThisPass {
+                try checkBackfillTarget()
+                do {
                     var gaps = try await store.reader.fetchGaps(sessionKey: sessionKey)
+                    try checkBackfillTarget()
                     while let newestGap = gaps.last {
                         if holesFilled >= budget.maxHoles || pagesFetched >= budget.maxPages {
                             budgetExhausted = true
@@ -150,18 +216,18 @@ extension EventRouter {
                         }
                         gaps = updatedGaps
                     }
+                } catch let cancellation as CancellationError {
+                    throw cancellation
+                } catch {
+                    try checkBackfillTarget()
+                    failedSessions[sessionKey] = error.localizedDescription
+                    HCDiagnosticSink.record(
+                        category: .websocket,
+                        level: .warning,
+                        title: "EventRouter gap backfill failed for session",
+                        detail: "session=\(sessionKey) error=\(error.localizedDescription)"
+                    )
                 }
-            } catch let cancellation as CancellationError {
-                throw cancellation
-            } catch {
-                try checkBackfillTarget()
-                failedSessions[sessionKey] = error.localizedDescription
-                HCDiagnosticSink.record(
-                    category: .websocket,
-                    level: .warning,
-                    title: "EventRouter gap backfill failed for session",
-                    detail: "session=\(sessionKey) error=\(error.localizedDescription)"
-                )
             }
         }
 
@@ -195,10 +261,24 @@ extension EventRouter {
         resyncBuffer.removeAll()
         let targetCursor = pendingResyncTargetCursor
         let targetStreamId = pendingResyncTargetStreamId
+        let isStreamReset = resyncIsStreamReset
+        let currentRunEpochBySession = resyncRunEpochBySessionKey
         pendingResyncTargetCursor = nil
         pendingResyncTargetStreamId = nil
 
-        var finalCursor: Int64 = max(targetCursor ?? cursor, resyncContiguousSeq ?? cursor)
+        let resolvedFinalCursor: Int64?
+        if isStreamReset {
+            // Stream generation reset: anchor strictly to the new generation's confirmed cursor
+            // and contiguous frames, never falling back to the superseded stream's higher cursor.
+            if let targetCursor {
+                resolvedFinalCursor = max(targetCursor, resyncContiguousSeq ?? targetCursor)
+            } else {
+                resolvedFinalCursor = resyncContiguousSeq
+            }
+        } else {
+            let base = targetCursor.map { max($0, cursor) } ?? cursor
+            resolvedFinalCursor = max(base, resyncContiguousSeq ?? base)
+        }
         let droppedDurableFrame = resyncBufferDroppedFrame
         let finalStreamId: String? = targetStreamId ?? streamId
         var dedupCount = 0
@@ -212,7 +292,8 @@ extension EventRouter {
         var eventsToProject: [HappyClawSocketEvent] = []
         var seenBufferedMessageIdsBySession = persistedIdsBySession
 
-        for frame in buffered {
+        for entry in buffered {
+            let frame = entry.frame
             replayedCount += 1
 
             switch frame.event {
@@ -301,16 +382,33 @@ extension EventRouter {
                 }
                 eventsToProject.append(frame.event)
 
+            case let .agentError(chatJid, _, rawRunId):
+                if EventSequenceClassifier.normalizedNonEmpty(rawRunId) == nil,
+                   (currentRunEpochBySession[chatJid] ?? 0) > entry.runEpoch {
+                    // A newer run started live while this untagged error was buffered; do not kill it.
+                    continue
+                }
+                eventsToProject.append(frame.event)
+
+            case let .runFinished(chatJid, rawRunId):
+                if EventSequenceClassifier.normalizedNonEmpty(rawRunId) == nil,
+                   (currentRunEpochBySession[chatJid] ?? 0) > entry.runEpoch {
+                    continue
+                }
+                eventsToProject.append(frame.event)
+
             default:
                 eventsToProject.append(frame.event)
             }
         }
 
-        // Advance cursor/streamId only when backfill completed without session errors.
-        // An overflowed buffer lost durable frames: keep the cursor so the next frame re-detects
-        // the gap rather than skipping that history.
+        // Advance cursor/streamId only when backfill covered every session without errors or
+        // dropped durable frames.
         try checkBackfillTarget()
-        let shouldCommitCursor = failedSessions.isEmpty && !droppedDurableFrame
+        let commitCursorValue: Int64? = (failedSessions.isEmpty && !droppedDurableFrame && !skippedSessionsDueToBudget)
+            ? resolvedFinalCursor
+            : nil
+        let shouldCommitCursor = commitCursorValue != nil
         let finalRemovedSessionKeys = Set(replayDeletedSessionKeys).subtracting(replayRecreatedSessionKeys)
         var replayPendingRemovals: Set<String> = []
         var replayRemovalCommitted = false
@@ -338,9 +436,9 @@ extension EventRouter {
                 messageBatches: replayBatches,
                 deletedMessages: replayDeletions,
                 removedOutboxMatches: replayOutboxMatches,
-                cursorUpdate: shouldCommitCursor
-                    ? LocalCursorUpdate(cursor: finalCursor, streamId: finalStreamId)
-                    : nil
+                cursorUpdate: commitCursorValue.map {
+                    LocalCursorUpdate(cursor: $0, streamId: finalStreamId)
+                }
             )
             if finalBatch.hasMutations {
                 try await commitBatchSerialized(finalBatch, on: store)
@@ -354,13 +452,49 @@ extension EventRouter {
             }
         }
 
-        if shouldCommitCursor {
+        let preservedBackfilledForContinuation: Set<String> = (skippedSessionsDueToBudget && failedSessions.isEmpty)
+            ? resyncBackfilledSessions
+            : []
+        let pendingFollowUpTarget = resyncFollowUpTargetCursor
+        if let finalCursor = commitCursorValue {
             cursor = finalCursor
             streamId = finalStreamId
+            resyncBackfilledSessions.removeAll()
+            enqueueTransportCursorCommit()
         }
         // A fresh connection or stop meanwhile started a new episode: leave it alone.
         if resyncGeneration == generation { abortResyncBuffering() }
         finishedBuffering = true
+        if skippedSessionsDueToBudget && failedSessions.isEmpty {
+            // Re-enter buffering and request a continuation pass for remaining uncovered sessions,
+            // carrying forward only the sessions covered by this successful budget-limited pass.
+            // If durable frames overflowed the buffer during this pass, retain the dropped-frame
+            // fence across continuations so later passes never commit past evicted events.
+            let continuationCursor = droppedDurableFrame ? nil : (resolvedFinalCursor ?? targetCursor)
+            beginResyncBuffering(
+                targetCursor: continuationCursor,
+                targetStreamId: targetStreamId,
+                resetsStreamEpoch: isStreamReset,
+                preservedBackfilledSessions: preservedBackfilledForContinuation,
+                preserveDroppedFrameFence: droppedDurableFrame
+            )
+            if let pendingFollowUpTarget {
+                resyncFollowUpTargetCursor = pendingFollowUpTarget
+            }
+            projectionSink?.eventRouterDidDetectGap(.sequenceJump)
+        } else if let pendingFollowUpTarget,
+                  failedSessions.isEmpty,
+                  !droppedDurableFrame,
+                  pendingFollowUpTarget > cursor {
+            // A repeated handshake during this pass reported a higher sequence beyond what this
+            // pass covered: schedule an immediate follow-up backfill without waiting for another frame.
+            beginResyncBuffering(
+                targetCursor: pendingFollowUpTarget,
+                targetStreamId: finalStreamId,
+                resetsStreamEpoch: false
+            )
+            projectionSink?.eventRouterDidDetectGap(.sequenceJump)
+        }
 
         for event in eventsToProject {
             if case let .streamEvent(chatJid, payload) = event, Self.isHighFrequencyStreamDelta(payload) {

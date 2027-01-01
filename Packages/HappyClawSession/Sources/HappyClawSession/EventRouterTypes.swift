@@ -13,6 +13,18 @@ public enum WSGapReason: Equatable, Sendable {
     case serverReportedGap
     /// Second line of defense for older servers without `streamId`: `latestSeq < afterSeq`.
     case sequenceRegressed(afterSeq: Int64, latestSeq: Int64)
+    /// SQLite commit failed while routing a sequenced or durable frame; requires authoritative resync.
+    case persistenceFailure
+
+    /// True when the gap represents a server stream epoch reset whose sequence space starts anew.
+    public var resetsStreamEpoch: Bool {
+        switch self {
+        case .streamIdMismatch, .sequenceRegressed:
+            return true
+        case .sequenceJump, .serverReportedGap, .persistenceFailure:
+            return false
+        }
+    }
 }
 
 /// Telegram-style three-way classification of one sequenced inbound WebSocket frame.
@@ -71,9 +83,11 @@ public enum EventSequenceClassifier {
     ) -> WSCursorClassification {
         let incomingStream = normalizedNonEmpty(streamId)
         let storedStream = normalizedNonEmpty(currentStreamId)
+        let (nextSeqValue, overflowed) = currentCursor.addingReportingOverflow(1)
+        let expectedNext = overflowed ? Int64.max : nextSeqValue
         if let incomingStream, let storedStream, incomingStream != storedStream {
             return .gap(
-                expectedSeq: currentCursor + 1,
+                expectedSeq: expectedNext,
                 receivedSeq: seq,
                 reason: .streamIdMismatch(expected: storedStream, actual: incomingStream)
             )
@@ -81,11 +95,11 @@ public enum EventSequenceClassifier {
         if seq <= currentCursor {
             return .alreadyApplied(seq: seq, cursor: currentCursor)
         }
-        if seq == currentCursor + 1 {
+        if !overflowed && seq == nextSeqValue {
             return .contiguous(nextSeq: seq)
         }
         return .gap(
-            expectedSeq: currentCursor + 1,
+            expectedSeq: expectedNext,
             receivedSeq: seq,
             reason: .sequenceJump
         )

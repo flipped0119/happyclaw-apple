@@ -60,6 +60,13 @@ public final class AppResumeController {
     var lastResyncAt: Date? { coordinator.lastResyncAt }
     var resyncTask: Task<Void, Never>? { coordinator.activeResyncTask }
 
+    public func isSessionMessageResyncInFlight(for sessionKey: String) -> Bool {
+        if let prod = retainedExecutor as? AppStoreSyncExecutor {
+            return prod.isMessageResyncInFlight(for: sessionKey)
+        }
+        return coordinator.isMessageResyncInFlight(for: sessionKey)
+    }
+
     init(coordinator: SyncCoordinator = SyncCoordinator()) {
         self.coordinator = coordinator
     }
@@ -163,8 +170,13 @@ private final class LegacyExecutorAdapter: SyncExecuting {
 @MainActor
 final class AppStoreSyncExecutor: SyncExecuting {
     private weak var store: AppStore?
+    var activeMessageResyncTokensByKey: [String: Set<UUID>] = [:]
 
     init(store: AppStore) { self.store = store }
+
+    func isMessageResyncInFlight(for key: String) -> Bool {
+        !(activeMessageResyncTokensByKey[key]?.isEmpty ?? true)
+    }
 
     var isSignedIn: Bool {
         guard let store, case .connected = store.connectionState else { return false }
@@ -216,7 +228,15 @@ final class AppStoreSyncExecutor: SyncExecuting {
     }
 
     func resync(domains: Set<HCSyncDomain>, visibleSessionKeys explicitKeys: Set<String>, resumeID _: UUID) async {
-        guard !Task.isCancelled, let store, let client = store.apiClient else {
+        guard !Task.isCancelled else {
+            // A cancelled resync may have been superseded by a newer resync; only abort buffering
+            // when no active resync remains to drain the buffer.
+            if let store, !store.resume.coordinator.isResyncInFlight {
+                store.activeEventRouter.abortResyncBuffering()
+            }
+            return
+        }
+        guard let store, let client = store.apiClient else {
             // Never leave the router buffering live frames when no backfill can follow.
             store?.activeEventRouter.abortResyncBuffering()
             return
@@ -226,7 +246,11 @@ final class AppStoreSyncExecutor: SyncExecuting {
         // nor lets an in-sync ack re-signal the gap and cancel this resync.
         let router = store.activeEventRouter
         router.resyncDidStart()
-        defer { router.resyncDidFinish() }
+        let resyncToken = beginMessageResyncTracking(domains: domains, keys: keys)
+        defer {
+            endMessageResyncTracking(token: resyncToken, keys: keys, store: store)
+            router.resyncDidFinish()
+        }
         let startUserEpoch = store.sharedData.messageCacheUserEpoch
         let generation = router.resyncGeneration
         let pages = await Self.pull(domains: domains, keys: keys, store: store, client: client)
@@ -414,65 +438,6 @@ final class AppStoreSyncExecutor: SyncExecuting {
             )
         }
         return latest
-    }
-
-    private static func resyncVisibleWorkspaceWorkItems(
-        keys: Set<String>,
-        store: AppStore,
-        client: HappyClawAPIClient
-    ) async -> HCRefreshOutcome {
-        guard !Task.isCancelled else { return .cancelled }
-        guard store.apiClient === client,
-              store.currentUser?.role != "guest" else { return .reusedCache }
-        let visibleMultiWorkspaces = Set(keys.map { SessionAddress.split($0).workspaceJid })
-            .filter { jid in
-                !jid.isEmpty && store.workspaces.first(where: { $0.jid == jid })?.workMode == "multi"
-            }
-            .sorted()
-        guard !visibleMultiWorkspaces.isEmpty else { return .reusedCache }
-        var hadFailure = false
-        var hadSuccess = false
-        await withTaskGroup(of: Bool.self) { group in
-            for jid in visibleMultiWorkspaces {
-                group.addTask {
-                    await resyncWorkspaceWorkItems(workspaceJid: jid, store: store, client: client)
-                    return await MainActor.run { store.sharedData.workItemsStore.workspaceErrors[jid] == nil }
-                }
-            }
-            for await ok in group {
-                if ok { hadSuccess = true } else { hadFailure = true }
-            }
-        }
-        guard !Task.isCancelled else { return .cancelled }
-        if hadFailure { return hadSuccess ? .partialFailure : .failed }
-        return hadSuccess ? .fetchedFresh : .reusedCache
-    }
-
-    private static func resyncWorkspaceWorkItems(
-        workspaceJid jid: String,
-        store: AppStore,
-        client: HappyClawAPIClient
-    ) async {
-        guard !Task.isCancelled else { return }
-        if let account = store.accountSession, !account.isClosed {
-            await account.loadWorkspaceWorkItems(workspaceJid: jid, force: true)
-        } else {
-            await store.sharedData.workItemsStore.loadWorkspace(
-                jid,
-                force: true,
-                scope: store.taskScope,
-                client: client,
-                canLoad: { [weak store] in
-                    guard let store, store.taskScope.isActive else { return false }
-                    return store.apiClient === client
-                        && store.currentUser?.role != "guest"
-                        && store.workspaces.first(where: { $0.jid == jid })?.workMode == "multi"
-                },
-                onUnauthorized: { [weak store] in
-                    _ = store?.closeAccountSession(reason: .expired, authError: "登录已失效，请重新登录。")
-                }
-            )
-        }
     }
 
     private static func resyncWorkspacesAndSessions(
@@ -690,6 +655,9 @@ final class AppStoreSyncExecutor: SyncExecuting {
         let followUpTicket = domains.contains(.followUps)
             ? store.sharedData.threadLedger.beginFollowUpFetch(for: key)
             : nil
+        let contextTicket = domains.contains(.contextUsage)
+            ? store.sharedData.threadLedger.beginContextUsageFetch(for: key)
+            : nil
 
         let refresh = MessagePageRefresh(store: store, key: key)
         async let pageResult: MessagePageRefresh.Result? = {
@@ -751,7 +719,8 @@ final class AppStoreSyncExecutor: SyncExecuting {
         if let items = await followUpsResult, let followUpTicket, live() {
             SocketEventProjector(store: store).applyFetchedFollowUps(items, ticket: followUpTicket, for: key)
         }
-        if let usage = await contextResult, live() {
+        if let usage = await contextResult, let contextTicket, live(),
+           store.sharedData.threadLedger.commitContextUsageFetch(contextTicket, for: key) {
             store.contextUsageBySessionKey[key] = usage
         }
         return live() ? outcomes : []

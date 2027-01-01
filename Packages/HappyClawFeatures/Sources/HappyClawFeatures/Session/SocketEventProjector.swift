@@ -20,7 +20,7 @@ struct SocketEventProjector {
         case let .usageLimitWait(wait):
             store.usageLimitWaits[wait.sessionKey] = wait.resumeAt == nil ? nil : wait
         case let .contextUsage(chatJid, usage):
-            store.contextUsageBySessionKey[chatJid] = usage
+            store.sharedData.threadLedger.bumpContextUsageRevision(for: chatJid); store.contextUsageBySessionKey[chatJid] = usage
         case let .runnerState(chatJid, state):
             if store.runnerStates[chatJid] != state { store.runnerStates[chatJid] = state }
         case let .workItemUpdated(item):
@@ -297,6 +297,7 @@ struct SocketEventProjector {
             }
             store.sharedData.liveMessageArrivalGenBySessionKey[chatJid]?.removeValue(forKey: messageId)
             if var list = store.messagesBySessionKey[chatJid] {
+                if let removedClientId = list.first(where: { $0.id == messageId })?.clientMessageId, !removedClientId.isEmpty { store.sharedData.threadLedger.addTombstone(removedClientId, for: chatJid, at: store.now()) }
                 list.removeAll { $0.id == messageId }
                 store.messagesBySessionKey[chatJid] = list
                 store.markAuthoritativeMessageReconcile(for: chatJid)
@@ -407,7 +408,9 @@ struct SocketEventProjector {
             if !reducer.isStreaming, store.sharedData.threadLedger.preRunPersistedBaselineBySessionKey[chatJid] == nil {
                 capturePreRunPersistedBaseline(for: chatJid, startedExplicitly: false)
             }
+            let wasStreaming = reducer.isStreaming
             reducer.apply(payload, nowMs: store.now().timeIntervalSince1970 * 1000)
+            if !wasStreaming && reducer.isStreaming { store.sharedData.threadLedger.markRunActivity(for: chatJid) }
             store.reducerBySessionKey[chatJid] = reducer
         case let .activeRunSnapshot(rawRuns, queuedChatJids, waits):
             let runs = rawRuns.map { Self.normalizedEntry($0) }
@@ -555,9 +558,9 @@ struct SocketEventProjector {
                 }
             }
         case let .runStarted(chatJid, runId):
+            guard startRun(chatJid: chatJid, runId: runId, fromExplicitRunStarted: true) else { return }
             store.usageLimitWaits[chatJid] = nil
             if store.runnerStates[chatJid] != "running" { store.runnerStates[chatJid] = "running" }
-            startRun(chatJid: chatJid, runId: runId, fromExplicitRunStarted: true)
         case let .agentReply(chatJid, text, rawRunId):
             let runId = Self.normalizedRunId(rawRunId)
             let activeOwner = effectiveActiveRunId(for: chatJid)
@@ -675,7 +678,9 @@ struct SocketEventProjector {
                 }
             }
             schedulePostCompletionSync(for: chatJid, scope: scope)
-        case let .agentError(chatJid, message):
+        case let .agentError(chatJid, message, rawRunId):
+            let incomingRunId = Self.normalizedRunId(rawRunId)
+            if isStaleRunIdForCurrentTurn(incomingRunId, chatJid: chatJid) { return }
             store.sharedData.systemRunFailures[chatJid] = true
             store.sharedData.systemRunFailureAt[chatJid] = store.now()
             store.sharedData.systemAcknowledgedFailureAt.removeValue(forKey: chatJid)
@@ -685,8 +690,8 @@ struct SocketEventProjector {
             invalidateInterruptFallback(for: chatJid)
             store.runnerStates[chatJid] = "idle"
             store.flushPendingStreamDeltas(for: chatJid)
-            let runId = Self.normalizedRunId(store.activeRunIdBySessionKey.removeValue(forKey: chatJid))
-                ?? Self.normalizedRunId(store.sharedData.reducerOwnerRunIdBySessionKey[chatJid])
+            let clearedActiveRunId = Self.normalizedRunId(store.activeRunIdBySessionKey.removeValue(forKey: chatJid))
+            let runId = incomingRunId ?? clearedActiveRunId ?? Self.normalizedRunId(store.sharedData.reducerOwnerRunIdBySessionKey[chatJid])
             store.sharedData.reducerOwnerRunIdBySessionKey.removeValue(forKey: chatJid)
             var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
             reducer.fail(at: store.now().timeIntervalSince1970 * 1000)
@@ -730,15 +735,9 @@ struct SocketEventProjector {
     }
 
     func appendMessageIfNeeded(_ message: ChatMessage, to key: String) {
-        let result = ChatMessageReconciler.appendMessageIfNeeded(message, to: store.messagesBySessionKey[key] ?? [])
-        if result.shouldClearAssistantTracking {
-            store.syntheticReplyIdBySessionKey[key] = nil
-            store.unmatchedAssistantMessageIdBySessionKey[key] = nil
-        }
-        if result.appended {
-            store.messagesBySessionKey[key] = result.messages
-            store.recordLiveMessageArrival(id: message.id, sendKey: message.sendKey, for: key)
-        }
+        let result = ChatMessageReconciler.appendMessageIfNeeded(message, to: store.messagesBySessionKey[key] ?? [], isTombstoned: { store.sharedData.threadLedger.isTombstoned($0, for: key) })
+        if result.shouldClearAssistantTracking { store.syntheticReplyIdBySessionKey[key] = nil; store.unmatchedAssistantMessageIdBySessionKey[key] = nil }
+        if result.appended { store.messagesBySessionKey[key] = result.messages; store.recordLiveMessageArrival(id: message.id, sendKey: message.sendKey, for: key) }
     }
 
     func applyFollowUpTransitionToMessages(chatJid: String, transition: FollowUpTransition) {

@@ -436,7 +436,7 @@ extension AppStore {
         let skipHydrate = await client.isSessionHydrationUnsupported(workspaceJid: workspaceJid)
         guard isCurrent() else { return }
         if !skipHydrate {
-            let hydrateStartLiveGen = currentLiveMessageGen(for: key)
+            let hydrateStartLiveGen = currentLiveMessageGen(for: key), hydrateContextTicket = sharedData.threadLedger.beginContextUsageFetch(for: key)
             let hydrateTicket = sharedData.threadLedger.beginFetch(for: key, at: now())
             let hydrateFollowUpTicket = sharedData.threadLedger.beginFollowUpFetch(for: key)
             do {
@@ -449,7 +449,7 @@ extension AppStore {
                     startedAtLiveGen: hydrateStartLiveGen, ticket: hydrateTicket
                 )
                 SocketEventProjector(store: self).applyFetchedFollowUps(hydrated.followUps, ticket: hydrateFollowUpTicket, for: key)
-                if let usage = hydrated.contextUsage { contextUsageBySessionKey[key] = usage }
+                if let usage = hydrated.contextUsage, sharedData.threadLedger.commitContextUsageFetch(hydrateContextTicket, for: key) { contextUsageBySessionKey[key] = usage }
                 if let selection = hydrated.modelSelection,
                    (modelSelectionRequestGenBySessionKey[key] ?? 0) == modelRequestGen,
                    sharedData.modelSelectionRollbackBySessionKey[key] == nil {
@@ -465,7 +465,7 @@ extension AppStore {
             }
         }
         if !hydratedViaSingleRTT {
-            let pageStartLiveGen = currentLiveMessageGen(for: key)
+            let pageStartLiveGen = currentLiveMessageGen(for: key), pageContextTicket = sharedData.threadLedger.beginContextUsageFetch(for: key)
             let pageTicket = sharedData.threadLedger.beginFetch(for: key, at: now())
             let pageFollowUpTicket = sharedData.threadLedger.beginFollowUpFetch(for: key)
             let selectionFetchTask = Task { [weak self] in
@@ -499,8 +499,7 @@ extension AppStore {
                 guard isCurrent() else { return }
                 SocketEventProjector(store: self).applyFetchedFollowUps(followUps, ticket: pageFollowUpTicket, for: key)
             }
-            if let usage = await ctxTask {
-                guard isCurrent() else { return }
+            if let usage = await ctxTask, isCurrent(), sharedData.threadLedger.commitContextUsageFetch(pageContextTicket, for: key) {
                 contextUsageBySessionKey[key] = usage
             }
             await selectionFetchTask.value

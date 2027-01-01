@@ -50,27 +50,25 @@ public struct ThreadStateLedger: Sendable {
         }
     }
 
-    private struct SessionState: Sendable {
+    struct SessionState: Sendable {
         var liveWrites: [String: Date] = [:]
+        var liveWriteSeqById: [String: UInt64] = [:]
         var tombstones: [String: Date] = [:]
         var pathDropped: [String: Date] = [:]
         var syntheticOriginUserById: [String: SyntheticTurnUserAnchor] = [:]
         var syntheticPreRunPersistedIdsById: [String: Set<String>] = [:]
-        var fetchSeq: UInt64 = 0
-        var appliedSeq: UInt64 = 0
-        var liveWriteSeq: UInt64 = 0
-        var followUpFetchSeq: UInt64 = 0
-        var followUpAppliedSeq: UInt64 = 0
+        var fetchSeq: UInt64 = 0, appliedSeq: UInt64 = 0, liveWriteSeq: UInt64 = 0
+        var followUpFetchSeq: UInt64 = 0, followUpAppliedSeq: UInt64 = 0, followUpMutationSeq: UInt64 = 0
+        var contextUsageFetchSeq: UInt64 = 0, contextUsageAppliedSeq: UInt64 = 0, runActivitySeq: UInt64 = 0
         var activeFollowUpActions: [UUID: (messageId: String, invalidated: Bool)] = [:]
         var entryFence: Date?
-        var hasAuthoritativeFetch: Bool = false
-        var wasCleared: Bool = false
-        var evictedIncompleteHistory: Bool = false
+        var hasAuthoritativeFetch: Bool = false, wasCleared: Bool = false, evictedIncompleteHistory: Bool = false
     }
 
     /// Shared by session selection and resume. Only accepted full pages restart the delta window.
     public var lastFullPageAtBySessionKey: [String: Date] = [:]
-    private var sessions: [String: SessionState] = [:]
+    var sessions: [String: SessionState] = [:]
+    var clearWatermarksByClientMessageId: [String: ClearWatermark] = [:]
     /// Prior run IDs (or untagged sentinel) superseded or finished before a persisted terminal
     /// reply arrived. While non-empty, an untagged `new_message` cannot terminate a newer active run.
     public var unsettledPriorRunIdsBySessionKey: [String: [String]] = [:]
@@ -79,7 +77,7 @@ public struct ThreadStateLedger: Sendable {
     /// without treating arbitrary historical replays as new confirmations.
     public var restFirstUnresolvedTerminalIdsBySessionKey: [String: [String]] = [:]
     public var preRunPersistedBaselineBySessionKey: [String: PreRunPersistedBaseline] = [:]
-    private static let maxEntriesPerMap = 1000
+    static let maxEntriesPerMap = 1000
     public static let vanishGuardWindow: TimeInterval = 10 * 60
 
     public init() {}
@@ -154,7 +152,7 @@ public struct ThreadStateLedger: Sendable {
     public mutating func bumpFollowUpRevision(for sessionKey: String, deletedMessageId: String? = nil) {
         var state = sessions[sessionKey] ?? SessionState()
         state.followUpFetchSeq &+= 1
-        state.followUpAppliedSeq = state.followUpFetchSeq
+        state.followUpAppliedSeq = state.followUpFetchSeq; state.followUpMutationSeq &+= 1
         for (token, entry) in state.activeFollowUpActions {
             if deletedMessageId == nil || entry.messageId == deletedMessageId {
                 state.activeFollowUpActions[token]?.invalidated = true
@@ -195,12 +193,14 @@ public struct ThreadStateLedger: Sendable {
         state.liveWriteSeq &+= 1
         state.wasCleared = false
         state.liveWrites[id] = maxDate(state.liveWrites[id], now)
+        state.liveWriteSeqById[id] = state.liveWriteSeq
         state.pathDropped[id] = nil
         if let sendKey, !sendKey.isEmpty, sendKey != id {
             state.liveWrites[sendKey] = maxDate(state.liveWrites[sendKey], now)
+            state.liveWriteSeqById[sendKey] = state.liveWriteSeq
             state.pathDropped[sendKey] = nil
         }
-        trim(&state.liveWrites)
+        trimLiveWrites(&state)
         sessions[sessionKey] = state
     }
 
@@ -209,6 +209,7 @@ public struct ThreadStateLedger: Sendable {
         var state = sessions[sessionKey] ?? SessionState()
         state.tombstones[messageId] = maxDate(state.tombstones[messageId], now)
         state.liveWrites[messageId] = nil
+        state.liveWriteSeqById[messageId] = nil
         trim(&state.tombstones)
         sessions[sessionKey] = state
     }
@@ -249,8 +250,9 @@ public struct ThreadStateLedger: Sendable {
         state.appliedSeq = state.fetchSeq
         state.followUpFetchSeq &+= 1
         state.followUpAppliedSeq = state.followUpFetchSeq
+        state.contextUsageFetchSeq &+= 1; state.contextUsageAppliedSeq = state.contextUsageFetchSeq
         state.activeFollowUpActions.removeAll()
-        state.liveWrites.removeAll()
+        state.liveWrites.removeAll(); state.liveWriteSeqById.removeAll()
         state.pathDropped.removeAll()
         state.syntheticOriginUserById.removeAll()
         state.syntheticPreRunPersistedIdsById.removeAll()
@@ -288,7 +290,7 @@ public struct ThreadStateLedger: Sendable {
         lastFullPageAtBySessionKey[sessionKey] = nil
         var state = sessions[sessionKey] ?? SessionState()
         state.fetchSeq &+= 1; state.appliedSeq = state.fetchSeq; state.liveWriteSeq &+= 1
-        state.liveWrites.removeAll()
+        state.liveWrites.removeAll(); state.liveWriteSeqById.removeAll()
         if !state.wasCleared {
             state.hasAuthoritativeFetch = false
             state.evictedIncompleteHistory = true
@@ -317,7 +319,7 @@ public struct ThreadStateLedger: Sendable {
         unsettledPriorRunIdsBySessionKey.removeAll()
         restFirstUnresolvedTerminalIdsBySessionKey.removeAll()
         preRunPersistedBaselineBySessionKey.removeAll()
-        lastFullPageAtBySessionKey.removeAll()
+        lastFullPageAtBySessionKey.removeAll(); clearWatermarksByClientMessageId.removeAll()
     }
 
     // MARK: - SWR Cache Guard
