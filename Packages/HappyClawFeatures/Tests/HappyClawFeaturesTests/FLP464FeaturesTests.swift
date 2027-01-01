@@ -240,7 +240,9 @@ struct FLP464FeaturesTests {
         model.startObserving()
         defer { model.stopObserving() }
 
+        #if DEBUG
         let beforeSyncs = model.syncCallCount
+        #endif
         model.setSidebarVisible(false)
         #expect(!model.isSidebarVisible)
 
@@ -260,12 +262,16 @@ struct FLP464FeaturesTests {
             await Task.yield()
         }
         #expect(model.isDirty == true)
+        #if DEBUG
         #expect(model.syncCallCount == beforeSyncs)
+        #endif
 
         // Revealing flushes synchronously and clears isDirty.
         model.setSidebarVisible(true)
         #expect(model.isDirty == false)
+        #if DEBUG
         #expect(model.syncCallCount == beforeSyncs + 1)
+        #endif
     }
 
     // MARK: - 4. Duo Draggable Split Divider & Trailing Action Rail Posture Matrix
@@ -675,6 +681,7 @@ struct FLP464FeaturesTests {
         defer { _ = account.close(reason: .signOut()) }
         #expect(account.mountedSyncCoordinator.onForegroundHousekeeping != nil)
 
+        #if DEBUG
         let model = SessionFeedModel(store: ctx.store, userDefaults: ctx.defaults)
         model.startObserving()
         defer { model.stopObserving() }
@@ -690,6 +697,7 @@ struct FLP464FeaturesTests {
             await Task.yield()
         }
         #expect(model.syncCallCount > beforeDayChange)
+        #endif
     }
 
     @Test("Superseded pin rollback does not overwrite a newer group move and failed delete preserves sidebar metadata")
