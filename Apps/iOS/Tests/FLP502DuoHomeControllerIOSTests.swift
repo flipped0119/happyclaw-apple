@@ -388,11 +388,47 @@ struct FLP502DuoHomeControllerIOSTests {
         #expect(!controller.drawerShadowView.isHidden)
         #expect(controller.secondaryNav.view.frame == controller.view.bounds)
 
-        // 2. Reduce Transparency cleanly removes glass effect and restores opaque sidebar background.
+        // 2. Reduce Transparency AND app-level Reduce Glass Effects both cleanly remove glass effect.
+        controller.isReduceTransparencyEnabled = { false }
+        controller.applyPaletteBackgrounds(
+            sidebar: .secondarySystemGroupedBackground,
+            detail: .systemBackground,
+            isDark: false,
+            reduceGlassEffects: true
+        )
+        #expect(controller.drawerGlassView.effect == nil)
+        controller.applyPaletteBackgrounds(
+            sidebar: .secondarySystemGroupedBackground,
+            detail: .systemBackground,
+            isDark: false,
+            reduceGlassEffects: false
+        )
+        #expect(controller.drawerGlassView.effect != nil)
         controller.isReduceTransparencyEnabled = { true }
         controller.view.setNeedsLayout()
         window.layoutIfNeeded()
         #expect(controller.drawerGlassView.effect == nil)
+
+        // 2b. Closing the drawer resigns any focused sidebar search text field so an invisible field
+        //     never leaves the keyboard attached or indefinitely defers Book Posture.
+        let probe = HCDuoWindowModalProbeBox()
+        controller.modalProbe = probe
+        let sidebarSearchField = UITextField(frame: CGRect(x: 16, y: 16, width: 200, height: 34))
+        controller.primaryNav.view.addSubview(sidebarSearchField)
+        _ = sidebarSearchField.becomeFirstResponder()
+        #expect(sidebarSearchField.isFirstResponder)
+        #expect(probe.hasActiveTextInputOrIME)
+
+        var collapsedConfig = wideConfig
+        collapsedConfig.isSidebarCollapsed = true
+        controller.applyConfiguration(collapsedConfig)
+        window.layoutIfNeeded()
+        #expect(!sidebarSearchField.isFirstResponder, "Closing overlay drawer must resign hidden sidebar search focus")
+        #expect(!probe.hasActiveTextInputOrIME, "Resigned hidden search field must not indefinitely defer Book Posture")
+        sidebarSearchField.removeFromSuperview()
+
+        controller.applyConfiguration(wideConfig)
+        window.layoutIfNeeded()
 
         // 3. Deferred Book Posture across wide (951×669) -> tall regular (669×951):
         //    while shell keeps `isBookPosture == true` (e.g. active IME/modal), controller MUST keep

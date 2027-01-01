@@ -9,86 +9,6 @@ import HappyClawKit
 import QuartzCore
 import UIKit
 
-/// SwiftUI bridge hosting the single persistent UIKit foldable home container (`HCDuoHomeController`)
-/// across all regular-width UIKit windows (iPhone Duo tall / wide / Book Posture, iPad, iPad on Mac).
-///
-/// Never declares `@Environment(AppStore.self)` (takes `store` and `scene` explicitly from the owning
-/// shell so `env_appstore_views` never grows).
-struct HCDuoHomeHost<Primary: View, Secondary: View>: UIViewControllerRepresentable {
-    let store: AppStore
-    let scene: SceneSession
-    let primary: Primary
-    let secondary: Secondary
-    let configuration: HCDuoHomeController.Configuration
-    let modalProbe: HCDuoWindowModalProbeBox
-    let onHingeStateChange: @MainActor (HCDuoHingeState) -> Void
-    let onSidebarCollapsedChange: @MainActor (Bool) -> Void
-
-    @Environment(AppEnvironment.self) private var appEnvironment: AppEnvironment?
-    @Environment(\.chatUIHost) private var chatUIHost
-    @Environment(\.hcPalette) private var palette
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.hcScenePhase) private var scenePhase
-    @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
-    @Environment(\.hcDuoHingeState) private var duoHingeState
-    @Environment(\.hcSidebarTransientState) private var sidebarTransientState
-    @Environment(\.hcSidebarModalsHoisted) private var sidebarModalsHoisted
-    @Environment(\.chatRowUIState) private var chatRowUIState
-
-    private func hosted<V: View>(_ content: V) -> AnyView {
-        let base = content
-            .environment(store)
-            .environment(scene)
-            .environment(\.chatUIHost, chatUIHost)
-            .environment(\.hcPalette, palette)
-            .environment(\.colorScheme, colorScheme)
-            .environment(\.hcScenePhase, scenePhase)
-            .environment(\.hcToolbarVerticalEdge, toolbarVerticalEdge)
-            .environment(\.hcDuoHingeState, duoHingeState)
-            .environment(\.hcSidebarTransientState, sidebarTransientState)
-            .environment(\.hcSidebarModalsHoisted, sidebarModalsHoisted)
-            .environment(\.chatRowUIState, chatRowUIState)
-            .tint(palette.accent)
-        if let appEnvironment {
-            return AnyView(base.environment(appEnvironment))
-        }
-        return AnyView(base)
-    }
-
-    func makeUIViewController(context: Context) -> HCDuoHomeController {
-        let controller = HCDuoHomeController(
-            primary: hosted(primary),
-            secondary: hosted(secondary),
-            configuration: configuration
-        )
-        controller.modalProbe = modalProbe
-        controller.onHingeStateChange = onHingeStateChange
-        controller.onSidebarCollapsedChange = onSidebarCollapsedChange
-        controller.applyPaletteBackgrounds(
-            sidebar: UIColor(palette.groupedBackground),
-            detail: UIColor(palette.canvas),
-            isDark: palette.isDark
-        )
-        return controller
-    }
-
-    func updateUIViewController(_ controller: HCDuoHomeController, context: Context) {
-        controller.modalProbe = modalProbe
-        controller.onHingeStateChange = onHingeStateChange
-        controller.onSidebarCollapsedChange = onSidebarCollapsedChange
-        controller.updateContent(
-            primary: hosted(primary),
-            secondary: hosted(secondary)
-        )
-        controller.applyPaletteBackgrounds(
-            sidebar: UIColor(palette.groupedBackground),
-            detail: UIColor(palette.canvas),
-            isDark: palette.isDark
-        )
-        controller.applyConfiguration(configuration)
-    }
-}
-
 /// Persistent UIKit foldable root container (aligned with Alma's `DuoHomeController`) with **zero
 /// `UISplitViewController`** to mathematically eliminate iOS 27.3.1 `_UISplitViewControllerAdaptiveImpl._solveLayout`
 /// 4 GB allocation loops while delivering a full-width non-compressing chat canvas and floating Liquid Glass
@@ -145,6 +65,7 @@ final class HCDuoHomeController: UIViewController {
     }
     var onHingeStateChange: (@MainActor (HCDuoHingeState) -> Void)?
     var onSidebarCollapsedChange: (@MainActor (Bool) -> Void)?
+    var onDrawerInteractiveRevealChange: (@MainActor (Bool) -> Void)?
 
     /// Test-injectable accessibility hooks.
     var isReduceMotionEnabled: @MainActor () -> Bool = { UIAccessibility.isReduceMotionEnabled }
@@ -179,6 +100,7 @@ final class HCDuoHomeController: UIViewController {
     private var pendingSidebarColor: UIColor = .secondarySystemGroupedBackground
     private var pendingDetailColor: UIColor = .systemBackground
     private var pendingIsDark = false
+    private var pendingReduceGlassEffects = false
 
     init(
         primary: AnyView,
@@ -236,7 +158,8 @@ final class HCDuoHomeController: UIViewController {
         applyPaletteBackgrounds(
             sidebar: pendingSidebarColor,
             detail: pendingDetailColor,
-            isDark: pendingIsDark
+            isDark: pendingIsDark,
+            reduceGlassEffects: pendingReduceGlassEffects
         )
 
         if installsSystemHingeInteraction {
@@ -336,10 +259,17 @@ final class HCDuoHomeController: UIViewController {
         layoutColumns()
     }
 
-    func applyPaletteBackgrounds(sidebar: UIColor, detail: UIColor, isDark: Bool = false) {
+    func applyPaletteBackgrounds(
+        sidebar: UIColor,
+        detail: UIColor,
+        isDark: Bool = false,
+        reduceGlassEffects: Bool = false
+    ) {
+        let reduceGlassChanged = (pendingReduceGlassEffects != reduceGlassEffects)
         pendingSidebarColor = sidebar
         pendingDetailColor = detail
         pendingIsDark = isDark
+        pendingReduceGlassEffects = reduceGlassEffects
         guard isViewLoaded else { return }
         if lastAppliedDetailColor != detail {
             lastAppliedDetailColor = detail
@@ -350,7 +280,7 @@ final class HCDuoHomeController: UIViewController {
                 foldHost?.controller.view.backgroundColor = detail
             }
         }
-        if lastAppliedSidebarColor != sidebar || lastAppliedIsDark != isDark {
+        if lastAppliedSidebarColor != sidebar || lastAppliedIsDark != isDark || reduceGlassChanged {
             lastAppliedSidebarColor = sidebar
             lastAppliedIsDark = isDark
             applyDrawerMaterialIfNeeded(force: true)
@@ -419,7 +349,7 @@ final class HCDuoHomeController: UIViewController {
 
     private func applyDrawerMaterialIfNeeded(force: Bool = false) {
         guard isViewLoaded else { return }
-        let reduceTransparency = isReduceTransparencyEnabled()
+        let reduceTransparency = isReduceTransparencyEnabled() || pendingReduceGlassEffects
         if !force,
            lastAppliedReduceTransparency == reduceTransparency,
            lastAppliedGlassInBookMode == isUsingBookArrangement {
@@ -533,6 +463,12 @@ final class HCDuoHomeController: UIViewController {
         } else {
             scrimView.isUserInteractionEnabled = false
             drawerShadowView.isUserInteractionEnabled = false
+            // Resign any active first responder inside the hidden sidebar (e.g. sidebar search field)
+            // without discarding its draft query, so an invisible field never keeps the keyboard open
+            // or indefinitely defers Book Posture transitions.
+            if !isUsingBookArrangement {
+                primaryNav.viewIfLoaded?.endEditing(true)
+            }
         }
 
         let commit = {
@@ -695,10 +631,22 @@ final class HCDuoHomeController: UIViewController {
         }
     }
 
+    private static func hasActiveAnimationInHierarchy(from layer: CALayer, upTo root: CALayer) -> Bool {
+        var current: CALayer? = layer
+        while let node = current {
+            if let keys = node.animationKeys(), !keys.isEmpty {
+                return true
+            }
+            if node === root { return false }
+            current = node.superlayer
+        }
+        return false
+    }
+
     /// Captures live pane frames in this controller's coordinate space immediately prior to
     /// migrating panes between the floating overlay drawer and `UIArrangementViewController(.split)`.
-    /// Converts presentation-layer coordinates within the presentation hierarchy when reversing an
-    /// active glide animation so rapid Book ⇄ wide flips continue seamlessly without jumping.
+    /// Converts presentation-layer coordinates within the presentation hierarchy whenever the pane
+    /// or any ancestor (such as `drawerShadowView` during an open/close spring) is mid-animation.
     func visiblePaneFrames() -> [(UIView, CGRect)] {
         guard isViewLoaded, view.window != nil, !isReduceMotionEnabled() else { return [] }
         let containerLayer = view.layer.presentation() ?? view.layer
@@ -709,7 +657,7 @@ final class HCDuoHomeController: UIViewController {
                 return nil
             }
             let frame: CGRect
-            if paneView.layer.animationKeys()?.contains(HCDuoBookGlideAnimator.animationKey) == true,
+            if Self.hasActiveAnimationInHierarchy(from: paneView.layer, upTo: view.layer),
                let presentation = paneView.layer.presentation() {
                 let converted = containerLayer.convert(presentation.bounds, from: presentation)
                 if converted.origin.x.isFinite,

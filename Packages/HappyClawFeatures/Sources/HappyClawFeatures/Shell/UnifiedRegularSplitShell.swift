@@ -104,6 +104,7 @@ struct UnifiedRegularSplitShell: View {
     @State private var foldBlurSettleTask: Task<Void, Never>?
     @State private var bookPostureReconcileTask: Task<Void, Never>?
     @State private var interactiveSidebarWidth: CGFloat?
+    @State private var isDrawerInteractivelyRevealing = false
     @State private var modalProbe = HCDuoWindowModalProbeBox()
     /// Launch arguments apply once per process.
     @MainActor private static var didApplyLaunchArgs = false
@@ -195,6 +196,14 @@ struct UnifiedRegularSplitShell: View {
                 },
                 onSidebarCollapsedChange: { collapsed in
                     syncSidebarCollapsedFromContainer(collapsed)
+                },
+                onDrawerInteractiveRevealChange: { revealing in
+                    if isDrawerInteractivelyRevealing != revealing {
+                        isDrawerInteractivelyRevealing = revealing
+                    }
+                    if revealing {
+                        scene.conversationFeedModel?.setSidebarVisible(true)
+                    }
                 }
             )
             .ignoresSafeArea()
@@ -412,7 +421,7 @@ struct UnifiedRegularSplitShell: View {
             preferredCompactColumn: $preferredCompactColumn,
             onOpenCompactSession: nil
         )
-        .environment(\.hcIsSidebarVisible, isBookMode || !isSidebarCollapsed)
+        .environment(\.hcIsSidebarVisible, isBookMode || !isSidebarCollapsed || isDrawerInteractivelyRevealing)
         #if canImport(UIKit)
         .environment(\.hcSidebarCollapseAction, collapseAction)
         .toolbarVisibility(.hidden, for: .navigationBar)

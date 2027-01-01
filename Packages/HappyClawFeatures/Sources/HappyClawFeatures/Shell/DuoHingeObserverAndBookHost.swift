@@ -320,4 +320,89 @@ final class HCDuoArrangementController: UIArrangementViewController {
 }
 #endif
 
+/// SwiftUI bridge hosting the single persistent UIKit foldable home container (`HCDuoHomeController`)
+/// across all regular-width UIKit windows (iPhone Duo tall / wide / Book Posture, iPad, iPad on Mac).
+///
+/// Never declares `@Environment(AppStore.self)` (takes `store` and `scene` explicitly from the owning
+/// shell so `env_appstore_views` never grows).
+struct HCDuoHomeHost<Primary: View, Secondary: View>: UIViewControllerRepresentable {
+    let store: AppStore
+    let scene: SceneSession
+    let primary: Primary
+    let secondary: Secondary
+    let configuration: HCDuoHomeController.Configuration
+    let modalProbe: HCDuoWindowModalProbeBox
+    let onHingeStateChange: @MainActor (HCDuoHingeState) -> Void
+    let onSidebarCollapsedChange: @MainActor (Bool) -> Void
+    let onDrawerInteractiveRevealChange: @MainActor (Bool) -> Void
+
+    @Environment(AppEnvironment.self) private var appEnvironment: AppEnvironment?
+    @Environment(\.chatUIHost) private var chatUIHost
+    @Environment(\.hcPalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.hcScenePhase) private var scenePhase
+    @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
+    @Environment(\.hcDuoHingeState) private var duoHingeState
+    @Environment(\.hcSidebarTransientState) private var sidebarTransientState
+    @Environment(\.hcSidebarModalsHoisted) private var sidebarModalsHoisted
+    @Environment(\.chatRowUIState) private var chatRowUIState
+
+    private func hosted<V: View>(_ content: V) -> AnyView {
+        let base = content
+            .environment(store)
+            .environment(scene)
+            .environment(\.chatUIHost, chatUIHost)
+            .environment(\.hcPalette, palette)
+            .environment(\.colorScheme, colorScheme)
+            .environment(\.hcScenePhase, scenePhase)
+            .environment(\.hcToolbarVerticalEdge, toolbarVerticalEdge)
+            .environment(\.hcDuoHingeState, duoHingeState)
+            .environment(\.hcSidebarTransientState, sidebarTransientState)
+            .environment(\.hcSidebarModalsHoisted, sidebarModalsHoisted)
+            .environment(\.chatRowUIState, chatRowUIState)
+            .tint(palette.accent)
+        if let appEnvironment {
+            return AnyView(base.environment(appEnvironment))
+        }
+        return AnyView(base)
+    }
+
+    func makeUIViewController(context: Context) -> HCDuoHomeController {
+        let controller = HCDuoHomeController(
+            primary: hosted(primary),
+            secondary: hosted(secondary),
+            configuration: configuration
+        )
+        controller.modalProbe = modalProbe
+        controller.onHingeStateChange = onHingeStateChange
+        controller.onSidebarCollapsedChange = onSidebarCollapsedChange
+        controller.onDrawerInteractiveRevealChange = onDrawerInteractiveRevealChange
+        controller.applyPaletteBackgrounds(
+            sidebar: UIColor(palette.groupedBackground),
+            detail: UIColor(palette.canvas),
+            isDark: palette.isDark,
+            reduceGlassEffects: palette.reduceGlassEffects
+        )
+        return controller
+    }
+
+    func updateUIViewController(_ controller: HCDuoHomeController, context: Context) {
+        controller.modalProbe = modalProbe
+        controller.onHingeStateChange = onHingeStateChange
+        controller.onSidebarCollapsedChange = onSidebarCollapsedChange
+        controller.onDrawerInteractiveRevealChange = onDrawerInteractiveRevealChange
+        controller.updateContent(
+            primary: hosted(primary),
+            secondary: hosted(secondary)
+        )
+        controller.applyPaletteBackgrounds(
+            sidebar: UIColor(palette.groupedBackground),
+            detail: UIColor(palette.canvas),
+            isDark: palette.isDark,
+            reduceGlassEffects: palette.reduceGlassEffects
+        )
+        controller.applyConfiguration(configuration)
+    }
+}
+
 #endif

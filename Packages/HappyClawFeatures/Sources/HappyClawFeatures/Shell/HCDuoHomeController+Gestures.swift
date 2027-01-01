@@ -41,6 +41,11 @@ extension HCDuoHomeController: UIGestureRecognizerDelegate {
             activeDrawerDragProgress = opening ? 0 : 1
             scrimView.isHidden = false
             drawerShadowView.isHidden = false
+            if opening {
+                // Resume the suspended sidebar feed immediately so the user drags out live sessions,
+                // never a stale pre-collapse snapshot.
+                onDrawerInteractiveRevealChange?(true)
+            }
             applyDrawerDragProgress(activeDrawerDragProgress)
         case .changed:
             guard let opening = activeDrawerDragOpening else { return }
@@ -51,7 +56,7 @@ extension HCDuoHomeController: UIGestureRecognizerDelegate {
             activeDrawerDragProgress = progress
             applyDrawerDragProgress(progress)
         case .ended:
-            guard activeDrawerDragOpening != nil else { return }
+            guard let wasOpening = activeDrawerDragOpening else { return }
             let rawVx = pan.velocity(in: view).x
             let logicalVx = isRTL ? -rawVx : rawVx
             let progress = activeDrawerDragProgress
@@ -63,6 +68,14 @@ extension HCDuoHomeController: UIGestureRecognizerDelegate {
             let remaining = max(0.08, shouldOpen ? (1 - progress) : progress)
             let springVelocity = abs(logicalVx) / (remaining * drawerWidth)
             applyDrawerVisualState(open: shouldOpen, animated: true, initialVelocity: springVelocity)
+            if wasOpening, !shouldOpen {
+                onDrawerInteractiveRevealChange?(false)
+            } else if wasOpening, shouldOpen {
+                // Once SwiftUI commits `isSidebarCollapsed = false`, clear the transient drag-reveal flag.
+                DispatchQueue.main.async { [weak self] in
+                    self?.onDrawerInteractiveRevealChange?(false)
+                }
+            }
             notifySidebarCollapsedChanged(!shouldOpen)
         case .cancelled, .failed:
             cancelActiveDrawerDrag()
@@ -79,8 +92,11 @@ extension HCDuoHomeController: UIGestureRecognizerDelegate {
     }
 
     func cancelActiveDrawerDrag() {
-        guard activeDrawerDragOpening != nil else { return }
+        guard let wasOpening = activeDrawerDragOpening else { return }
         activeDrawerDragOpening = nil
+        if wasOpening {
+            onDrawerInteractiveRevealChange?(false)
+        }
         applyDrawerVisualState(open: !configuration.isSidebarCollapsed, animated: true)
     }
 
@@ -127,11 +143,8 @@ extension HCDuoHomeController: UIGestureRecognizerDelegate {
             // Anywhere on the scrim accepts a close drag.
             return true
         }
-        if logicalX >= trailingEdgeLogicalX - HCDuoHomeLayoutPolicy.drawerCloseGrabberMargin {
-            // Trailing edge strip of the floating drawer always accepts close drags.
-            return true
-        }
-        // Inside the drawer body, yield to `.swipeActions` on list rows.
+        // Inside the drawer (including its trailing edge where iOS trailing `.swipeActions` begin),
+        // yield to swipeable list rows so session row actions are never hijacked.
         return !isPointOverSwipeableListRow(point, startingAt: touch.view)
     }
 

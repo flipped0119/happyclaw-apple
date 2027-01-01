@@ -45,10 +45,12 @@ struct FLP505SettingsSheetAndSidebarSwitchTests {
         #expect(PlatformHubView.sheetReadableMaxContentWidth >= 540)
         #expect(PlatformHubView.sheetReadableMaxContentWidth <= 600)
 
-        // Standalone non-sheet Settings retains regular split view at >= 640pt and stays single-column below.
-        #expect(PlatformHubView.effectiveLayoutMode(isEmbeddedInSheet: false, isRegularWidth: true, containerWidth: 640) == .splitView)
-        #expect(PlatformHubView.effectiveLayoutMode(isEmbeddedInSheet: false, isRegularWidth: true, containerWidth: 639) == .singleStack)
-        #expect(PlatformHubView.effectiveLayoutMode(isEmbeddedInSheet: false, isRegularWidth: false, containerWidth: 951) == .singleStack)
+        // Standalone non-sheet Settings retains regular split view on macOS (`forbidsSplitView: false`)
+        // at >= 640pt, while UIKit (`forbidsSplitView: true`) always stays single-column (FLP-502).
+        #expect(PlatformHubView.effectiveLayoutMode(isEmbeddedInSheet: false, isRegularWidth: true, containerWidth: 640, forbidsSplitView: false) == .splitView)
+        #expect(PlatformHubView.effectiveLayoutMode(isEmbeddedInSheet: false, isRegularWidth: true, containerWidth: 639, forbidsSplitView: false) == .singleStack)
+        #expect(PlatformHubView.effectiveLayoutMode(isEmbeddedInSheet: false, isRegularWidth: false, containerWidth: 951, forbidsSplitView: false) == .singleStack)
+        #expect(PlatformHubView.effectiveLayoutMode(isEmbeddedInSheet: false, isRegularWidth: true, containerWidth: 951, forbidsSplitView: true) == .singleStack)
     }
 
     @Test("FLP-505A: Appearance menu uses concise title '外观' while retaining search keywords")
