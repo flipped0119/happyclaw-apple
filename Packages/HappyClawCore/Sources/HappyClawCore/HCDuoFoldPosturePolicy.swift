@@ -1,0 +1,180 @@
+import CoreGraphics
+import Foundation
+
+/// Platform-neutral hinge status mirrored from iOS 27.1+ `UIHinge.Status`.
+public enum HCDuoHingeStatus: String, Equatable, Hashable, Sendable, Codable, CaseIterable {
+    case unknown
+    case closed
+    case partiallyOpen
+    case fullyOpen
+}
+
+/// Snapshot of a foldable device's physical hinge state and current opening angle in radians.
+public struct HCDuoHingeState: Equatable, Hashable, Sendable {
+    public let status: HCDuoHingeStatus
+    /// Physical hinge opening angle in radians (`0` = closed, `π` = flat 180°), or `nil` when unavailable.
+    public let angleRadians: Double?
+
+    public static let unavailable = HCDuoHingeState(status: .unknown, angleRadians: nil)
+
+    public init(status: HCDuoHingeStatus = .unknown, angleRadians: Double? = nil) {
+        self.status = status
+        if let angleRadians, angleRadians.isFinite {
+            self.angleRadians = angleRadians
+        } else {
+            self.angleRadians = nil
+        }
+    }
+
+    /// Convenience angle converted to degrees (`0°...180°`), or `nil` when `angleRadians` is absent.
+    public var angleDegrees: Double? {
+        angleRadians.map { $0 * 180.0 / .pi }
+    }
+}
+
+/// Symmetric safe margins around the physical hinge crease when a foldable is in Book Posture.
+public struct HCDuoCreaseInsets: Equatable, Hashable, Sendable {
+    public let primaryTrailing: CGFloat
+    public let secondaryLeading: CGFloat
+
+    public static let zero = HCDuoCreaseInsets(primaryTrailing: 0, secondaryLeading: 0)
+
+    public init(primaryTrailing: CGFloat, secondaryLeading: CGFloat) {
+        self.primaryTrailing = primaryTrailing.isFinite ? max(0, primaryTrailing) : 0
+        self.secondaryLeading = secondaryLeading.isFinite ? max(0, secondaryLeading) : 0
+    }
+}
+
+/// Pure-value policy governing iPhone Duo hinge angle blur, Book Posture detection,
+/// and physical crease safe margins (zero SwiftUI/UIKit dependencies).
+public enum HCDuoFoldPosturePolicy: Sendable {
+    /// Peak blur radius (pt) applied during continuous half-fold transitions.
+    public static let maxFoldTransitionBlurRadius: CGFloat = 6
+
+    /// Standard safe inset (pt) applied on each side of the physical hinge in Book Posture.
+    public static let standardCreaseInset: CGFloat = 12
+
+    /// Tighter safe inset (pt) for narrower book-mode containers (< 720pt wide).
+    public static let compactCreaseInset: CGFloat = 8
+
+    /// Container width threshold separating compact vs. standard crease insets.
+    public static let standardCreaseWidthThreshold: CGFloat = 720
+
+    /// Debug-only environment variable enabling simulated Book Posture on simulators.
+    public static let bookPostureDevEnvKey = "HAPPYCLAW_DEV_DUO_BOOK"
+
+    /// Computes the continuous fold-transition blur radius in `0...6pt` from the hinge angle and status.
+    ///
+    /// - Flat (`180°` / `.fullyOpen`), closed (`0°` / `.closed`), or `.unknown` always produce `0pt`.
+    /// - When `.partiallyOpen` with a finite angle in `(0, π)`, produces a smooth symmetric linear tent
+    ///   peaking at `6pt` at `90°` (`π/2`) and tapering cleanly to `0pt` at `0°` and `180°`.
+    /// - Always returns `0pt` when either `reduceMotion` or `reduceTransparency` is enabled.
+    public static func foldTransitionBlurRadius(
+        angleRadians: Double?,
+        status: HCDuoHingeStatus,
+        reduceMotion: Bool,
+        reduceTransparency: Bool
+    ) -> CGFloat {
+        guard !reduceMotion,
+              !reduceTransparency,
+              status == .partiallyOpen,
+              let angleRadians,
+              angleRadians.isFinite else {
+            return 0
+        }
+        let clamped = min(max(angleRadians, 0), Double.pi)
+        let normalized = clamped / Double.pi
+        let distanceFromMidpoint = abs(normalized - 0.5) * 2.0
+        let intensity = min(max(1.0 - distanceFromMidpoint, 0.0), 1.0)
+        return CGFloat(intensity) * maxFoldTransitionBlurRadius
+    }
+
+    /// Convenience overload reading `status` and `angleRadians` from `HCDuoHingeState`.
+    public static func foldTransitionBlurRadius(
+        hingeState: HCDuoHingeState,
+        reduceMotion: Bool,
+        reduceTransparency: Bool
+    ) -> CGFloat {
+        foldTransitionBlurRadius(
+            angleRadians: hingeState.angleRadians,
+            status: hingeState.status,
+            reduceMotion: reduceMotion,
+            reduceTransparency: reduceTransparency
+        )
+    }
+
+    /// Determines whether the foldable should present Book Posture (physical crease split).
+    ///
+    /// Requires a regular, landscape/wide window (`width >= height`) AND either a `.partiallyOpen`
+    /// physical hinge or an active debug override (`forcedBookOverride`).
+    public static func isBookPosture(
+        isRegularWidth: Bool,
+        width: CGFloat,
+        height: CGFloat,
+        hingeState: HCDuoHingeState,
+        forcedBookOverride: Bool = false
+    ) -> Bool {
+        guard isRegularWidth,
+              width.isFinite,
+              height.isFinite,
+              width > 0,
+              height > 0,
+              width >= height else {
+            return false
+        }
+        return isBookPosture(
+            isWideRegular: true,
+            hingeState: hingeState,
+            forcedBookOverride: forcedBookOverride
+        )
+    }
+
+    /// Determines Book Posture when the caller has already quantized wide-regular window posture.
+    public static func isBookPosture(
+        isWideRegular: Bool,
+        hingeState: HCDuoHingeState,
+        forcedBookOverride: Bool = false
+    ) -> Bool {
+        guard isWideRegular else { return false }
+        return hingeState.status == .partiallyOpen || forcedBookOverride
+    }
+
+    /// Reads the `HAPPYCLAW_DEV_DUO_BOOK` debug override from the provided environment dictionary.
+    /// Always returns `false` in Release builds unless `allowDebugOverride` is explicitly enabled in tests.
+    public static func isForcedBookModeEnabled(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        #if DEBUG
+        return parseForcedBookEnv(environment)
+        #else
+        return false
+        #endif
+    }
+
+    /// Pure parser for the debug Book Posture environment flag (deterministic across build configs).
+    public static func parseForcedBookEnv(_ environment: [String: String]) -> Bool {
+        guard let raw = environment[bookPostureDevEnvKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return false
+        }
+        let lowered = raw.lowercased()
+        return lowered != "0" && lowered != "false" && lowered != "no" && lowered != "off"
+    }
+
+    /// Safe horizontal insets beside the physical hinge crease when Book Posture is active.
+    public static func creaseInsets(
+        isBookPosture: Bool,
+        containerWidth: CGFloat
+    ) -> HCDuoCreaseInsets {
+        guard isBookPosture,
+              containerWidth.isFinite,
+              containerWidth > 0 else {
+            return .zero
+        }
+        let inset = containerWidth >= standardCreaseWidthThreshold
+            ? standardCreaseInset
+            : compactCreaseInset
+        return HCDuoCreaseInsets(primaryTrailing: inset, secondaryLeading: inset)
+    }
+}
