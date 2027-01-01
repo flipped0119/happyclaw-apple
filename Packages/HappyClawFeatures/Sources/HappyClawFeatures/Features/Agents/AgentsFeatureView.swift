@@ -60,11 +60,20 @@ struct AgentsFeatureView: View {
     }
 
     private var usesSingleStack: Bool {
+        #if canImport(UIKit)
+        HCShellChromePolicy.agentsUsesSingleStack(
+            isRegularWidth: isRegularWidth,
+            embeddedInUnifiedSplit: embeddedInUnifiedSplit,
+            containerWidth: measuredWidth,
+            forbidsSplitView: true
+        )
+        #else
         HCShellChromePolicy.agentsUsesSingleStack(
             isRegularWidth: isRegularWidth,
             embeddedInUnifiedSplit: embeddedInUnifiedSplit,
             containerWidth: measuredWidth
         )
+        #endif
     }
 
     private var account: AccountSession? {
@@ -89,6 +98,29 @@ struct AgentsFeatureView: View {
         @Bindable var bindableScene = scene
 
         Group {
+            #if canImport(UIKit)
+            NavigationStack(path: $bindableScene.agentsCompactPath) {
+                agentListContent(isSplitView: false, selection: $bindableScene.agentsSelectedProfileId)
+                    .hcReadableDetailMargins()
+                    .navigationDestination(for: String.self) { profileId in
+                        if let profile = account?.agentProfiles.first(where: { $0.id == profileId })
+                            ?? filteredProfiles.first(where: { $0.id == profileId }) {
+                            AgentProfileDetailView(profile: profile)
+                        } else {
+                            ContentUnavailableView(
+                                "未找到该智能体",
+                                systemImage: "sparkles",
+                                description: Text("该智能体可能已被删除或尚未加载完成。")
+                            )
+                        }
+                    }
+            }
+            .onChange(of: scene.agentsCompactPath) { _, path in
+                if let last = path.last, scene.agentsSelectedProfileId != last {
+                    scene.agentsSelectedProfileId = last
+                }
+            }
+            #else
             if usesSingleStack {
                 NavigationStack(path: $bindableScene.agentsCompactPath) {
                     agentListContent(isSplitView: false, selection: $bindableScene.agentsSelectedProfileId)
@@ -114,11 +146,7 @@ struct AgentsFeatureView: View {
             } else {
                 NavigationSplitView {
                     agentListContent(isSplitView: true, selection: $bindableScene.agentsSelectedProfileId)
-                        #if canImport(UIKit)
-                        .navigationSplitViewColumnWidth(HCShellChromePolicy.fixedUIKitSecondarySplitColumnWidth)
-                        #else
                         .navigationSplitViewColumnWidth(min: 260, ideal: 310, max: 380)
-                        #endif
                 } detail: {
                     NavigationStack {
                         if let profile = selectedProfile {
@@ -134,6 +162,7 @@ struct AgentsFeatureView: View {
                 }
                 .navigationSplitViewStyle(.balanced)
             }
+            #endif
         }
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
