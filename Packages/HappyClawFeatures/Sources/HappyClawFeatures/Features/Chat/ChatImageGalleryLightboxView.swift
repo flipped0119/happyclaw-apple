@@ -62,12 +62,17 @@ struct ChatImageGalleryLightboxView: View {
     private struct SharpenKey: Equatable {
         let itemID: String?
         let isZoomed: Bool
+        let hasFullData: Bool
+        let fullDataCount: Int
     }
 
     private var sharpenKey: SharpenKey {
-        SharpenKey(
+        let state = currentPageState
+        return SharpenKey(
             itemID: currentItem?.id,
-            isZoomed: HCLightboxInteractionPolicy.shouldSharpenForZoom(zoomScale: zoomScale)
+            isZoomed: HCLightboxInteractionPolicy.shouldSharpenForZoom(zoomScale: zoomScale),
+            hasFullData: state?.fullData != nil,
+            fullDataCount: state?.fullData?.count ?? 0
         )
     }
 

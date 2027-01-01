@@ -30,17 +30,28 @@ extension StreamTurnReducer {
 
     mutating func rebuildThinkingTailFromSteps() {
         var collected = ""
+        var isLatestThinkingStep = true
         for step in steps.reversed() where step.kind == .thinking {
-            guard let raw = step.text else { continue }
-            guard let firstNonWS = raw.firstIndex(where: { !$0.isWhitespace }),
-                  let lastNonWS = raw.lastIndex(where: { !$0.isWhitespace }) else { continue }
-            let trimmed = raw[firstNonWS...lastNonWS]
+            guard let raw = step.text, !raw.isEmpty else { continue }
+            guard let firstNonWS = raw.firstIndex(where: { !$0.isWhitespace }) else { continue }
+            // Preserve trailing newlines/spaces on the latest thinking step so subsequent
+            // `thinking_delta` chunks join with exact boundaries (trimming happens only when
+            // formatting `thinkingTailText`).
+            let slice: Substring
+            if isLatestThinkingStep {
+                slice = raw[firstNonWS...]
+                isLatestThinkingStep = false
+            } else if let lastNonWS = raw.lastIndex(where: { !$0.isWhitespace }) {
+                slice = raw[firstNonWS...lastNonWS]
+            } else {
+                continue
+            }
             if collected.isEmpty {
-                collected = String(trimmed.suffix(Self.thinkingTailBufferLimit))
+                collected = String(slice.suffix(Self.thinkingTailBufferLimit))
             } else {
                 let remaining = Self.thinkingTailBufferLimit - collected.count - 2
                 guard remaining > 0 else { break }
-                collected = String(trimmed.suffix(remaining)) + "\n\n" + collected
+                collected = String(slice.suffix(remaining)) + "\n\n" + collected
             }
             if collected.count >= Self.thinkingTailBufferLimit { break }
         }

@@ -207,12 +207,12 @@ public final class MarkdownImageStore {
     public func decoded(forKey key: String) -> Decoded? { decodedCache.object(forKey: key as NSString) }
     public func evictDecoded(forKey key: String) {
         decodedCache.removeObject(forKey: key as NSString)
-        if let fp = fingerprintByDecodedKey.removeValue(forKey: key), var entry = decodedKeysByFingerprint[fp] {
-            entry.keys.remove(key)
-            if entry.keys.isEmpty {
-                decodedKeysByFingerprint.removeValue(forKey: fp)
+        if let entry = fingerprintByDecodedKey.removeValue(forKey: key), var bucket = decodedKeysByFingerprint[entry.fingerprint] {
+            bucket.keys.remove(key)
+            if bucket.keys.isEmpty {
+                decodedKeysByFingerprint.removeValue(forKey: entry.fingerprint)
             } else {
-                decodedKeysByFingerprint[fp] = entry
+                decodedKeysByFingerprint[entry.fingerprint] = bucket
             }
         }
     }
@@ -224,29 +224,49 @@ public final class MarkdownImageStore {
         recordPixelSize(CGSize(width: decoded.bitmap.cgImage.width, height: decoded.bitmap.cgImage.height), forKey: key)
     }
 
-    /// Hard LRU cap on `decodedKeysByFingerprint` so long sessions never accumulate unbounded
-    /// reverse-index entries after `NSCache` evicts older decoded bitmaps.
+    /// Hard LRU caps on both distinct fingerprints and total slot mappings so long sessions
+    /// (including identical bytes loaded across many workspace paths) never grow unbounded.
     public nonisolated static let decodedFingerprintLimit = 256
+    public nonisolated static let decodedSlotLimit = 256
     private var decodedKeysByFingerprint: [String: (keys: Set<String>, used: Int)] = [:]
-    private var fingerprintByDecodedKey: [String: String] = [:]
+    private var fingerprintByDecodedKey: [String: (fingerprint: String, used: Int)] = [:]
     private var decodedFingerprintClock = 0
 
     public var decodedFingerprintCount: Int { decodedKeysByFingerprint.count }
+    public var decodedSlotMappingCount: Int { fingerprintByDecodedKey.count }
 
     private func recordDecodedFingerprint(_ fingerprint: String, forKey key: String) {
-        if let previousFP = fingerprintByDecodedKey[key], previousFP != fingerprint,
-           var prevEntry = decodedKeysByFingerprint[previousFP] {
+        if let previous = fingerprintByDecodedKey[key], previous.fingerprint != fingerprint,
+           var prevEntry = decodedKeysByFingerprint[previous.fingerprint] {
             prevEntry.keys.remove(key)
             if prevEntry.keys.isEmpty {
-                decodedKeysByFingerprint.removeValue(forKey: previousFP)
+                decodedKeysByFingerprint.removeValue(forKey: previous.fingerprint)
             } else {
-                decodedKeysByFingerprint[previousFP] = prevEntry
+                decodedKeysByFingerprint[previous.fingerprint] = prevEntry
             }
         }
         decodedFingerprintClock &+= 1
+        let tick = decodedFingerprintClock
+
+        if fingerprintByDecodedKey[key] == nil, fingerprintByDecodedKey.count >= Self.decodedSlotLimit {
+            let dropSlots = max(1, Self.decodedSlotLimit / 4)
+            let staleSlots = fingerprintByDecodedKey.sorted { $0.value.used < $1.value.used }.prefix(dropSlots)
+            for (oldKey, oldSlot) in staleSlots {
+                fingerprintByDecodedKey.removeValue(forKey: oldKey)
+                if var bucket = decodedKeysByFingerprint[oldSlot.fingerprint] {
+                    bucket.keys.remove(oldKey)
+                    if bucket.keys.isEmpty {
+                        decodedKeysByFingerprint.removeValue(forKey: oldSlot.fingerprint)
+                    } else {
+                        decodedKeysByFingerprint[oldSlot.fingerprint] = bucket
+                    }
+                }
+            }
+        }
+
         if var existing = decodedKeysByFingerprint[fingerprint] {
             existing.keys.insert(key)
-            existing.used = decodedFingerprintClock
+            existing.used = tick
             decodedKeysByFingerprint[fingerprint] = existing
         } else {
             if decodedKeysByFingerprint.count >= Self.decodedFingerprintLimit {
@@ -254,14 +274,14 @@ public final class MarkdownImageStore {
                 let stale = decodedKeysByFingerprint.sorted { $0.value.used < $1.value.used }.prefix(dropCount)
                 for (oldFP, oldEntry) in stale {
                     decodedKeysByFingerprint.removeValue(forKey: oldFP)
-                    for oldKey in oldEntry.keys where fingerprintByDecodedKey[oldKey] == oldFP {
+                    for oldKey in oldEntry.keys where fingerprintByDecodedKey[oldKey]?.fingerprint == oldFP {
                         fingerprintByDecodedKey.removeValue(forKey: oldKey)
                     }
                 }
             }
-            decodedKeysByFingerprint[fingerprint] = ([key], decodedFingerprintClock)
+            decodedKeysByFingerprint[fingerprint] = ([key], tick)
         }
-        fingerprintByDecodedKey[key] = fingerprint
+        fingerprintByDecodedKey[key] = (fingerprint, tick)
     }
 
     /// Pixel size of every image decoded for a slot. Outlives the decoded bitmap (a few bytes
@@ -626,22 +646,26 @@ public final class MarkdownImageStore {
                 workspaceFetchedAt.removeValue(forKey: key)
                 if !decodedKeysByFingerprint.isEmpty {
                     let bytes = fetched.data
-                    let fp = await OffMainWork.run(priority: .utility) {
-                        FileETagDiskCache.digest(bytes)
-                    }
-                    guard !Task.isCancelled, resetGeneration == startGen else { return nil }
-                    // Evict any previously cached decoded bitmaps for these bytes immediately (e.g. 304 no-store).
-                    if let removed = decodedKeysByFingerprint.removeValue(forKey: fp) {
-                        for slot in removed.keys {
-                            decodedCache.removeObject(forKey: slot as NSString)
-                            if fingerprintByDecodedKey[slot] == fp {
-                                fingerprintByDecodedKey.removeValue(forKey: slot)
+                    // Complete no-store invalidation independently of waiter cancellation while awaiting
+                    // completion on the happy path so callers never observe stale cached bitmaps after return.
+                    let evictionTask = Task { @MainActor [weak self] in
+                        let fp = await OffMainWork.run(priority: .utility) {
+                            FileETagDiskCache.digest(bytes)
+                        }
+                        guard let self, self.resetGeneration == startGen else { return }
+                        if let removed = self.decodedKeysByFingerprint.removeValue(forKey: fp) {
+                            for slot in removed.keys {
+                                self.decodedCache.removeObject(forKey: slot as NSString)
+                                if self.fingerprintByDecodedKey[slot]?.fingerprint == fp {
+                                    self.fingerprintByDecodedKey.removeValue(forKey: slot)
+                                }
                             }
                         }
                     }
+                    await evictionTask.value
                 }
             }
-            return fetched
+            return Task.isCancelled ? nil : fetched
         }
     }
 }

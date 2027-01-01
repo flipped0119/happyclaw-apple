@@ -18,6 +18,7 @@ struct ImageAttachmentLightboxView: View {
 
     @State private var originalImage: ChatBitmap?
     @State private var sharpenedImage: ChatBitmap?
+    @State private var sharpenedSourceSignature: (hasOriginal: Bool, byteCount: Int)?
     @State private var thumbnailImage: ChatBitmap?
     @State private var originalRawData: Data?
     @State private var isAnimated = false
@@ -87,8 +88,19 @@ struct ImageAttachmentLightboxView: View {
         )
     }
 
-    private var isZoomedForSharpen: Bool {
-        HCLightboxInteractionPolicy.shouldSharpenForZoom(zoomScale: zoomScale)
+    private struct SharpenKey: Equatable {
+        let isZoomed: Bool
+        let hasOriginal: Bool
+        let sourceByteCount: Int
+    }
+
+    private var sharpenKey: SharpenKey {
+        let sourceData = originalRawData ?? attachment.decodedData
+        return SharpenKey(
+            isZoomed: HCLightboxInteractionPolicy.shouldSharpenForZoom(zoomScale: zoomScale),
+            hasOriginal: originalRawData != nil,
+            sourceByteCount: sourceData?.count ?? 0
+        )
     }
 
     private var originalSizeLabel: String? {
@@ -214,10 +226,17 @@ struct ImageAttachmentLightboxView: View {
                 dismiss()
             }
         }
-        .task(id: isZoomedForSharpen) {
+        .task(id: sharpenKey) {
             guard !isAnimated else { return }
-            if isZoomedForSharpen {
-                guard sharpenedImage == nil, let data = originalRawData ?? attachment.decodedData else { return }
+            if sharpenKey.isZoomed {
+                let hasOriginal = originalRawData != nil
+                guard let data = originalRawData ?? attachment.decodedData else { return }
+                let sig = (hasOriginal: hasOriginal, byteCount: data.count)
+                if let existing = sharpenedSourceSignature,
+                   existing.hasOriginal == sig.hasOriginal,
+                   existing.byteCount == sig.byteCount {
+                    return
+                }
                 let baseW = originalImage?.cgImage.width ?? thumbnailImage?.cgImage.width ?? 0
                 let baseH = originalImage?.cgImage.height ?? thumbnailImage?.cgImage.height ?? 0
                 let hiRes = await OffMainWork.run(priority: .userInitiated) {
@@ -227,14 +246,19 @@ struct ImageAttachmentLightboxView: View {
                         maxDimension: HCLightboxInteractionPolicy.sharpenedMaxDimension
                     )
                 }
-                guard !Task.isCancelled, let hiRes else { return }
-                if hiRes.cgImage.width > baseW || hiRes.cgImage.height > baseH {
+                guard !Task.isCancelled else { return }
+                // Discard superseded thumbnail sharpen if full original bytes arrived mid-decode.
+                if !hasOriginal, originalRawData != nil { return }
+                if hasOriginal, originalRawData?.count != data.count { return }
+                if let hiRes, (hiRes.cgImage.width > baseW || hiRes.cgImage.height > baseH) {
                     sharpenedImage = hiRes
                 }
-            } else if sharpenedImage != nil {
+                sharpenedSourceSignature = sig
+            } else if sharpenedImage != nil || sharpenedSourceSignature != nil {
                 try? await Task.sleep(for: .milliseconds(350))
                 guard !Task.isCancelled else { return }
                 sharpenedImage = nil
+                sharpenedSourceSignature = nil
             }
         }
         .task(id: "\(chatJid)#\(messageId)#\(attachmentIndex)") {
@@ -242,6 +266,7 @@ struct ImageAttachmentLightboxView: View {
             ownerUserEpoch = capturedEpoch
             originalImage = nil
             sharpenedImage = nil
+            sharpenedSourceSignature = nil
             originalRawData = nil
             isAnimated = false
             thumbnailImage = ChatImageCodec.cachedAttachmentBitmap(attachment)

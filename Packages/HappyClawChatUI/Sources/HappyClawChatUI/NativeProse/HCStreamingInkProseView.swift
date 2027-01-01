@@ -48,7 +48,7 @@ public enum HCStreamingInkRevealPolicy {
 /// ink-settling frontier over newly arrived characters. Rebuilds `NSAttributedString` only when
 /// the block's text actually changes, and drives the fade purely via `draw(_:)` without
 /// re-parsing Markdown or invalidating SwiftUI layout on every frame.
-public final class HCStreamingInkUIView: UIView {
+public final class HCStreamingInkUIView: UIView, UIGestureRecognizerDelegate {
     private var baseText = NSAttributedString()
     private var displayText = NSAttributedString()
     private var previousLength = 0
@@ -57,6 +57,22 @@ public final class HCStreamingInkUIView: UIView {
     private var reduceMotion = false
     private var hasInlineCode = false
     private var cachedInlinePills: (width: CGFloat, pills: [HCNativeInlineCodeBackgroundRenderer.PillRect])?
+    private var hitTester: HCNativeProseHitTester?
+    public private(set) var links: [(title: String, url: URL)] = []
+    public var openLink: @MainActor (URL) -> Void = { _ in } {
+        didSet { refreshAccessibilityActions() }
+    }
+    public var startsWithHeading = false {
+        didSet { refreshAccessibilityActions() }
+    }
+
+    private lazy var tap: UITapGestureRecognizer = {
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        tap.cancelsTouchesInView = false
+        tap.delaysTouchesEnded = false
+        tap.delegate = self
+        return tap
+    }()
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -65,6 +81,7 @@ public final class HCStreamingInkUIView: UIView {
         contentMode = .redraw
         isAccessibilityElement = true
         accessibilityTraits = .staticText
+        addGestureRecognizer(tap)
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) { (view: HCStreamingInkUIView, _) in
             view.cachedInlinePills = nil
             view.setNeedsDisplay()
@@ -79,15 +96,27 @@ public final class HCStreamingInkUIView: UIView {
             stopDisplayLink()
         } else if !reduceMotion, displayLink == nil, shouldKeepAnimating(at: CACurrentMediaTime()) {
             startDisplayLink()
+        } else if displayText != baseText {
+            // Reattached after the 240 ms settle deadline elapsed offscreen: restore full opaque ink.
+            settleToFullOpacity()
         }
     }
 
     func update(attributed: NSAttributedString, reduceMotion: Bool) {
         self.reduceMotion = reduceMotion
-        guard attributed != baseText else { return }
+        guard attributed != baseText else {
+            if window != nil, displayLink == nil, displayText != baseText,
+               reduceMotion || !shouldKeepAnimating(at: CACurrentMediaTime()) {
+                settleToFullOpacity()
+            }
+            return
+        }
         let oldLength = baseText.length
         baseText = attributed
+        hitTester = nil
+        links = HCNativeLinks.all(in: attributed)
         accessibilityLabel = attributed.string.replacingOccurrences(of: "\u{2028}", with: "\n")
+        refreshAccessibilityActions()
         hasInlineCode = HCNativeInlineCodeBackgroundRenderer.containsInlineCode(in: attributed)
         cachedInlinePills = nil
 
@@ -106,6 +135,59 @@ public final class HCStreamingInkUIView: UIView {
             startDisplayLink()
         }
         setNeedsDisplay()
+    }
+
+    private func settleToFullOpacity() {
+        displayText = baseText
+        previousLength = baseText.length
+        stopDisplayLink()
+        setNeedsDisplay()
+    }
+
+    public override func accessibilityActivate() -> Bool {
+        guard links.count == 1, let url = links.first?.url else { return false }
+        openLink(url)
+        return true
+    }
+
+    private func refreshAccessibilityActions() {
+        var traits: UIAccessibilityTraits = .staticText
+        if !links.isEmpty { traits.insert(.link) }
+        if startsWithHeading { traits.insert(.header) }
+        accessibilityTraits = traits
+        let open = openLink
+        accessibilityCustomActions = links.count > 1 ? HCNativeLinks.actions(for: links, open: open) : nil
+    }
+
+    public func link(at point: CGPoint) -> URL? {
+        guard !links.isEmpty else { return nil }
+        let tester = hitTester ?? HCNativeProseHitTester(text: baseText)
+        hitTester = tester
+        return tester.link(at: point, width: bounds.width)
+    }
+
+    private func shouldReceiveTap(at point: CGPoint) -> Bool {
+        guard !links.isEmpty else { return false }
+        guard !HCScrollGestureHierarchy.hasActiveAncestorScroll(from: self) else { return false }
+        return link(at: point) != nil
+    }
+
+    public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard gestureRecognizer === tap else { return true }
+        return shouldReceiveTap(at: touch.location(in: self))
+    }
+
+    public override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === tap else {
+            return super.gestureRecognizerShouldBegin(gestureRecognizer)
+        }
+        return shouldReceiveTap(at: gestureRecognizer.location(in: self))
+    }
+
+    @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
+        if let url = link(at: recognizer.location(in: self)) {
+            openLink(url)
+        }
     }
 
     func stopDisplayLink() {
@@ -188,6 +270,7 @@ public struct HCStreamingInkProseBlock: UIViewRepresentable {
     @Environment(\.hcPalette) private var palette
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openURL) private var openURL
     public let block: MarkdownBlock
     public var listDepth: Int = 0
 
@@ -206,6 +289,9 @@ public struct HCStreamingInkProseBlock: UIViewRepresentable {
     public func updateUIView(_ view: HCStreamingInkUIView, context: Context) {
         let built = resolved(context.coordinator)
         view.update(attributed: built.text, reduceMotion: reduceMotion)
+        if case .heading = block { view.startsWithHeading = true } else { view.startsWithHeading = false }
+        let openURL = openURL
+        view.openLink = { url in openURL(url) }
     }
 
     public static func dismantleUIView(_ view: HCStreamingInkUIView, coordinator: Coordinator) {
@@ -232,7 +318,8 @@ public struct HCStreamingInkProseBlock: UIViewRepresentable {
             return (cached.text, repaired)
         }
         let depths = listDepth > 0 ? [repaired.id: listDepth] : [:]
-        let text = HCNativeProseText.build([repaired], listDepths: depths, style: style)
+        // Disable global InlineMarkdown caching for transient streaming prefixes so settled rows stay cached.
+        let text = HCNativeProseText.build([repaired], listDepths: depths, style: style, cacheResult: false)
         coordinator.cached = .init(block: repaired, listDepth: listDepth, style: style, text: text)
         return (text, repaired)
     }

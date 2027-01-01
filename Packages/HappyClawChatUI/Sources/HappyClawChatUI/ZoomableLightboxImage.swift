@@ -348,8 +348,11 @@ public final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate, UIGe
         switch recognizer.state {
         case .began, .changed:
             onPullDismissChanged?(offset)
-        case .ended, .cancelled, .failed:
+        case .ended:
             onPullDismissEnded?(offset, recognizer.velocity(in: self))
+        case .cancelled, .failed:
+            // Never commit dismissal on a cancelled/failed gesture; restore cleanly to rest.
+            onPullDismissEnded?(.zero, .zero)
         default:
             break
         }

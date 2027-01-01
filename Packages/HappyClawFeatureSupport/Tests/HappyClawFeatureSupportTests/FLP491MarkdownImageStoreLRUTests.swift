@@ -76,5 +76,20 @@ struct FLP491MarkdownImageStoreLRUTests {
         let beforeEvict = store.decodedFingerprintCount
         store.evictDecoded(forKey: "slot-\(total - 1)")
         #expect(store.decodedFingerprintCount == beforeEvict - 1)
+
+        // Identical bytes loaded under hundreds of distinct slots also stay bounded by decodedSlotLimit.
+        let repeatedStore = MarkdownImageStore()
+        let sharedBytes = Data("same-bytes-every-slot".utf8)
+        for i in 0 ..< (MarkdownImageStore.decodedSlotLimit + 90) {
+            let decoded = MarkdownImageStore.Decoded(
+                data: sharedBytes,
+                bitmap: bitmap,
+                fingerprint: "shared-fp",
+                isAnimated: false
+            )
+            repeatedStore.storeDecoded(decoded, forKey: "repeated-slot-\(i)")
+        }
+        #expect(repeatedStore.decodedFingerprintCount == 1)
+        #expect(repeatedStore.decodedSlotMappingCount <= MarkdownImageStore.decodedSlotLimit)
     }
 }

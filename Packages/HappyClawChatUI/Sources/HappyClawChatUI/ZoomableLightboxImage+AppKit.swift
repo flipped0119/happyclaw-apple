@@ -59,7 +59,7 @@ private final class HCCenteringClipView: NSClipView {
 }
 
 /// `NSScrollView` magnification: trackpad pinch at the cursor, double-click, ⌘+ / ⌘- / ⌘0.
-public final class HCMagnifyingScrollView: NSScrollView {
+public final class HCMagnifyingScrollView: NSScrollView, NSGestureRecognizerDelegate {
     private typealias Geometry = HCImageZoomGeometry
 
     private let imageView = NSImageView()
@@ -70,6 +70,8 @@ public final class HCMagnifyingScrollView: NSScrollView {
     private var playAnimatedImages = true
     public var onSingleTap: (() -> Void)?
     public var onZoomScaleChanged: ((CGFloat) -> Void)?
+    private var singleClickRecognizer: NSClickGestureRecognizer?
+    private var doubleClickRecognizer: NSClickGestureRecognizer?
     private var lastReportedScale: CGFloat = 1
     private var fittedSize: CGSize = .zero
     private var fittedViewport: CGSize = .zero
@@ -106,6 +108,13 @@ public final class HCMagnifyingScrollView: NSScrollView {
         let doubleClick = NSClickGestureRecognizer(target: self, action: #selector(handleDoubleClick(_:)))
         doubleClick.numberOfClicksRequired = 2
         contentView.addGestureRecognizer(doubleClick)
+        self.doubleClickRecognizer = doubleClick
+
+        let singleClick = NSClickGestureRecognizer(target: self, action: #selector(handleSingleClick(_:)))
+        singleClick.numberOfClicksRequired = 1
+        singleClick.delegate = self
+        contentView.addGestureRecognizer(singleClick)
+        self.singleClickRecognizer = singleClick
 
         NotificationCenter.default.addObserver(self, selector: #selector(liveMagnifyWillStart),
                                                name: NSScrollView.willStartLiveMagnifyNotification, object: self)
@@ -306,6 +315,18 @@ public final class HCMagnifyingScrollView: NSScrollView {
 
     private var visibleCenter: CGPoint {
         CGPoint(x: contentView.bounds.midX, y: contentView.bounds.midY)
+    }
+
+    public func gestureRecognizer(
+        _ gestureRecognizer: NSGestureRecognizer,
+        shouldRequireFailureOf otherGestureRecognizer: NSGestureRecognizer
+    ) -> Bool {
+        gestureRecognizer === singleClickRecognizer && otherGestureRecognizer === doubleClickRecognizer
+    }
+
+    @objc private func handleSingleClick(_ recognizer: NSClickGestureRecognizer) {
+        guard recognizer.state == .ended else { return }
+        onSingleTap?()
     }
 
     @objc private func handleDoubleClick(_ recognizer: NSClickGestureRecognizer) {

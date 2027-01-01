@@ -47,6 +47,18 @@ struct FLP491StreamThinkingTailTests {
         #expect(reducer.thinkingTailText == "Line C\nLine D\nLine E")
         #expect(reducer.isActivelyRunning)
 
+        // Trailing newline/space on a running snapshot is preserved when subsequent thinking deltas arrive.
+        var trailingReducer = StreamTurnReducer()
+        trailingReducer.applySnapshot(
+            StreamSnapshotPayload(partialText: "", thinkingText: "First line\n", isThinking: true),
+            nowMs: 2_000_000
+        )
+        trailingReducer.apply(
+            StreamEventPayload(eventType: "thinking_delta", text: "Second line"),
+            nowMs: 2_000_100
+        )
+        #expect(trailingReducer.thinkingTailText == "First line\nSecond line")
+
         reducer.freezeForInterrupt(at: 2_001_000)
         #expect(!reducer.isActivelyRunning)
         #expect(reducer.isInterrupted)

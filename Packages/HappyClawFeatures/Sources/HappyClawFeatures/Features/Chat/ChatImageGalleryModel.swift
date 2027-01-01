@@ -11,6 +11,9 @@ struct ChatImageGalleryPageState {
     var thumbnailBitmap: ChatBitmap?
     var fullBitmap: ChatBitmap?
     var sharpenedBitmap: ChatBitmap?
+    /// Identity of the bytes `sharpenedBitmap` was decoded from (`(hasFullData, byteCount)`),
+    /// so arriving original bytes automatically trigger a higher-res sharpen pass.
+    var sharpenedSourceSignature: (hasFullData: Bool, byteCount: Int)?
     var fullData: Data?
     var isAnimated = false
     var isLoadingFull = false
@@ -64,6 +67,7 @@ final class ChatImageGalleryModel {
                 statesByID.removeValue(forKey: key)
             } else if key != activeID, statesByID[key]?.sharpenedBitmap != nil {
                 statesByID[key]?.sharpenedBitmap = nil
+                statesByID[key]?.sharpenedSourceSignature = nil
             }
         }
     }
@@ -101,13 +105,15 @@ final class ChatImageGalleryModel {
     }
 
     func releaseSharpenedBitmap(for itemID: String) {
-        if statesByID[itemID]?.sharpenedBitmap != nil {
+        if statesByID[itemID]?.sharpenedBitmap != nil || statesByID[itemID]?.sharpenedSourceSignature != nil {
             statesByID[itemID]?.sharpenedBitmap = nil
+            statesByID[itemID]?.sharpenedSourceSignature = nil
         }
     }
 
     /// Decodes a high-resolution sharpened bitmap off the main actor when zoomed in past 1.05×,
-    /// and releases it after zoom returns to 1×. Animated images play natively and skip sharpening.
+    /// restarts automatically when original `fullData` arrives mid-zoom, discards superseded results,
+    /// and releases the high-res bitmap after zoom returns to 1×.
     func updateSharpening(for item: HCImageGalleryItem, isZoomed: Bool) async {
         let id = item.id
         guard isZoomed else {
@@ -117,14 +123,20 @@ final class ChatImageGalleryModel {
             releaseSharpenedBitmap(for: id)
             return
         }
-        guard let state = statesByID[id], !state.isAnimated, state.sharpenedBitmap == nil else { return }
-        let sourceData: Data? = switch item {
+        guard let state = statesByID[id], !state.isAnimated else { return }
+        let (sourceData, hasFullData): (Data?, Bool) = switch item {
         case let .attachment(_, _, _, attachment):
-            state.fullData ?? attachment.decodedData
+            if let full = state.fullData { (full, true) } else { (attachment.decodedData, false) }
         case let .markdown(_, _, _, _, preloadedData, _, _, _):
-            state.fullData ?? preloadedData
+            if let full = state.fullData { (full, true) } else { (preloadedData, false) }
         }
         guard let sourceData else { return }
+        let signature = (hasFullData: hasFullData, byteCount: sourceData.count)
+        if let existingSig = state.sharpenedSourceSignature,
+           existingSig.hasFullData == signature.hasFullData,
+           existingSig.byteCount == signature.byteCount {
+            return
+        }
         let currentWidth = state.fullBitmap?.cgImage.width ?? state.thumbnailBitmap?.cgImage.width ?? 0
         let currentHeight = state.fullBitmap?.cgImage.height ?? state.thumbnailBitmap?.cgImage.height ?? 0
         let hiRes = await OffMainWork.run(priority: .userInitiated) {
@@ -134,9 +146,15 @@ final class ChatImageGalleryModel {
                 maxDimension: HCLightboxInteractionPolicy.sharpenedMaxDimension
             )
         }
-        guard !Task.isCancelled, let hiRes else { return }
-        if hiRes.cgImage.width > currentWidth || hiRes.cgImage.height > currentHeight {
+        guard !Task.isCancelled, let latest = statesByID[id], !latest.isAnimated else { return }
+        // Discard stale thumbnail-derived sharpening if full original bytes arrived while decoding.
+        if !hasFullData, latest.fullData != nil { return }
+        if hasFullData, latest.fullData?.count != sourceData.count { return }
+        if let hiRes, (hiRes.cgImage.width > currentWidth || hiRes.cgImage.height > currentHeight) {
             statesByID[id]?.sharpenedBitmap = hiRes
+            statesByID[id]?.sharpenedSourceSignature = signature
+        } else {
+            statesByID[id]?.sharpenedSourceSignature = signature
         }
     }
 
