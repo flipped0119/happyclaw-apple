@@ -1,0 +1,307 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import HappyClawCore
+
+@Suite("FLP-484 Rich Markdown Extras & Image Display Policy")
+struct HCMarkdownExtrasAndImagePolicyTests {
+    // MARK: - Inline HTML Rewriting
+
+    @Test("Rewrites supported inline HTML tags and strips comments outside code spans")
+    func inlineHTMLTagRewriting() {
+        #expect(HCMarkdownInlineHTML.rewrite("hello <!-- hidden comment -->world") == "hello world")
+        #expect(HCMarkdownInlineHTML.rewrite("line1<br>line2<br/>line3<br />line4") == "line1\nline2\nline3\nline4")
+        #expect(HCMarkdownInlineHTML.rewrite("line1<br>\nline2") == "line1\nline2")
+        #expect(HCMarkdownInlineHTML.rewrite("cell1<br>cell2<br/>cell3", inTable: true) == "cell1 cell2 cell3")
+
+        #expect(HCMarkdownInlineHTML.rewrite("Press <kbd>⌘K</kbd> or <code>foo</code> and <tt>bar</tt> <samp>baz</samp>")
+                == "Press `⌘K` or `foo` and `bar` `baz`")
+        #expect(HCMarkdownInlineHTML.rewrite("<code><b>literal</b></code>") == "`<b>literal</b>`")
+        #expect(HCMarkdownInlineHTML.rewrite("<code>a`b</code>") == "``a`b``")
+
+        #expect(HCMarkdownInlineHTML.rewrite("<b>bold</b> and <strong>strong</strong>") == "**bold** and **strong**")
+        #expect(HCMarkdownInlineHTML.rewrite("<i>i</i> <em>em</em> <cite>c</cite> <dfn>d</dfn> <var>v</var>")
+                == "*i* *em* *c* *d* *v*")
+        #expect(HCMarkdownInlineHTML.rewrite("<s>s</s> <del>del</del> <strike>strike</strike>")
+                == "~~s~~ ~~del~~ ~~strike~~")
+        #expect(HCMarkdownInlineHTML.rewrite("<b><i>nested</i></b>") == "***nested***")
+
+        #expect(HCMarkdownInlineHTML.rewrite("x<sup>2</sup> + H<sub>2</sub>O") == "x² + H₂O")
+        #expect(HCMarkdownInlineHTML.rewrite("注<sup>中文不支持</sup> 与 <sub>中文</sub>") == "注中文不支持 与 中文")
+
+        #expect(
+            HCMarkdownInlineHTML.rewrite(
+                "<mark>hl</mark> <u>u</u> <ins>ins</ins> <abbr title=\"HyperText\">HTML</abbr> <span class=\"x\">sp</span> <small>sm</small> <div>d</div> <p>p</p>"
+            ) == "hl u ins HTML sp sm d p"
+        )
+    }
+
+    @Test("Anchor tags allow only http/https/mailto and reject dangerous schemes")
+    func inlineHTMLAnchorSchemeValidation() {
+        #expect(
+            HCMarkdownInlineHTML.rewrite(#"<a href="https://example.com/docs">Docs</a>"#)
+            == "[Docs](https://example.com/docs)"
+        )
+        #expect(
+            HCMarkdownInlineHTML.rewrite(#"<a target="_blank" href='http://example.org'>HTTP</a>"#)
+            == "[HTTP](http://example.org)"
+        )
+        #expect(
+            HCMarkdownInlineHTML.rewrite(#"<a href="mailto:user@example.com">Mail</a>"#)
+            == "[Mail](mailto:user@example.com)"
+        )
+        #expect(
+            HCMarkdownInlineHTML.rewrite(#"<a href="javascript:alert(1)">Click</a>"#)
+            == "Click"
+        )
+        #expect(
+            HCMarkdownInlineHTML.rewrite(#"<a href="  JaVaScRiPt:alert(1)">Click</a>"#)
+            == "Click"
+        )
+        #expect(
+            HCMarkdownInlineHTML.rewrite("<a href=\"java\tscript:alert(1)\">Click</a>")
+            == "Click"
+        )
+        #expect(
+            HCMarkdownInlineHTML.rewrite(#"<a href="data:text/html,<script>alert(1)</script>">XSS</a>"#)
+            == "XSS"
+        )
+        #expect(
+            HCMarkdownInlineHTML.rewrite(#"<a href="file:///etc/passwd">Local</a>"#)
+            == "Local"
+        )
+    }
+
+    @Test("Inline HTML rewriting is immune inside code spans, escaped angle brackets, and generics")
+    func inlineHTMLCodeSpanAndGenericImmunity() {
+        let input = #"代码 `<b>raw</b> <br> <a href="javascript:x">y</a>` 与 ``<kbd>x`y</kbd>`` 以及 \<br> 和 Result<String, Error>"#
+        let output = HCMarkdownInlineHTML.rewrite(input)
+        #expect(output == input)
+    }
+
+    // MARK: - GitHub Alerts & Collapsible Details
+
+    @Test("Parses all five GitHub Alert block types and keeps regular quotes as blockquotes")
+    func githubAlertsParsing() {
+        let markdown = """
+        > [!NOTE]
+        > Note line 1
+        > Note line 2
+
+        > [!tip] Quick tip
+
+        > [!IMPORTANT]
+        > Crucial detail
+
+        > [!WARNING]
+        > Watch out
+
+        > [!CAUTION]
+        > Dangerous action
+
+        > Regular quote
+        """
+        let blocks = MarkdownReader.parse(markdown, cacheResult: false)
+        #expect(blocks == [
+            .alert(id: 0, kind: .note, text: "Note line 1\nNote line 2"),
+            .alert(id: 1, kind: .tip, text: "Quick tip"),
+            .alert(id: 2, kind: .important, text: "Crucial detail"),
+            .alert(id: 3, kind: .warning, text: "Watch out"),
+            .alert(id: 4, kind: .caution, text: "Dangerous action"),
+            .blockquote(id: 5, text: "Regular quote"),
+        ])
+    }
+
+    @Test("Parses details blocks across blank lines, inner fences, and unclosed streaming tails")
+    func detailsBlockParsingAndStreaming() {
+        let closed = """
+        Intro
+
+        <details>
+        <summary><b>Click to expand</b></summary>
+
+        First paragraph
+
+        ```html
+        </details>
+        ```
+
+        Second paragraph
+        </details>
+
+        Outro
+        """
+        let blocks = MarkdownReader.parse(closed, cacheResult: false)
+        #expect(blocks.count == 3)
+        #expect(blocks[0] == .paragraph(id: 0, text: "Intro"))
+        if case let .details(id, summary, body) = blocks[1] {
+            #expect(id == 1)
+            #expect(summary == "**Click to expand**")
+            #expect(body.contains("First paragraph"))
+            #expect(body.contains("```html\n</details>\n```"))
+            #expect(body.contains("Second paragraph"))
+        } else {
+            Issue.record("Expected .details block at index 1, got \(blocks[1])")
+        }
+        #expect(blocks[2] == .paragraph(id: 2, text: "Outro"))
+
+        // Unclosed streaming fallback
+        let unclosed = "<details>\n<summary>Logs</summary>\n\nLine 1\nLine 2"
+        let unclosedBlocks = MarkdownReader.parse(unclosed, cacheResult: false)
+        #expect(unclosedBlocks == [
+            .details(id: 0, summary: "Logs", body: "Line 1\nLine 2"),
+        ])
+
+        // Streaming parser parity across prefixes
+        let parser = MarkdownStreamingParser()
+        let scalars = Array(closed.unicodeScalars)
+        for end in stride(from: 5, through: scalars.count, by: 11) {
+            let prefix = String(String.UnicodeScalarView(scalars[0 ..< end]))
+            #expect(parser.blocks(for: prefix) == MarkdownReader.parse(prefix, cacheResult: false))
+        }
+    }
+
+    // MARK: - Footnotes & Reference Link Definitions
+
+    @Test("Extracts footnotes outside fences with continuation lines and preserves undefined refs")
+    func footnotesExtractionAndTailRendering() {
+        let markdown = """
+        正文引用[^b]与第二个[^a]，流式未定义[^pending]保持原样，代码 `[^a]` 不变。
+
+        ```
+        [^a]: inside fence should stay
+        ```
+
+        [^a]: 第一条定义
+          续行内容
+        [^b]: 第二条定义
+        """
+        let extracted = HCMarkdownFootnotes.extract(markdown)
+        #expect(extracted.text.contains("正文引用¹与第二个²，流式未定义[^pending]保持原样，代码 `[^a]` 不变。"))
+        #expect(extracted.text.contains("[^a]: inside fence should stay"))
+        #expect(extracted.footnotes == [
+            HCMarkdownFootnotes.Footnote(id: "b", number: 1, body: "第二条定义"),
+            HCMarkdownFootnotes.Footnote(id: "a", number: 2, body: "第一条定义 续行内容"),
+        ])
+
+        // End-to-end MarkdownReader renders lightweight divider + ordered list at the tail
+        let blocks = MarkdownReader.parse(markdown, cacheResult: false)
+        let tail = Array(blocks.suffix(3))
+        #expect(tail.count == 3)
+        if case .divider = tail[0] {} else { Issue.record("Expected divider before footnotes") }
+        if case let .numbered(_, idx1, body1) = tail[1] {
+            #expect(idx1 == "1")
+            #expect(body1 == "第二条定义")
+        } else {
+            Issue.record("Expected first footnote numbered item")
+        }
+        if case let .numbered(_, idx2, body2) = tail[2] {
+            #expect(idx2 == "2")
+            #expect(body2 == "第一条定义 续行内容")
+        } else {
+            Issue.record("Expected second footnote numbered item")
+        }
+
+        let streaming = MarkdownStreamingParser()
+        #expect(streaming.blocks(for: markdown) == blocks)
+    }
+
+    @Test("Resolves reference link definitions outside fences and blocks dangerous schemes")
+    func linkDefinitionsResolution() {
+        let markdown = """
+        Read [Apple Docs][apple] or [Swift][] and `keep [code][apple]` untouched, plus [Bad][xss].
+
+        ```
+        [apple]: https://ignored.example
+        ```
+
+        [APPLE]: https://developer.apple.com "Apple"
+        [swift]: https://swift.org
+        [xss]: javascript:alert(1)
+        """
+        let resolved = HCMarkdownLinkDefinitions.resolve(markdown)
+        #expect(resolved.contains("[Apple Docs](https://developer.apple.com)"))
+        #expect(resolved.contains("[Swift](https://swift.org)"))
+        #expect(resolved.contains("`keep [code][apple]`"))
+        #expect(resolved.contains("[apple]: https://ignored.example"))
+        // Dangerous javascript: definition is rejected and never expanded into a clickable link
+        #expect(!resolved.contains("(javascript:"))
+        #expect(resolved.contains("[Bad][xss]"))
+
+        let blocks = MarkdownReader.parse(markdown, cacheResult: false)
+        let streaming = MarkdownStreamingParser()
+        #expect(streaming.blocks(for: markdown) == blocks)
+    }
+
+    // MARK: - TeX Prose Guard
+
+    @Test("Distinguishes escaped natural-language prose from real LaTeX math")
+    func texProseGuardPreventsFalsePositives() {
+        // Natural-language prose inside escaped brackets/parens must NOT be treated as math
+        #expect(HCTeXProseGuard.isProse("Storage constraints"))
+        #expect(HCTeXProseGuard.isProse("Storage and delivery constraints"))
+        #expect(HCTeXProseGuard.isProse("中文说明"))
+        #expect(HCTeXProseGuard.isProse("the cat"))
+        #expect(!HCTeXProseGuard.opensBracketMath(#"\[Storage constraints\]"#))
+        #expect(!MarkdownReader.containsInlineMath(#"参数 \(Storage constraints\) 说明"#))
+        #expect(!MarkdownReader.containsInlineMath(#"中文 \(注意事项\) 说明"#))
+
+        let proseBlock = MarkdownReader.parse(#"\[Storage constraints\]"#, cacheResult: false)
+        #expect(proseBlock == [.paragraph(id: 0, text: #"\[Storage constraints\]"#)])
+
+        let inlineSegments = HCLaTeXMathFormatter.inlineSegments(in: #"note=\(Storage constraints\)"#)
+        #expect(inlineSegments == [.text(#"note=\(Storage constraints\)"#)])
+
+        // Genuine LaTeX expressions MUST stay math
+        #expect(!HCTeXProseGuard.isProse("x"))
+        #expect(!HCTeXProseGuard.isProse("dx dy"))
+        #expect(!HCTeXProseGuard.isProse("sin x"))
+        #expect(!HCTeXProseGuard.isProse(#"\frac{a}{b}"#))
+        #expect(!HCTeXProseGuard.isProse("E = mc^2"))
+        #expect(HCTeXProseGuard.opensBracketMath(#"\[x^2 + y^2 = z^2\]"#))
+        #expect(MarkdownReader.containsInlineMath(#"公式 \(x^2 + 1\) 结果"#))
+        #expect(MarkdownReader.containsInlineMath(#"混排 \(注意事项\) 与 $x^2$"#))
+    }
+
+    // MARK: - Ultra-Tall Image Top-Crop Policy
+
+    @Test("Clamps ultra-tall screenshots below 0.4 aspect ratio and enables top-crop")
+    func tallImageTopCropPolicy() {
+        #expect(HCImageDisplayPolicy.isTallTopCropped(pixelWidth: 300, pixelHeight: 3000))
+        #expect(HCImageDisplayPolicy.isTallTopCropped(pixelWidth: 399, pixelHeight: 1000))
+        #expect(!HCImageDisplayPolicy.isTallTopCropped(pixelWidth: 400, pixelHeight: 1000))
+        #expect(!HCImageDisplayPolicy.isTallTopCropped(pixelWidth: 1600, pixelHeight: 900))
+        #expect(!HCImageDisplayPolicy.isTallTopCropped(pixelWidth: 0, pixelHeight: 1000))
+
+        // Ultra-tall screenshot at maxHeight 260 must be >= 104pt wide and top-cropped
+        let tall = HCImageDisplayPolicy.chatThumbnailLayout(
+            pixelWidth: 300,
+            pixelHeight: 3000,
+            maxWidth: 240,
+            maxHeight: 260
+        )
+        #expect(tall.cropsToTop == true)
+        #expect(tall.size.width >= 104)
+        #expect(tall.size.height == 260)
+
+        // Normal portrait (240x420 -> aspect 0.57 >= 0.4) stays uncropped
+        let portrait = HCImageDisplayPolicy.chatThumbnailLayout(
+            pixelWidth: 240,
+            pixelHeight: 420,
+            maxWidth: 240,
+            maxHeight: 260
+        )
+        #expect(portrait.cropsToTop == false)
+        #expect(portrait.size == CGSize(width: 149, height: 260))
+
+        // Invalid dimensions fall back safely without cropping
+        let invalid = HCImageDisplayPolicy.chatThumbnailLayout(
+            pixelWidth: .nan,
+            pixelHeight: 0,
+            maxWidth: 240,
+            maxHeight: 260
+        )
+        #expect(invalid.cropsToTop == false)
+        #expect(invalid.size == CGSize(width: 160, height: 110))
+    }
+}
