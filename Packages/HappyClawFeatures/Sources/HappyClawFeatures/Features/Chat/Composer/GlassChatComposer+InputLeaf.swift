@@ -68,15 +68,11 @@ struct ComposerTextInputLeaf: View {
                     HCStreamPacer.noteTyping()
                 }
                 autocompleteSelection = 0
-                #if !canImport(UIKit) && canImport(AppKit)
-                onSyncMacCaretSelection(newValue, nil)
-                #else
                 if !HCComposerAutocompleteTrigger.containsTriggerCandidate(newValue) {
                     if composerCaretSelection != .endOfText {
                         composerCaretSelection = .endOfText
                     }
                 }
-                #endif
                 let nextDismissed = ComposerAutocompletePolicy.dismissedKey(
                     afterTextChange: newValue,
                     selection: composerCaretSelection,
@@ -98,9 +94,12 @@ struct ComposerTextInputLeaf: View {
     private func fieldView(text: Binding<String>) -> some View {
         #if canImport(UIKit)
         let effectiveSoftwareKeyboardVisible = isSoftwareKeyboardVisible || anySoftwareKeyboardVisible
-        let uiKitReturnKeySends = HCWindowCommandPolicy.shouldReturnKeySendOnUIKit(
+        // Pass hardware-Return send capability independent of floating soft-keyboard visibility:
+        // `HCComposerTextView` distinguishes physical hardware Return (`pressesBegan` / `UIKeyCommand`)
+        // from soft-keyboard Return (`shouldChangeTextIn`) using `isSoftwareKeyboardVisible`.
+        let uiKitHardwareReturnSends = HCWindowCommandPolicy.shouldReturnKeySendOnUIKit(
             hardwareKeyboardAttached: hardwareKeyboardConnected,
-            isSoftwareKeyboardVisible: effectiveSoftwareKeyboardVisible,
+            isSoftwareKeyboardVisible: false,
             isHandlingPaste: pasteGuard.isHandlingPaste,
             returnKeySendsMessage: scene.environment.preferences.appearance.returnKeySendsMessage
         )
@@ -118,10 +117,12 @@ struct ComposerTextInputLeaf: View {
             }(),
             textColor: palette.textPrimary,
             placeholderColor: palette.textSecondary,
-            returnKeySends: uiKitReturnKeySends,
+            returnKeySends: uiKitHardwareReturnSends,
+            isSoftwareKeyboardVisible: effectiveSoftwareKeyboardVisible,
             completionNavigationActive: canNavigateAutocomplete,
             completionDismissActive: showsAutocompleteOverlay,
             onReturn: { onReturn(pasteGuard.isHandlingPaste, isSoftwareKeyboardVisible || anySoftwareKeyboardVisible) },
+            onHardwareReturn: { onReturn(pasteGuard.isHandlingPaste, false) },
             onMoveCompletion: { _ = onMoveCompletion($0) },
             onDismissCompletion: { _ = onDismissCompletion() },
             onLargePaste: { pasted in
@@ -202,118 +203,61 @@ struct ComposerTextInputLeaf: View {
                 .transition(.opacity)
             }
         }
-        #else
-        TextField(
-            HCComposerPlaceholder.text(streaming: streaming, steer: scene.composerFollowUpMode == .steer),
+        #elseif canImport(AppKit)
+        let reservedTrailing: CGFloat = (!isCapsule && offersPageEditor) ? HCComposerPagePolicy.reservedTrailing : 0
+        HCComposerMacTextView(
             text: text,
-            axis: .vertical
-        )
-        .textFieldStyle(.plain)
-        .focusEffectDisabled()
-        .focused($textFieldFocused)
-        .accessibilityIdentifier("chat-composer-input")
-        .composerImagePasteMonitor(isActive: textFieldFocused) { onImagePaste() }
-        .onChange(of: textFieldFocused) { _, value in
-            isComposerFocused = value
-            #if canImport(AppKit)
-            if value { onSyncMacCaretSelection(scene.composerText, nil) }
-            #endif
-        }
-        .onChange(of: isComposerFocused) { _, value in textFieldFocused = value }
-        #if canImport(AppKit)
-        .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification)) { note in
-            guard textFieldFocused,
-                  let textView = note.object as? NSTextView,
-                  let activeResponder = NSApp.keyWindow?.firstResponder as? NSTextView,
-                  textView === activeResponder,
-                  textView.string == scene.composerText else { return }
-            onSyncMacCaretSelection(scene.composerText, textView)
-        }
-        #endif
-        .lineLimit(textLineLimit)
-        .frame(minHeight: isCapsule ? 44 : textMinHeight, alignment: .topLeading)
-        .font(.body)
-        .foregroundStyle(palette.textPrimary)
-        .submitLabel(scene.environment.preferences.appearance.returnKeySendsMessage ? .send : .return)
-        .onKeyPress(.downArrow) {
-            #if canImport(AppKit)
-            guard !hasMacMarkedText() else { return .ignored }
-            onSyncMacCaretSelection(scene.composerText, nil)
-            #endif
-            return onMoveCompletion(1)
-        }
-        .onKeyPress(.upArrow) {
-            #if canImport(AppKit)
-            guard !hasMacMarkedText() else { return .ignored }
-            onSyncMacCaretSelection(scene.composerText, nil)
-            #endif
-            return onMoveCompletion(-1)
-        }
-        .onKeyPress(.tab) {
-            #if canImport(AppKit)
-            let marked = hasMacMarkedText()
-            onSyncMacCaretSelection(scene.composerText, nil)
-            #else
-            let marked = false
-            #endif
-            return onKeyboardShortcut(.tab, marked) ? .handled : .ignored
-        }
-        .onKeyPress(.escape) {
-            #if canImport(AppKit)
-            let marked = hasMacMarkedText()
-            onSyncMacCaretSelection(scene.composerText, nil)
-            #else
-            let marked = false
-            #endif
-            return onKeyboardShortcut(.escape, marked) ? .handled : .ignored
-        }
-        .onSubmit {
-            #if canImport(AppKit)
-            guard !hasMacMarkedText() else { return }
-            onSyncMacCaretSelection(scene.composerText, nil)
-            #endif
-            if onApplyCompletion() { return }
-            guard scene.environment.preferences.appearance.returnKeySendsMessage, canSend && !scene.isSending else { return }
-            onTriggerSendDraft()
-        }
-        #if canImport(AppKit)
-        .onKeyPress(.return, phases: .down) { press in
-            let marked = hasMacMarkedText()
-            if press.modifiers.contains(.command) {
-                guard !marked else { return .ignored }
-                _ = onKeyboardShortcut(press.modifiers.contains(.shift) ? .commandShiftReturn : .commandReturn, false)
-                return .handled
-            }
-            if !marked,
-               !press.modifiers.contains(.shift),
-               !press.modifiers.contains(.option) {
-                onSyncMacCaretSelection(scene.composerText, nil)
-                if onApplyCompletion() { return .handled }
-            }
-            let action = HCComposerReturnPolicy.macReturnAction(
-                returnKeySendsMessage: scene.environment.preferences.appearance.returnKeySendsMessage,
-                shiftPressed: press.modifiers.contains(.shift),
-                optionPressed: press.modifiers.contains(.option),
-                hasMarkedText: marked,
-                canSend: canSend,
-                isSending: scene.isSending
-            )
-            switch action {
-            case .ignore:
-                return .ignored
-            case .insertNewline:
-                if let textView = NSApp.keyWindow?.firstResponder as? NSTextView {
-                    textView.insertNewlineIgnoringFieldEditor(nil)
-                } else {
-                    scene.composerText.append("\n")
+            isFocused: $isComposerFocused,
+            placeholder: HCComposerPlaceholder.text(streaming: streaming, steer: scene.composerFollowUpMode == .steer),
+            lineLimit: textLineLimit.upperBound,
+            minHeight: isCapsule ? HCComposerMetrics.capsuleFieldHeight : textMinHeight,
+            trailingInset: reservedTrailing,
+            textColor: palette.textPrimary,
+            placeholderColor: palette.textSecondary,
+            returnKeySendsMessage: scene.environment.preferences.appearance.returnKeySendsMessage,
+            canSend: canSend,
+            isSending: scene.isSending,
+            completionNavigationActive: canNavigateAutocomplete,
+            completionDismissActive: showsAutocompleteOverlay,
+            escapeCommandActive: escapeCommandActive,
+            onApplyCompletion: onApplyCompletion,
+            onTriggerSendDraft: onTriggerSendDraft,
+            onMoveCompletion: onMoveCompletion,
+            onKeyboardShortcut: onKeyboardShortcut,
+            onLargePaste: { pasted in
+                withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
+                    scene.addPastedTextBlock(pasted)
                 }
-                return .handled
-            case .send:
-                onTriggerSendDraft()
-                return .handled
+            },
+            onImagePaste: onImagePaste,
+            onSelectionChange: { selection in
+                if composerCaretSelection != selection {
+                    composerCaretSelection = selection
+                }
+            },
+            selectionResetGeneration: selectionResetGeneration
+        )
+        .onChange(of: isComposerFocused) { _, value in
+            if textFieldFocused != value { textFieldFocused = value }
+        }
+        .overlay(alignment: .topTrailing) {
+            if !isCapsule, offersPageEditor {
+                Button {
+                    HCHaptics.light()
+                    showPageEditor = true
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .hcScaledFont(size: 13, weight: .semibold)
+                        .foregroundStyle(palette.textSecondary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("全屏编辑")
+                .accessibilityLabel("全屏编辑")
+                .transition(.opacity)
             }
         }
-        #endif
         #endif
     }
 }

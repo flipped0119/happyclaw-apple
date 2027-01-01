@@ -19,6 +19,18 @@ struct MacWorkspaceDirectory<SessionRow: View>: View {
     let onDelete: (WorkspaceGroup) -> Void
     let sessionRow: (WorkspaceGroup, SessionInfo, Bool) -> SessionRow
 
+    private var sessionSelection: Binding<String?> {
+        Binding(
+            get: { scene.activeSessionKey },
+            set: { newKey in
+                guard let newKey, newKey != scene.activeSessionKey else { return }
+                let parsed = SessionAddress.split(newKey)
+                guard let sessionId = parsed.sessionId else { return }
+                scene.openSessionFromUserAction(workspaceJid: parsed.workspaceJid, sessionId: sessionId)
+            }
+        )
+    }
+
     var body: some View {
         let account = scene.accountSession
         let prefs = account?.workspaceSidebarPrefs
@@ -28,41 +40,40 @@ struct MacWorkspaceDirectory<SessionRow: View>: View {
         let actions = MacWorkspaceActions(
             onSetIcon: onSetIcon, onRename: onRename, onDelete: onDelete, sessionRow: sessionRow
         )
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 6) {
-                if query.isEmpty {
-                    WorkspaceAttentionSectionView(result: projection.attention, avatarJids: projection.avatarJids, prefs: prefs) { item in
-                        if let sessionId = item.targetSessionId {
-                            scene.openSessionFromUserAction(workspaceJid: item.id, sessionId: sessionId)
-                        } else {
-                            if item.isArchived { archivedExpanded = true }
-                            if !scene.isWorkspaceExpanded(item.id) { scene.toggleWorkspaceExpanded(item.id) }
-                        }
+        List(selection: sessionSelection) {
+            if query.isEmpty {
+                WorkspaceAttentionSectionView(result: projection.attention, avatarJids: projection.avatarJids, prefs: prefs) { item in
+                    if let sessionId = item.targetSessionId {
+                        scene.openSessionFromUserAction(workspaceJid: item.id, sessionId: sessionId)
+                    } else {
+                        if item.isArchived { archivedExpanded = true }
+                        if !scene.isWorkspaceExpanded(item.id) { scene.toggleWorkspaceExpanded(item.id) }
                     }
-                    .padding(.horizontal, 8)
                 }
-                if projection.showsFilter {
-                    Picker("筛选工作区", selection: $mode) {
-                        ForEach(HCWorkspaceSidebarFilterMode.allCases, id: \.self) { filter in
-                            Text(filter.label).tag(filter)
-                        }
+            }
+            if projection.showsFilter {
+                Picker("筛选工作区", selection: $mode) {
+                    ForEach(HCWorkspaceSidebarFilterMode.allCases, id: \.self) { filter in
+                        Text(filter.label).tag(filter)
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
                 }
-                if projection.groups.isEmpty && projection.archived.isEmpty {
-                    Text(query.isEmpty ? (mode == .active ? "暂无进行中或未读的工作区" : "暂无工作区") : "没有匹配的工作区")
-                        .hcFont(.caption)
-                        .foregroundStyle(palette.textSecondary)
-                        .padding(8)
-                }
-                ForEach(projection.groups) { group in
-                    MacWorkspaceAgentSection(
-                        group: group, projection: projection, prefs: prefs, query: query,
-                        manualFilter: $manualFilter, actions: actions
-                    )
-                }
-                if !projection.archived.isEmpty {
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+            if projection.groups.isEmpty && projection.archived.isEmpty {
+                Text(query.isEmpty ? (mode == .active ? "暂无进行中或未读的工作区" : "暂无工作区") : "没有匹配的工作区")
+                    .hcFont(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(8)
+            }
+            ForEach(projection.groups) { group in
+                MacWorkspaceAgentSection(
+                    group: group, projection: projection, prefs: prefs, query: query,
+                    manualFilter: $manualFilter, actions: actions
+                )
+            }
+            if !projection.archived.isEmpty {
+                Section {
                     Button {
                         HCHaptics.light()
                         archivedExpanded.toggle()
@@ -74,8 +85,7 @@ struct MacWorkspaceDirectory<SessionRow: View>: View {
                             Image(systemName: archivedExpanded ? "chevron.up" : "chevron.down")
                         }
                         .hcFont(.caption, weight: .semibold)
-                        .foregroundStyle(palette.textSecondary)
-                        .padding(6)
+                        .foregroundStyle(.secondary)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -88,8 +98,9 @@ struct MacWorkspaceDirectory<SessionRow: View>: View {
                     }
                 }
             }
-            .padding(8)
         }
+        .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
     }
 }
 
@@ -113,25 +124,7 @@ private struct MacWorkspaceAgentSection<SessionRow: View>: View {
     var body: some View {
         let expanded = prefs?.isAgentExpandedAll(group.id) ?? true
         let slice = projection.slice(group, selected: scene.selectedWorkspaceJid, showAll: expanded)
-        VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text(projection.agentNames[group.id] ?? group.title)
-                    .hcFont(.meta, weight: .semibold)
-                    .foregroundStyle(palette.textPrimary)
-                    .lineLimit(1)
-                Spacer()
-                if group.id == projection.groups.first?.id && (!projection.showsFilter || manualFilter) {
-                    Button {
-                        HCHaptics.selection()
-                        manualFilter.toggle()
-                    } label: {
-                        Image(systemName: "line.3.horizontal.decrease.circle")
-                    }
-                    .buttonStyle(.plain)
-                    .help(manualFilter ? "收起筛选栏" : "筛选工作区")
-                }
-            }
-            .padding(.horizontal, 8)
+        Section {
             ForEach(slice.visible) { workspace in
                 MacWorkspaceSection(
                     workspace: workspace, projection: projection, prefs: prefs, query: query, actions: actions
@@ -148,7 +141,23 @@ private struct MacWorkspaceAgentSection<SessionRow: View>: View {
                         .foregroundStyle(palette.accent)
                 }
                 .buttonStyle(.plain)
-                .padding(.horizontal, 8)
+            }
+        } header: {
+            HStack {
+                Text(projection.agentNames[group.id] ?? group.title)
+                    .hcFont(.meta, weight: .semibold)
+                    .lineLimit(1)
+                Spacer()
+                if group.id == projection.groups.first?.id && (!projection.showsFilter || manualFilter) {
+                    Button {
+                        HCHaptics.selection()
+                        manualFilter.toggle()
+                    } label: {
+                        Image(systemName: "line.3.horizontal.decrease.circle")
+                    }
+                    .buttonStyle(.plain)
+                    .help(manualFilter ? "收起筛选栏" : "筛选工作区")
+                }
             }
         }
     }
@@ -188,7 +197,9 @@ private struct MacWorkspaceSection<SessionRow: View>: View {
         }()
         let remaining = max(0, items.count - visible.count) + unloaded
 
-        VStack(alignment: .leading, spacing: 2) {
+        // Emit flat sibling rows inside the enclosing `List(selection:)` so every session row
+        // keeps its own AppKit selection highlight and keyboard navigation focus.
+        Group {
             HStack(spacing: 6) {
                 Button {
                     HCHaptics.light()
@@ -203,7 +214,7 @@ private struct MacWorkspaceSection<SessionRow: View>: View {
                         )
                         Text(workspace.name)
                             .hcFont(.caption, weight: .semibold)
-                            .foregroundStyle(palette.textSecondary)
+                            .foregroundStyle(.secondary)
                             .lineLimit(1)
                         if workspace.isPinned && !isProtectedHome {
                             Image(systemName: "pin.fill")
@@ -213,11 +224,11 @@ private struct MacWorkspaceSection<SessionRow: View>: View {
                         Spacer(minLength: 4)
                         Text("\(sessions.count)")
                             .hcFont(.micro).monospacedDigit()
-                            .foregroundStyle(palette.textMuted)
+                            .foregroundStyle(.secondary)
                             .fixedSize()
                         Image(systemName: "chevron.right")
                             .hcFont(.micro, weight: .bold)
-                            .foregroundStyle(palette.textMuted)
+                            .foregroundStyle(.secondary)
                             .rotationEffect(.degrees(isExpanded ? 90 : 0))
                     }
                     .contentShape(Rectangle())
@@ -230,14 +241,13 @@ private struct MacWorkspaceSection<SessionRow: View>: View {
                     Image(systemName: "plus")
                         .hcFont(.micro, weight: .semibold)
                         .dynamicTypeSize(...DynamicTypeSize.xxxLarge) // glyph sits in a fixed-size control
-                        .foregroundStyle(palette.textMuted)
+                        .foregroundStyle(.secondary)
                         .frame(width: 22, height: 22)
                 }
                 .buttonStyle(.plain)
                 .help("在「\(workspace.name)」新建会话")
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
+            .padding(.vertical, 2)
             .contextMenu {
                 if prefs != nil, workspace.readOnly != true {
                     Button("设置图标", systemImage: "face.smiling") { actions.onSetIcon(workspace) }
@@ -291,11 +301,11 @@ private struct MacWorkspaceSection<SessionRow: View>: View {
                     case let .session(session):
                         actions.sessionRow(workspace, session, projection.isRunningOrStopping(workspace.jid, session: session))
                     case let .workItems(group):
-                        SidebarWorkItemGroupContainerView(
+                        MacSidebarWorkItemGroupRows(
                             group: group,
                             activeSessionId: scene.selectedWorkspaceJid == workspace.jid ? scene.selectedSessionId : nil,
-                            isSearching: isSearching, runningOnly: projection.isFiltering && !isSearching,
-                            isCompactDesktop: true,
+                            isSearching: isSearching,
+                            runningOnly: projection.isFiltering && !isSearching,
                             isRunning: { projection.isRunningOrStopping(workspace.jid, session: $0) }
                         ) { session in
                             actions.sessionRow(workspace, session, projection.isRunningOrStopping(workspace.jid, session: session))
@@ -316,12 +326,65 @@ private struct MacWorkspaceSection<SessionRow: View>: View {
                         Text("展开更多（剩余 \(remaining) 条）")
                             .hcFont(.caption, weight: .medium)
                             .foregroundStyle(palette.accent)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 4)
+                            .padding(.vertical, 2)
                     }
                     .buttonStyle(.plain)
                 }
             }
+        }
+    }
+}
+
+/// Emits grouped background-task sessions as flat sibling rows inside `List(selection:)` (no
+/// enclosing `VStack`) so every child session retains independent native AppKit selection and
+/// keyboard navigation via its `.tag(sessionKey)`.
+private struct MacSidebarWorkItemGroupRows<SessionRow: View>: View {
+    @State private var userExpanded: Bool?
+    @State private var visibleLimit = HCWorkItemSidebarGroupPolicy.defaultExpandedLimit
+    let group: HCWorkItemSidebarGroup
+    let activeSessionId: String?
+    let isSearching: Bool
+    let runningOnly: Bool
+    let isRunning: (SessionInfo) -> Bool
+    let sessionRow: (SessionInfo) -> SessionRow
+
+    var body: some View {
+        let state = HCWorkItemSidebarGroupPolicy.displayState(
+            for: group,
+            activeSessionId: activeSessionId,
+            isSearching: isSearching,
+            runningOnly: runningOnly,
+            userExpanded: userExpanded,
+            visibleLimit: visibleLimit,
+            isRunning: isRunning
+        )
+        Group {
+            SidebarWorkItemGroupHeaderRow(
+                totalCount: group.count,
+                runningLabel: state.runningLabel,
+                containsActive: state.containsActive,
+                isExpanded: state.isExpanded,
+                isForceExpanded: state.isForceExpanded,
+                isCompactDesktop: true
+            ) {
+                userExpanded = !state.isExpanded
+            }
+            ForEach(state.visibleSessions) { session in
+                sessionRow(session)
+                    .padding(.leading, 12)
+            }
+            if state.isExpanded && state.hiddenCount > 0 {
+                SidebarWorkItemGroupShowMoreRow(remaining: state.hiddenCount, isCompactDesktop: true) {
+                    visibleLimit = state.nextVisibleLimit
+                }
+            }
+        }
+        .onChange(of: state.containsActive) { previous, active in
+            userExpanded = HCWorkItemSidebarGroupPolicy.expansionAfterSelectionChange(
+                userExpanded: userExpanded,
+                previouslyActive: previous,
+                containsActive: active
+            )
         }
     }
 }

@@ -86,100 +86,96 @@ struct MacMinimalSessionFeedView: View {
         )
     }
 
+    private var sessionSelection: Binding<String?> {
+        Binding(
+            get: { scene.activeSessionKey },
+            set: { newKey in
+                guard let newKey, newKey != scene.activeSessionKey else { return }
+                let parsed = SessionAddress.split(newKey)
+                guard let sessionId = parsed.sessionId else { return }
+                scene.openSessionFromUserAction(workspaceJid: parsed.workspaceJid, sessionId: sessionId)
+            }
+        )
+    }
+
     var body: some View {
         let sections = feedModel.renderedSections
         let callbacks = rowCallbacks
         let foldCallbacks = workItemFoldCallbacks
         let triggerId = feedModel.prefetchTriggerId
 
-        VStack(spacing: 0) {
+        List(selection: sessionSelection) {
             if feedModel.isSearching {
-                HStack(spacing: 6) {
-                    Text("仅搜索已加载的 \(feedModel.loadedRowCountInScope) 个对话")
-                        .font(.caption2)
-                        .foregroundStyle(palette.textMuted)
-                    Spacer()
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 4)
+                Text("仅搜索已加载的 \(feedModel.loadedRowCountInScope) 个对话")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .listRowSeparator(.hidden)
             }
 
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    if sections.isEmpty {
-                        VStack(spacing: 8) {
-                            Image(systemName: "bubble.left.and.text.bubble.right")
-                                .font(.title2)
-                                .foregroundStyle(palette.textMuted)
-                            Text(feedModel.isSearching ? "未找到匹配的对话" : "暂无对话")
-                                .font(.caption)
-                                .foregroundStyle(palette.textSecondary)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 44)
-                    } else {
-                        ForEach(sections) { section in
-                            Text(section.title)
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(palette.textMuted)
-                                .padding(.horizontal, 10)
-                                .padding(.top, 8)
-                                .padding(.bottom, 2)
-
-                            ForEach(section.entries) { entry in
-                                switch entry {
-                                case .row(let rowState):
-                                    SessionListRowView(
-                                        state: rowState,
-                                        palette: palette,
-                                        isCompactDesktop: true,
-                                        callbacks: callbacks
-                                    )
-                                    .equatable()
-                                    .onAppear {
-                                        if rowState.id == triggerId {
-                                            feedModel.handleRowAppear(rowState.id)
-                                        }
+            if sections.isEmpty {
+                ContentUnavailableView(
+                    feedModel.isSearching ? "未找到匹配的对话" : "暂无对话",
+                    systemImage: "bubble.left.and.text.bubble.right"
+                )
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 24)
+                .listRowBackground(Color.clear)
+            } else {
+                ForEach(sections) { section in
+                    Section(section.title) {
+                        ForEach(section.entries) { entry in
+                            switch entry {
+                            case .row(let rowState):
+                                MacNativeSessionFeedRow(
+                                    state: rowState,
+                                    palette: palette,
+                                    callbacks: callbacks
+                                )
+                                .tag(rowState.runtimeKey)
+                                .onAppear {
+                                    if rowState.id == triggerId {
+                                        feedModel.handleRowAppear(rowState.id)
                                     }
-                                case .workItem(let line):
-                                    WorkItemFoldEntryView(
-                                        state: line,
-                                        palette: palette,
-                                        isCompactDesktop: true,
-                                        callbacks: foldCallbacks
-                                    )
-                                    .equatable()
-                                case .automationGroup(let groupState):
-                                    AutomationGroupRowView(
-                                        state: groupState,
-                                        palette: palette,
-                                        isCompactDesktop: true
-                                    ) {
-                                        feedModel.toggleGroup(groupState.id)
-                                    }
-                                    .equatable()
                                 }
+                            case .workItem(let line):
+                                WorkItemFoldEntryView(
+                                    state: line,
+                                    palette: palette,
+                                    isCompactDesktop: true,
+                                    callbacks: foldCallbacks
+                                )
+                                .equatable()
+                            case .automationGroup(let groupState):
+                                AutomationGroupRowView(
+                                    state: groupState,
+                                    palette: palette,
+                                    isCompactDesktop: true
+                                ) {
+                                    feedModel.toggleGroup(groupState.id)
+                                }
+                                .equatable()
                             }
-                        }
-
-                        if !feedModel.isSearching, feedModel.loadState != .idle {
-                            SessionFeedFooterView(
-                                loadState: feedModel.loadState,
-                                conversationCount: feedModel.displayedConversationCount,
-                                hasUnloaded: feedModel.hasUnloadedConversations,
-                                palette: palette
-                            ) {
-                                feedModel.retry()
-                            }
-                            .equatable()
-                            .padding(.top, 6)
                         }
                     }
                 }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 4)
+
+                if !feedModel.isSearching, feedModel.loadState != .idle {
+                    Section {
+                        SessionFeedFooterView(
+                            loadState: feedModel.loadState,
+                            conversationCount: feedModel.displayedConversationCount,
+                            hasUnloaded: feedModel.hasUnloadedConversations,
+                            palette: palette
+                        ) {
+                            feedModel.retry()
+                        }
+                        .equatable()
+                    }
+                }
             }
         }
+        .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
         .onAppear {
             feedModel.query = searchText
             feedModel.start()
@@ -196,6 +192,92 @@ struct MacMinimalSessionFeedView: View {
             if feedModel.query != newValue {
                 feedModel.query = newValue
             }
+        }
+    }
+}
+
+/// Native macOS `.sidebar` conversation row without manual `Button` or hand-drawn selection fill,
+/// letting AppKit provide Tahoe selection vibrancy, unfocused desaturation, and keyboard focus ring.
+private struct MacNativeSessionFeedRow: View {
+    let state: SessionRowViewState
+    let palette: HappyClawPalette
+    let callbacks: SessionListRowCallbacks
+    @State private var isConfirmingStopTask = false
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 6) {
+            if state.isUnread {
+                Circle()
+                    .fill(palette.accent)
+                    .frame(width: 6, height: 6)
+                    .accessibilityLabel("未读")
+            }
+            if state.isAutomationRun {
+                Image(systemName: "arrow.2.circlepath")
+                    .hcFont(.micro, weight: .medium)
+                    .foregroundStyle(.secondary)
+            }
+            if state.isArchived {
+                Image(systemName: "archivebox")
+                    .hcFont(.micro, weight: .medium)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("已归档")
+            }
+            if state.workItemTag != nil {
+                Image(systemName: "square.stack.3d.up")
+                    .hcFont(.micro, weight: .medium)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            Text(state.title)
+                .hcFont(.section, weight: state.isUnread ? .semibold : .regular)
+                .foregroundStyle(state.isAutomationRun ? .secondary : .primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if let workItemLead = state.workItemLead {
+                Text(workItemLead)
+                    .hcFont(.micro, weight: .medium)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(-0.5)
+            }
+            if let workspaceTag = state.workspaceTag,
+               HCSessionRowTagPolicy.showsInlineWorkspaceTag(isCompactDesktop: true) {
+                Text(workspaceTag)
+                    .hcFont(.micro, weight: .regular)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .layoutPriority(-1)
+            }
+            Spacer(minLength: 6)
+            trailingView
+        }
+        .help([state.title, state.workItemLead, state.workspaceTag].compactMap { $0 }.joined(separator: " · "))
+        .padding(.vertical, 2)
+        .accessibilityIdentifier(state.accessibilityId)
+        .modifier(SessionRowActions(state: state, callbacks: callbacks, isConfirmingStopTask: $isConfirmingStopTask))
+    }
+
+    @ViewBuilder
+    private var trailingView: some View {
+        if let status = state.trailingStatus {
+            HStack(spacing: 4) {
+                if status == .running {
+                    Circle()
+                        .fill(palette.accent)
+                        .frame(width: 6, height: 6)
+                }
+                Text(status.label)
+                    .hcFont(.micro, weight: .medium)
+                    .foregroundStyle(palette.status(SessionStatusDot.Kind.runStatus(for: status)))
+                    .lineLimit(1)
+            }
+        } else if let timeLabel = state.timeLabel {
+            Text(timeLabel)
+                .font(Font.hc(.micro, weight: .regular).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
         }
     }
 }

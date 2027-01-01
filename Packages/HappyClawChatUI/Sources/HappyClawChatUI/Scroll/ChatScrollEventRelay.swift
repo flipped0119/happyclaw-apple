@@ -18,10 +18,12 @@ public final class ChatScrollEventRelay {
     public enum Event: Equatable {
         case phase(old: PhaseKind, new: PhaseKind)
         case sample(ScrollSample)
+        case streamingGlanceThresholdCrossed
     }
 
     public var onScrollPhase: (PhaseKind, PhaseKind) -> Void = { _, _ in }
     public var onScrollSample: (ScrollSample, ScrollSample) -> Void = { _, _ in }
+    public var onStreamingGlanceThresholdCrossed: (() -> Void)? = nil
 
     /// Waiting for the next turn, in order.
     public private(set) var pending: [Event] = []
@@ -57,6 +59,11 @@ public final class ChatScrollEventRelay {
         enqueue(.sample(sample))
     }
 
+    public func streamingGlanceThresholdCrossed() {
+        if pending.last == .streamingGlanceThresholdCrossed { return }
+        enqueue(.streamingGlanceThresholdCrossed)
+    }
+
     /// The list was dismantled: drop what is waiting and deliver nothing more.
     public func cancel() {
         isCancelled = true
@@ -77,6 +84,8 @@ public final class ChatScrollEventRelay {
                 let old = delivered
                 delivered = sample
                 onScrollSample(old, sample)
+            case .streamingGlanceThresholdCrossed:
+                onStreamingGlanceThresholdCrossed?()
             }
         }
     }

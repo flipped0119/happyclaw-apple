@@ -23,10 +23,18 @@ public struct HCComposerTextView: UIViewRepresentable {
     public var textColor: Color
     public var placeholderColor: Color
     public var returnKeySends: Bool
+    /// True whenever an on-screen software keyboard (docked or iPad floating) is visible.
+    /// When both an external physical keyboard and floating soft keyboard are present with
+    /// `returnKeySends == true`, physical Return sends via `pressesBegan`/`UIKeyCommand` while
+    /// soft-keyboard Return inserts a literal newline.
+    public var isSoftwareKeyboardVisible: Bool = false
     public var completionNavigationActive: Bool
     public var completionDismissActive: Bool = false
     /// Return pressed with no IME composition. Return true when handled (completion applied or sent).
     public var onReturn: () -> Bool
+    /// Verified physical hardware keyboard Return (no Shift/Option/Cmd/Ctrl, no IME marked text).
+    /// Falls back to `onReturn` when `nil`.
+    public var onHardwareReturn: (() -> Bool)? = nil
     public var onMoveCompletion: (Int) -> Void
     public var onDismissCompletion: () -> Void = {}
     public var onLargePaste: (String) -> Void
@@ -53,9 +61,11 @@ public struct HCComposerTextView: UIViewRepresentable {
         textColor: Color,
         placeholderColor: Color,
         returnKeySends: Bool,
+        isSoftwareKeyboardVisible: Bool = false,
         completionNavigationActive: Bool,
         completionDismissActive: Bool = false,
         onReturn: @escaping () -> Bool,
+        onHardwareReturn: (() -> Bool)? = nil,
         onMoveCompletion: @escaping (Int) -> Void,
         onDismissCompletion: @escaping () -> Void = {},
         onLargePaste: @escaping (String) -> Void,
@@ -79,9 +89,11 @@ public struct HCComposerTextView: UIViewRepresentable {
         self.textColor = textColor
         self.placeholderColor = placeholderColor
         self.returnKeySends = returnKeySends
+        self.isSoftwareKeyboardVisible = isSoftwareKeyboardVisible
         self.completionNavigationActive = completionNavigationActive
         self.completionDismissActive = completionDismissActive
         self.onReturn = onReturn
+        self.onHardwareReturn = onHardwareReturn
         self.onMoveCompletion = onMoveCompletion
         self.onDismissCompletion = onDismissCompletion
         self.onLargePaste = onLargePaste
@@ -182,7 +194,7 @@ public struct HCComposerTextView: UIViewRepresentable {
             context.coordinator.appliedPlaceholderColor = placeholderColor
         }
         context.coordinator.updatePlaceholderVisibility(view)
-        let returnType: UIReturnKeyType = returnKeySends ? .send : .default
+        let returnType: UIReturnKeyType = (returnKeySends && !isSoftwareKeyboardVisible) ? .send : .default
         if view.returnKeyType != returnType { view.returnKeyType = returnType }
         if view.accessibilityLabel != placeholder { view.accessibilityLabel = placeholder }
         context.coordinator.requestSync(view)
@@ -383,7 +395,16 @@ public struct HCComposerTextView: UIViewRepresentable {
         }
 
         public func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText replacement: String) -> Bool {
-            guard replacement == "\n", textView.markedTextRange == nil, !insertsLiteralNewline else { return true }
+            guard replacement == "\n" else { return true }
+            let decision = HCComposerHardwareReturnPolicy.resolve(
+                returnKeySends: parent.returnKeySends,
+                isSoftwareKeyboardVisible: parent.isSoftwareKeyboardVisible,
+                completionNavigationActive: parent.completionNavigationActive,
+                source: .textInsertion,
+                hasMarkedText: textView.markedTextRange != nil,
+                insertsLiteralNewline: insertsLiteralNewline
+            )
+            guard decision == .sendOrComplete else { return true }
             return !parent.onReturn()
         }
     }
@@ -425,6 +446,7 @@ public final class HCComposerUITextView: UITextView {
     public var placeholderTop: NSLayoutConstraint?
     public var placeholderLeading: NSLayoutConstraint?
     public var placeholderTrailing: NSLayoutConstraint?
+    private var consumedHardwareReturnPresses: Set<ObjectIdentifier> = []
 
     public override init(frame: CGRect, textContainer: NSTextContainer?) {
         super.init(frame: frame, textContainer: textContainer)
@@ -491,10 +513,107 @@ public final class HCComposerUITextView: UITextView {
         if parent.escapeCommandActive || parent.completionDismissActive {
             add(UIKeyCommand.inputEscape, [], #selector(completionDismiss))
         }
-        if parent.returnKeySends { add("\r", .shift, #selector(insertNewlineCommand)) }
+        if parent.returnKeySends {
+            add("\r", .shift, #selector(insertNewlineCommand))
+            add("\r", .alternate, #selector(insertNewlineCommand))
+            if parent.isSoftwareKeyboardVisible {
+                // Keep system/IME priority (`wantsPriorityOverSystemBehavior = false`) so CJK IME
+                // candidate confirmation still owns Return while composing, while plain hardware
+                // Return sends even when an iPad floating soft keyboard is simultaneously shown.
+                let hardwareReturn = UIKeyCommand(input: "\r", modifierFlags: [], action: #selector(hardwareReturnCommand))
+                hardwareReturn.wantsPriorityOverSystemBehavior = false
+                commands.append(hardwareReturn)
+            }
+        }
         if parent.onCommandReturn != nil { add("\r", .command, #selector(commandReturn)) }
         if parent.onCommandShiftReturn != nil { add("\r", [.command, .shift], #selector(commandShiftReturn)) }
         return commands
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        consumedHardwareReturnPresses.removeAll()
+        return super.resignFirstResponder()
+    }
+
+    public override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        guard let coordinator else {
+            super.pressesBegan(presses, with: event)
+            return
+        }
+        var remaining = Set<UIPress>()
+        var handledAny = false
+        for press in presses {
+            if handleHardwareReturnPressIfNeeded(press, coordinator: coordinator) {
+                consumedHardwareReturnPresses.insert(ObjectIdentifier(press))
+                handledAny = true
+            } else {
+                remaining.insert(press)
+            }
+        }
+        if !remaining.isEmpty {
+            super.pressesBegan(remaining, with: event)
+        } else if !handledAny {
+            super.pressesBegan(presses, with: event)
+        }
+    }
+
+    public override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let remaining = presses.filter { consumedHardwareReturnPresses.remove(ObjectIdentifier($0)) == nil }
+        if !remaining.isEmpty {
+            super.pressesEnded(remaining, with: event)
+        }
+    }
+
+    public override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let remaining = presses.filter { consumedHardwareReturnPresses.remove(ObjectIdentifier($0)) == nil }
+        if !remaining.isEmpty {
+            super.pressesCancelled(remaining, with: event)
+        }
+    }
+
+    private func handleHardwareReturnPressIfNeeded(
+        _ press: UIPress,
+        coordinator: HCComposerTextView.Coordinator
+    ) -> Bool {
+        guard let key = press.key,
+              key.keyCode == .keyboardReturnOrEnter
+                  || key.keyCode == .keyboardReturn
+                  || key.keyCode == .keypadEnter else {
+            return false
+        }
+        let flags = key.modifierFlags
+        let decision = HCComposerHardwareReturnPolicy.resolve(
+            returnKeySends: coordinator.parent.returnKeySends,
+            isSoftwareKeyboardVisible: coordinator.parent.isSoftwareKeyboardVisible,
+            completionNavigationActive: coordinator.parent.completionNavigationActive,
+            source: .hardwareKey,
+            hasMarkedText: markedTextRange != nil,
+            insertsLiteralNewline: coordinator.insertsLiteralNewline,
+            shiftPressed: flags.contains(.shift),
+            optionPressed: flags.contains(.alternate),
+            commandPressed: flags.contains(.command),
+            controlPressed: flags.contains(.control)
+        )
+        guard decision == .sendOrComplete else { return false }
+        let handler = coordinator.parent.onHardwareReturn ?? coordinator.parent.onReturn
+        return handler()
+    }
+
+    @objc private func hardwareReturnCommand() {
+        guard markedTextRange == nil, let coordinator else { return }
+        let decision = HCComposerHardwareReturnPolicy.resolve(
+            returnKeySends: coordinator.parent.returnKeySends,
+            isSoftwareKeyboardVisible: coordinator.parent.isSoftwareKeyboardVisible,
+            completionNavigationActive: coordinator.parent.completionNavigationActive,
+            source: .hardwareKey,
+            hasMarkedText: false,
+            insertsLiteralNewline: coordinator.insertsLiteralNewline
+        )
+        let handler = coordinator.parent.onHardwareReturn ?? coordinator.parent.onReturn
+        if decision == .sendOrComplete, handler() {
+            return
+        }
+        insertNewlineCommand()
     }
 
     @objc private func commandReturn() {
@@ -572,3 +691,59 @@ extension HCKeyboardFramePolicy {
     }
 }
 #endif
+
+/// Origin of a Return / newline event in the UIKit composer (`HCComposerTextView`).
+public enum HCComposerReturnSource: Equatable, Sendable {
+    /// Physical hardware keyboard press (`pressesBegan` / `UIKeyCommand`).
+    case hardwareKey
+    /// Text-input insertion (`shouldChangeTextIn` with `"\n"`), including iPad floating/docked soft keyboards.
+    case textInsertion
+}
+
+/// Resolution for a Return key event in `HCComposerTextView`.
+public enum HCComposerHardwareReturnDecision: Equatable, Sendable {
+    /// Invoke completion / send handler.
+    case sendOrComplete
+    /// Insert a literal newline character into the draft.
+    case insertNewline
+    /// Yield to the active IME composition or higher-level modifier shortcut (`⌘↩`, `⌃↩`).
+    case deferToIME
+}
+
+/// Cross-platform pure policy distinguishing physical external-keyboard Return from on-screen
+/// floating/docked soft-keyboard Return on iPadOS when `returnKeySends == true`.
+public enum HCComposerHardwareReturnPolicy {
+    public static func resolve(
+        returnKeySends: Bool,
+        isSoftwareKeyboardVisible: Bool,
+        completionNavigationActive: Bool,
+        source: HCComposerReturnSource,
+        hasMarkedText: Bool,
+        insertsLiteralNewline: Bool,
+        shiftPressed: Bool = false,
+        optionPressed: Bool = false,
+        commandPressed: Bool = false,
+        controlPressed: Bool = false
+    ) -> HCComposerHardwareReturnDecision {
+        if hasMarkedText { return .deferToIME }
+        if insertsLiteralNewline { return .insertNewline }
+        if shiftPressed || optionPressed { return .insertNewline }
+        if commandPressed || controlPressed { return .deferToIME }
+        switch source {
+        case .hardwareKey:
+            if completionNavigationActive || returnKeySends {
+                return .sendOrComplete
+            }
+            return .insertNewline
+        case .textInsertion:
+            if completionNavigationActive {
+                return .sendOrComplete
+            }
+            if returnKeySends && !isSoftwareKeyboardVisible {
+                return .sendOrComplete
+            }
+            return .insertNewline
+        }
+    }
+}
+

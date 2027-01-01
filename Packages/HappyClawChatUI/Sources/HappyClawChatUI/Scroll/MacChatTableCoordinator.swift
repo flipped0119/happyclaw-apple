@@ -18,8 +18,10 @@ public final class MacChatTableCoordinator: NSObject, NSTableViewDataSource, NST
     public private(set) var indexByMessageId: [String: Int] = [:]
     public var heights = ChatRowHeightCache()
     private let measurer = ChatTableRowMeasurer()
-    /// Waits for the wheel idle timer and the prefetch ticks; injectable like the controller's.
+    /// Waits for the wheel idle timer, resize anchor window, and prefetch ticks; injectable like the controller's.
     public let clock: any Clock<Duration>
+    /// Monotonic timestamp source for `resizeAnchor`; injectable in deterministic tests.
+    public let now: @Sendable () -> TimeInterval
 
     /// Scroll phases and geometry samples for the chat page, delivered on the next run-loop
     /// turn: the table scrolls from inside `updateNSView`, where the page must not change state.
@@ -27,9 +29,11 @@ public final class MacChatTableCoordinator: NSObject, NSTableViewDataSource, NST
 
     public init(
         clock: any Clock<Duration> = ContinuousClock(),
+        now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         scheduleScrollEvents: @escaping ChatScrollEventRelay.Scheduler = ChatScrollEventRelay.nextRunLoopTurn
     ) {
         self.clock = clock
+        self.now = now
         scrollEvents = ChatScrollEventRelay(schedule: scheduleScrollEvents)
         super.init()
     }
@@ -48,6 +52,21 @@ public final class MacChatTableCoordinator: NSObject, NSTableViewDataSource, NST
     public var lastAnchor: ChatTableViewportAnchor = .none
     public var lastTopInset: CGFloat = 0
     public var isAnimatingScroll = false
+    /// Temporarily reserves collapsed streaming chrome height in the bottom spacer row so
+    /// settling a live turn never drops the trailing line in a single frame.
+    public var tailRoom = ChatStreamTailRoom()
+    public var appliedTailRoomInset: CGFloat = 0
+    /// Bounded post-live-turn settle window (1.0s) for absorbing delayed hosted-cell height drops
+    /// without letting unrelated later row collapses reuse a stale streaming baseline.
+    public static let liveTurnEndSettleWindow: TimeInterval = 1.0
+    /// Pre-transition baseline kept briefly across post-live-turn settling height reports so a settled
+    /// message that initially measured tall and later shrinks still has its contraction absorbed.
+    public var pendingLiveTurnEndBaseline: (tailRoom: ChatStreamTailRoom, contentHeightBefore: CGFloat, expiresAt: TimeInterval)?
+    /// 1.5s resize stabilization window keeping the pre-resize anchor locked across multi-frame
+    /// self-sizing and suppressing transient off-bottom bucket reports while settling.
+    public var resizeAnchor = HCResizeAnchor()
+    public var resizeAnchorExpiryTask: Task<Void, Never>?
+    public var reportedBeyondStreamingGlance = false
     private var pendingHeights: [String: CGFloat] = [:]
     private var heightFlushScheduled = false
     public var measurePassScheduled = false
@@ -110,8 +129,12 @@ public final class MacChatTableCoordinator: NSObject, NSTableViewDataSource, NST
             self?.handlePhaseInput(.wheel(phase: fingers, momentum: momentum))
         }
         scrollView.onEndLiveResize = { [weak self] in
-            self?.scheduleMeasurePass()
-            self?.schedulePrefetch()
+            guard let self else { return }
+            if self.resizeAnchor.extendWindow(at: self.now()) {
+                self.scheduleResizeAnchorExpiry()
+            }
+            self.scheduleMeasurePass()
+            self.schedulePrefetch()
         }
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(clipBoundsDidChange), name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
@@ -128,10 +151,14 @@ public final class MacChatTableCoordinator: NSObject, NSTableViewDataSource, NST
         rowContent = view.rowContent
         scrollEvents.onScrollPhase = view.onScrollPhase
         scrollEvents.onScrollSample = view.onScrollSample
+        scrollEvents.onStreamingGlanceThresholdCrossed = view.onStreamingGlanceThresholdCrossed
         reduceMotion = view.reduceMotion
         if followsBottom != view.followsBottom {
             followsBottom = view.followsBottom
-            lastAnchor = captureAnchor()
+            if !followsBottom { pendingLiveTurnEndBaseline = nil }
+            if !resizeAnchor.isStabilizing(at: now()) {
+                lastAnchor = captureAnchor()
+            }
         }
         environment = newEnvironment
         // A fold made before this table existed is not this table's to land.
@@ -158,6 +185,13 @@ public final class MacChatTableCoordinator: NSObject, NSTableViewDataSource, NST
         scrollEvents.cancel()
         wheelIdleTask?.cancel()
         wheelIdleTask = nil
+        resizeAnchorExpiryTask?.cancel()
+        resizeAnchorExpiryTask = nil
+        resizeAnchor.reset()
+        tailRoom.reset()
+        appliedTailRoomInset = 0
+        pendingLiveTurnEndBaseline = nil
+        reportedBeyondStreamingGlance = false
         prefetchTask?.cancel()
         prefetchTask = nil
         if let adapter { adapter.detach(self) }
@@ -185,9 +219,57 @@ public final class MacChatTableCoordinator: NSObject, NSTableViewDataSource, NST
         }
         let wasEmpty = rows.isEmpty
         let oldRows = rows
+        let isStructural = !update.removed.isEmpty || !update.inserted.isEmpty || update.requiresFullReload
+        let isFresh = wasEmpty || (isStructural && ChatTableRow.isFreshRowSet(old: oldRows, new: newRows))
+        let hadLiveTurn = oldRows.contains { $0.kind == .liveTurn }
+        let hasLiveTurn = newRows.contains { $0.kind == .liveTurn }
+        let liveTurnEnded = ChatStreamTailRoom.shouldAbsorbLiveTurnEnd(
+            isStructuralChange: isStructural,
+            isFresh: isFresh,
+            hadLiveTurn: hadLiveTurn,
+            hasLiveTurn: hasLiveTurn
+        )
+        let liveTurnStarted = isStructural && !isFresh && !hadLiveTurn && hasLiveTurn
+
+        let geometryBefore = tableGeometry
+        let tailRoomBefore = tailRoom
         let removedIds = Set(update.removed.compactMap { oldRows.indices.contains($0) ? oldRows[$0].id : nil })
         let reloadedIds = Set(update.reloaded.map { newRows[$0].id })
-        let anchor = captureAnchor(removedIds: removedIds, resizedIds: reloadedIds)
+
+        // Split code-block fold landing: when expanding/collapsing chunks adds or removes part rows
+        // for a chunked code block, pin the block's first-chunk header like `ChatCollectionListCoordinator`.
+        let splitFoldBefore: (headerId: String, expanding: Bool, headerMinYBefore: CGFloat, offsetBefore: CGFloat)? = {
+            guard !isFresh,
+                  let geometryBefore,
+                  let fold = environment.chatRowUIState?.lastFold,
+                  let headerId = Self.splitFoldHeaderRowId(for: fold, in: oldRows),
+                  Self.splitFoldHeaderRowId(for: fold, in: newRows) == headerId,
+                  let oldHeaderIdx = indexById[headerId],
+                  foldLanding.take(fold.token, isChange: isStructural) else {
+                return nil
+            }
+            return (headerId, fold.expanding, tableView.rect(ofRow: oldHeaderIdx).minY, geometryBefore.originY)
+        }()
+
+        let anchor: ChatTableViewportAnchor = isFresh
+            ? .none
+            : (resizeAnchor.activeTarget(at: now(), removedIds: removedIds).map(viewportAnchor(from:))
+                ?? captureAnchor(removedIds: removedIds, resizedIds: reloadedIds))
+
+        let clearedAppliedTailInset = (isFresh || liveTurnStarted) && appliedTailRoomInset > ChatStreamTailRoom.epsilon
+        if isFresh {
+            cancelResizeAnchor()
+            tailRoom.reset()
+            appliedTailRoomInset = 0
+            pendingLiveTurnEndBaseline = nil
+            reportedBeyondStreamingGlance = false
+        } else if liveTurnStarted {
+            tailRoom.reset()
+            appliedTailRoomInset = 0
+            pendingLiveTurnEndBaseline = nil
+        } else if isStructural && !liveTurnEnded {
+            pendingLiveTurnEndBaseline = nil
+        }
 
         rows = newRows
         reindex()
@@ -213,17 +295,97 @@ public final class MacChatTableCoordinator: NSObject, NSTableViewDataSource, NST
         var changed = wasEmpty ? IndexSet() : measureRowsNearViewport()
         if refreshAll { changed.formUnion(IndexSet(integersIn: 0..<rows.count)) }
         changed.formUnion(update.reloaded)
+        if clearedAppliedTailInset, let spacerIdx = bottomSpacerIndex {
+            changed.insert(spacerIdx)
+        }
         if !changed.isEmpty, !update.requiresFullReload { tableView.noteHeightOfRows(withIndexesChanged: changed) }
         tableView.tile()
+
+        if !wasEmpty, !isFresh, let contentHeightBefore = geometryBefore?.contentHeight, let geometryAfter = tableGeometry {
+            if liveTurnEnded {
+                pendingLiveTurnEndBaseline = followsBottom
+                    ? (tailRoomBefore, contentHeightBefore, now() + Self.liveTurnEndSettleWindow)
+                    : nil
+                tailRoom.reconcileLiveTurnEnd(
+                    from: tailRoomBefore,
+                    isFollowing: followsBottom,
+                    contentHeightBefore: contentHeightBefore,
+                    contentHeightAfter: geometryAfter.contentHeight,
+                    boundsHeight: geometryAfter.boundsHeight,
+                    insetTop: geometryAfter.topInset,
+                    baseInsetBottom: scrollView?.contentInsets.bottom ?? 0
+                )
+                syncBottomSpacerHeight()
+            } else if followsBottom, tailRoom.reservedBottomInset > 0 {
+                tailRoom.consumeGrowth(from: contentHeightBefore, to: geometryAfter.contentHeight)
+                syncBottomSpacerHeight()
+            }
+        }
+
         if wasEmpty {
+            if resizeAnchor.lastWidth == nil, heights.width > 0 {
+                _ = resizeAnchor.noteWidth(heights.width, at: now()) { nil }
+            }
             // Open on the newest row, as the SwiftUI list's `.defaultScrollAnchor(.bottom, for:
             // .initialOffset)` does; the controller's placement (or a queued command) follows.
             opensAtBottomWhenSized = !scroll(to: .bottom, animated: false)
+        } else if let splitFoldBefore,
+                  let newHeaderIdx = indexById[splitFoldBefore.headerId],
+                  let after = tableGeometry {
+            if let target = ChatCollectionCodeFold.landingOffset(
+                expanding: splitFoldBefore.expanding,
+                headerMinYBefore: splitFoldBefore.headerMinYBefore,
+                offsetBefore: splitFoldBefore.offsetBefore,
+                headerMinYAfter: tableView.rect(ofRow: newHeaderIdx).minY,
+                geometry: ChatCollectionGeometry(
+                    contentOffsetY: after.originY,
+                    contentHeight: after.contentHeight,
+                    boundsHeight: after.boundsHeight,
+                    insetTop: after.topInset,
+                    insetBottom: after.bottomInset
+                )
+            ) {
+                setOrigin(target, animated: false)
+            }
+            viewportDidChange()
         } else {
             restore(anchor)
         }
         adapter?.hostDidUpdate()
         schedulePrefetch()
+    }
+
+    private static func splitFoldHeaderRowId(
+        for fold: ChatRowUIStateStore.FoldEvent,
+        in rows: [ChatTableRow]
+    ) -> String? {
+        rows.first { row in
+            guard case let .messagePart(message, _, part, rowKey, _) = row.kind else { return false }
+            let scope = rowKey ?? message.sendKey
+            guard scope == fold.scope || message.id == fold.scope,
+                  let code = part.part.code,
+                  code.isFirst else {
+                return false
+            }
+            return HCCodeFold.stateKey(chunkedBlock: code.block) == fold.part
+        }?.id
+    }
+
+    var bottomSpacerIndex: Int? {
+        guard let last = rows.indices.last, rows[last].kind == .bottomSpacer else { return nil }
+        return last
+    }
+
+    @discardableResult
+    public func syncBottomSpacerHeight() -> Bool {
+        let target = tailRoom.reservedBottomInset
+        guard abs(appliedTailRoomInset - target) > ChatStreamTailRoom.epsilon else { return false }
+        appliedTailRoomInset = target
+        if let tableView, let spacerIdx = bottomSpacerIndex {
+            tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integer: spacerIdx))
+            tableView.tile()
+        }
+        return true
     }
 
     private func reindex() {
@@ -291,8 +453,34 @@ public final class MacChatTableCoordinator: NSObject, NSTableViewDataSource, NST
             return
         }
         let resized = Set(changed.map { rows[$0].id })
+        let contentHeightBefore = tableGeometry?.contentHeight
+        let timestamp = now()
+        if let baseline = pendingLiveTurnEndBaseline, !timestamp.isFinite || timestamp >= baseline.expiresAt {
+            pendingLiveTurnEndBaseline = nil
+        }
         preservingViewport(resizedIds: resized) {
             tableView.noteHeightOfRows(withIndexesChanged: changed)
+            if followsBottom, let baseline = pendingLiveTurnEndBaseline {
+                tableView.tile()
+                if let after = tableGeometry {
+                    tailRoom.reconcileLiveTurnEnd(
+                        from: baseline.tailRoom,
+                        isFollowing: true,
+                        contentHeightBefore: baseline.contentHeightBefore,
+                        contentHeightAfter: after.contentHeight,
+                        boundsHeight: after.boundsHeight,
+                        insetTop: after.topInset,
+                        baseInsetBottom: scrollView?.contentInsets.bottom ?? 0
+                    )
+                    _ = syncBottomSpacerHeight()
+                }
+            } else if followsBottom, tailRoom.reservedBottomInset > 0, let contentHeightBefore {
+                tableView.tile()
+                if let after = tableGeometry {
+                    tailRoom.consumeGrowth(from: contentHeightBefore, to: after.contentHeight)
+                    _ = syncBottomSpacerHeight()
+                }
+            }
         }
     }
 
@@ -418,6 +606,9 @@ public final class MacChatTableCoordinator: NSObject, NSTableViewDataSource, NST
 
     public func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         guard rows.indices.contains(row) else { return 1 }
+        if rows[row].kind == .bottomSpacer {
+            return max(1, ChatTableRow.bottomAnchorHeight + appliedTailRoomInset)
+        }
         return max(1, heights.resolvedHeight(for: rows[row]))
     }
 

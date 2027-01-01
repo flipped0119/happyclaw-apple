@@ -16,6 +16,7 @@ extension ChatFeatureView {
         let keyedRendered = ChatRowKeys.keyedSlice(of: timeline, startIndex: rendered.startIndex)
         let rowKeyByMessageId = Dictionary(keyedRendered.map { ($0.message.id, $0.id) }, uniquingKeysWith: { first, _ in first })
         let rowContext = ChatMessageRowState.Context(store: store, scene: scene)
+        let rowUI = rowUIState
         let rows = ChatTableRow.timeline(
             messages: rendered,
             renderedStartIndex: rendered.startIndex,
@@ -25,7 +26,11 @@ extension ChatFeatureView {
             isLoadingOlder: scene.isLoadingOlderMessages,
             showsConnectionWarning: !store.wsConnected && liveTurn.isActivelyRunning,
             showsLiveTurn: showsLiveTurn,
-            error: store.chatError
+            error: store.chatError,
+            splitLongAnswers: true,
+            isCodeExpanded: { rowKey, partKey, fingerprint in
+                rowUI.isCodeExpanded(ChatRowUIStateStore.key(scope: rowKey, part: partKey), fingerprint: fingerprint)
+            }
         )
         let freshIds: Set<String> = reduceMotion ? [] : freshRows.freshIds(
             in: keyedRendered, sessionKey: scene.activeSessionKey,
@@ -43,6 +48,9 @@ extension ChatFeatureView {
             },
             onScrollSample: { old, new in
                 handleScrollSample(from: old, to: new, tracker: nil)
+            },
+            onStreamingGlanceThresholdCrossed: {
+                scroll.disengageStreamingGlanceIfBeyondThreshold()
             }
         )
         .hcTopScrollEdgeBlur(isContentUnderBar: isContentUnderTopBar)
@@ -64,6 +72,13 @@ extension ChatFeatureView {
         let content: AnyView
         if case let .loadOlder(isLoading, oldestId, renderedStartIndex) = row.kind {
             content = AnyView(loadOlderButton(isLoading: isLoading, renderedStartIndex: renderedStartIndex, oldestId: oldestId))
+        } else if case let .messagePart(_, _, part, _, _) = row.kind {
+            // `ChatMessageRow` applies negative `partTopInset` for UICollectionView's fixed 16pt
+            // inter-group spacing; Mac `ChatTableRow` already sets exact `spacingBelow` per part,
+            // so neutralize the negative top inset to keep each `NSTableRowView` strictly non-overlapping.
+            let compensation = -ChatMessageRow.partTopInset(part)
+            let base = row.listContent.map(listRowView) ?? AnyView(EmptyView())
+            content = compensation > 0 ? AnyView(base.padding(.top, compensation)) : base
         } else {
             content = row.listContent.map(listRowView) ?? AnyView(EmptyView())
         }

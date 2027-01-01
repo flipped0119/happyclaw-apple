@@ -6,6 +6,8 @@ import HappyClawKit
 public enum ChatTableScrollTarget: Equatable, Sendable {
     case bottom
     case row(String, ChatScrollAnchor)
+    /// Part `part` of a long reply split into rows (`HCAnswerParts`) — e.g. in-chat search hit.
+    case part(String, Int, ChatScrollAnchor)
 }
 
 /// The table view behind `TableChatViewportAdapter`: real clip-view geometry and scroll commands.
@@ -39,8 +41,17 @@ public final class TableChatViewportAdapter: ChatListViewportAdapter {
     }
 
     public private(set) var pending: PendingCommand?
+    /// The part of a split reply holding the current search hit: centered jumps to that message
+    /// land on the matching part row instead of the whole reply, mirroring `CollectionChatViewportAdapter`.
+    public private(set) var focusedPart: (messageId: String, part: Int)?
 
     public init() {}
+
+    /// The next centered jump to `messageId` aims at its part `part` (including `0`, so matches in
+    /// the head of a multi-viewport split reply center on part 0 instead of the whole reply's midpoint).
+    public func focusPart(_ part: Int, ofMessage messageId: String) {
+        focusedPart = part >= 0 ? (messageId, part) : nil
+    }
 
     public func attach(_ host: any ChatTableViewportHost) {
         self.host = host
@@ -63,10 +74,16 @@ public final class TableChatViewportAdapter: ChatListViewportAdapter {
     // MARK: Commands
 
     public func scrollToBottom(animated: Bool) {
+        focusedPart = nil
         issue(.bottom, animated: animated)
     }
 
     public func scrollTo(_ messageId: String, anchor: ChatScrollAnchor, animated: Bool) {
+        if let focus = focusedPart, focus.messageId == messageId, anchor == .center {
+            issue(.part(messageId, focus.part, anchor), animated: animated)
+            return
+        }
+        focusedPart = nil
         issue(.row(messageId, anchor), animated: animated)
     }
 
@@ -74,6 +91,7 @@ public final class TableChatViewportAdapter: ChatListViewportAdapter {
     /// so there is nothing to remount and the controller lands again right away.
     @discardableResult
     public func rebuildSurface() -> Bool {
+        focusedPart = nil
         host?.reloadSurface()
         return false
     }
@@ -85,11 +103,15 @@ public final class TableChatViewportAdapter: ChatListViewportAdapter {
             return
         }
         pending = nil
+        if case .part = command.target { focusedPart = nil }
     }
 
     private func flushPending() {
         guard let command = pending, let host else { return }
-        if host.scroll(to: command.target, animated: command.animated) { pending = nil }
+        if host.scroll(to: command.target, animated: command.animated) {
+            pending = nil
+            if case .part = command.target { focusedPart = nil }
+        }
     }
 
     // MARK: Geometry
@@ -115,5 +137,6 @@ public final class TableChatViewportAdapter: ChatListViewportAdapter {
     /// A new session surface: a command queued for the previous one must not land on it.
     public func resetMeasurements() {
         pending = nil
+        focusedPart = nil
     }
 }

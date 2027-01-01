@@ -102,6 +102,15 @@ public struct ChatRowHeightCache: Equatable {
             }
             let chrome: CGFloat = isReport ? 56 : (message.isFromMe ? 40 : 28)
             return round(chrome + min(lines, 400) * 21 + ChatTableRow.rowSpacing)
+        case let .messagePart(_, _, part, _, spacingBelow):
+            let textWidth = max(120, min(width, 760) - 48)
+            let charactersPerLine = max(12, textWidth / 8)
+            var lines: CGFloat = 0
+            for paragraph in part.text.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" }) {
+                lines += max(1, (CGFloat(paragraph.count) / charactersPerLine).rounded(.up))
+            }
+            let chrome: CGFloat = (part.isFirst ? 28 : 0) + (part.isLast ? 24 : 0) + (part.part.code != nil ? 20 : 0)
+            return round(chrome + min(lines, 120) * 21 + spacingBelow)
         }
     }
 

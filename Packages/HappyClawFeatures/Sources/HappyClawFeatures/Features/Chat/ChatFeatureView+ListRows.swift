@@ -69,6 +69,7 @@ extension ChatTableRow {
         switch kind {
         case .topSpacer, .bottomSpacer, .loadOlder: nil
         case let .message(message, state): .message(message, state, rowKey: id == message.sendKey ? nil : id)
+        case let .messagePart(message, state, part, rowKey, _): .messagePart(message, state, part, rowKey: rowKey)
         case .connectionWarning: .liveNotice
         case .liveTurn: .liveTurn
         case let .error(message): .error(message)
