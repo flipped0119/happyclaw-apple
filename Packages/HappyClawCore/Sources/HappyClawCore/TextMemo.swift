@@ -129,8 +129,8 @@ public enum InlineMarkdown {
     }
 
     private static func parseUnmeasured(_ raw: String) -> AttributedString? {
-        let withBreaks = replacingHTMLBreaksOutsideCode(raw)
-        let (source, inserted) = cjkFlankingFixed(withBreaks)
+        let withHTML = HCMarkdownInlineHTML.rewrite(raw, inTable: false)
+        let (source, inserted) = cjkFlankingFixed(withHTML)
         guard var result = try? AttributedString(
             markdown: source,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
@@ -141,67 +141,8 @@ public enum InlineMarkdown {
         return result
     }
 
-    private static let htmlBreakRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: #"<br\s*/?>"#,
-        options: [.caseInsensitive]
-    )
-
-    /// Converts `<br>`, `<br/>`, `<br />` outside inline code spans into `\n` so Markdown table
-    /// cells and prose using HTML line breaks wrap cleanly instead of displaying literal `<br>`.
     static func replacingHTMLBreaksOutsideCode(_ raw: String) -> String {
-        guard raw.utf8.contains(UInt8(ascii: "<")),
-              raw.range(of: "<br", options: .caseInsensitive) != nil,
-              let regex = htmlBreakRegex else { return raw }
-        let chars = Array(raw)
-        let n = chars.count
-        var out = ""
-        out.reserveCapacity(raw.count)
-        var chunkStart = 0
-        var i = 0
-
-        func flush(_ end: Int) {
-            guard end > chunkStart else { return }
-            let seg = String(chars[chunkStart..<end])
-            let range = NSRange(seg.startIndex..., in: seg)
-            out.append(regex.stringByReplacingMatches(in: seg, range: range, withTemplate: "\n"))
-        }
-
-        while i < n {
-            if chars[i] == "\\", i + 1 < n {
-                flush(i)
-                out.append(chars[i])
-                out.append(chars[i + 1])
-                i += 2
-                chunkStart = i
-                continue
-            }
-            if chars[i] == "`" {
-                flush(i)
-                var runEnd = i
-                while runEnd < n, chars[runEnd] == "`" { runEnd += 1 }
-                let len = runEnd - i
-                var scan = runEnd
-                var closeEnd: Int?
-                while scan < n {
-                    if chars[scan] == "`" {
-                        var end = scan
-                        while end < n, chars[end] == "`" { end += 1 }
-                        if end - scan == len { closeEnd = end; break }
-                        scan = end
-                    } else {
-                        scan += 1
-                    }
-                }
-                let stop = closeEnd ?? runEnd
-                out.append(contentsOf: chars[i..<stop])
-                i = stop
-                chunkStart = stop
-                continue
-            }
-            i += 1
-        }
-        flush(n)
-        return out
+        HCMarkdownInlineHTML.rewrite(raw, inTable: false)
     }
 
     /// Drops the flanking ZWSPs in one linear pass, keeping every run's attributes. Repeated

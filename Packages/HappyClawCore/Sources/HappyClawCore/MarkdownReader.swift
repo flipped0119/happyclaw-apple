@@ -7,6 +7,8 @@ public enum MarkdownBlock: Sendable, Equatable, Identifiable {
     case task(id: Int, checked: Bool, text: String)
     case numbered(id: Int, index: String, text: String)
     case blockquote(id: Int, text: String)
+    case alert(id: Int, kind: HCMarkdownAlertKind, text: String)
+    case details(id: Int, summary: String, body: String)
     case table(id: Int, headers: [String], rows: [[String]])
     case codeBlock(id: Int, language: String, code: String)
     case math(id: Int, source: String)
@@ -17,7 +19,8 @@ public enum MarkdownBlock: Sendable, Equatable, Identifiable {
     public var id: Int {
         switch self {
         case .heading(let id, _, _), .bullet(let id, _), .task(let id, _, _), .numbered(let id, _, _),
-             .blockquote(let id, _), .table(let id, _, _), .codeBlock(let id, _, _), .math(let id, _), .divider(let id), .paragraph(let id, _),
+             .blockquote(let id, _), .alert(let id, _, _), .details(let id, _, _), .table(let id, _, _),
+             .codeBlock(let id, _, _), .math(let id, _), .divider(let id), .paragraph(let id, _),
              .image(let id, _, _): return id
         }
     }
@@ -182,7 +185,7 @@ public enum MarkdownReader {
     /// Pandoc/KaTeX inline-math boundary rules: opening `$` cannot precede whitespace, closing `$`
     /// cannot follow whitespace or precede a digit (prevents currency false positives like `$100 to $200`).
     private static let inlineMathRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: #"(?<!\\)\$(?!\s)(?:[^$\n]|(?<=\\)\$)+(?<!\s)\$(?!\d)|\\\(.+?\\\)"#
+        pattern: #"(?<!\\)\$(?!\s)((?:[^$\n]|(?<=\\)\$)+)(?<!\s)\$(?!\d)|\\\((.+?)\\\)"#
     )
 
     public static func containsInlineMath(_ text: String) -> Bool {
@@ -191,8 +194,19 @@ public enum MarkdownReader {
         }
         let target = text.utf8.contains(UInt8(ascii: "`")) ? strippingInlineCodeSpans(text) : text
         guard hasInlineMathMarker(target) else { return false }
-        let range = NSRange(target.startIndex..<target.endIndex, in: target)
-        return regex.firstMatch(in: target, options: [], range: range) != nil
+        let ns = target as NSString
+        let range = NSRange(location: 0, length: ns.length)
+        for match in regex.matches(in: target, options: [], range: range) {
+            if match.range(at: 1).location != NSNotFound {
+                return true
+            }
+            let parenRange = match.range(at: 2)
+            if parenRange.location != NSNotFound,
+               !HCTeXProseGuard.isProse(ns.substring(with: parenRange)) {
+                return true
+            }
+        }
+        return false
     }
 
     /// Replaces balanced inline code spans (`` `...` ``) with spaces so shell variables like
@@ -262,6 +276,45 @@ public enum MarkdownReader {
         return false
     }
 
+    static func needsWholeDocumentPreprocess(_ content: String) -> Bool {
+        var prev: UInt8 = 0
+        for byte in content.utf8 {
+            if prev == UInt8(ascii: "["), byte == UInt8(ascii: "^") { return true }
+            if prev == UInt8(ascii: "]"), byte == UInt8(ascii: ":") { return true }
+            prev = byte
+        }
+        return false
+    }
+
+    static func parseFullSpans(_ content: String) -> (lines: [String], spans: [BlockSpan]) {
+        guard needsWholeDocumentPreprocess(content) else {
+            let lines = splitLines(content)
+            return (lines, parseSpans(lines, from: 0, firstID: 0))
+        }
+        let footnoteResult = HCMarkdownFootnotes.extract(content)
+        let resolvedText = HCMarkdownLinkDefinitions.resolve(footnoteResult.text)
+        let lines = splitLines(resolvedText)
+        var spans = parseSpans(lines, from: 0, firstID: 0)
+        if !footnoteResult.footnotes.isEmpty {
+            let sentinelLine = lines.count
+            spans.append(BlockSpan(
+                block: .divider(id: spans.count),
+                startLine: sentinelLine,
+                endLine: sentinelLine,
+                lastConsultedLine: sentinelLine
+            ))
+            for note in footnoteResult.footnotes {
+                spans.append(BlockSpan(
+                    block: .numbered(id: spans.count, index: String(note.number), text: note.body),
+                    startLine: sentinelLine,
+                    endLine: sentinelLine,
+                    lastConsultedLine: sentinelLine
+                ))
+            }
+        }
+        return (lines, spans)
+    }
+
     static let parsed = TextMemo<[MarkdownBlock]>()
     public static var cachedEntryCount: Int { parsed.count }
     public static func parse(_ content: String, cacheResult: Bool = true) -> [MarkdownBlock] {
@@ -270,8 +323,7 @@ public enum MarkdownReader {
     }
     private static func parseUncached(_ content: String) -> [MarkdownBlock] {
         HCPerf.measure(.markdownParse) {
-            let lines = splitLines(content)
-            return parseSpans(lines, from: 0, firstID: 0).map(\.block)
+            parseFullSpans(content).spans.map(\.block)
         }
     }
 
@@ -348,8 +400,9 @@ public enum MarkdownReader {
         func startsBlock(_ i: Int) -> Bool {
             let s = trimmed(i)
             return s.isEmpty || isAtxHeading(s) || s.hasPrefix(">") || openingFence(s) != nil
+                || HCMarkdownDetails.isOpeningLine(s)
                 || bulletBody(s) != nil
-                || s.hasPrefix("$$") || s.hasPrefix("\\[") || isDivider(s) || numbered(s) != nil
+                || s.hasPrefix("$$") || HCTeXProseGuard.opensBracketMath(s) || isDivider(s) || numbered(s) != nil
                 || isStandaloneImageLine(s) || (has(i + 1) && validTableHeaders(headerLine: s, separatorLine: trimmed(i + 1)) != nil)
         }
         func collectListContinuation(initial: String, markerIndent: Int) -> String {
@@ -383,7 +436,32 @@ public enum MarkdownReader {
                 if has(index) { index += 1 }
                 emit(.codeBlock(id: id, language: fence.language, code: code.joined(separator: "\n"))); continue
             }
-            if line.hasPrefix("$$") || line.hasPrefix("\\[") {
+            if HCMarkdownDetails.isOpeningLine(line) {
+                var collected: [String] = []
+                var depth = 0
+                var innerFence: (char: Character, count: Int)?
+                while has(index) {
+                    let currentRaw = raw(index)
+                    let currentTrimmed = currentRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    collected.append(currentRaw)
+                    index += 1
+                    if let fence = innerFence {
+                        if isClosingFence(currentTrimmed, char: fence.char, minCount: fence.count) {
+                            innerFence = nil
+                        }
+                        continue
+                    }
+                    if let opened = openingFence(currentTrimmed) {
+                        innerFence = (opened.char, opened.count)
+                        continue
+                    }
+                    depth += HCMarkdownDetails.depthDelta(in: currentRaw)
+                    if depth <= 0 { break }
+                }
+                let extracted = HCMarkdownDetails.extract(from: collected.joined(separator: "\n"))
+                emit(.details(id: id, summary: extracted.summary, body: extracted.body)); continue
+            }
+            if line.hasPrefix("$$") || HCTeXProseGuard.opensBracketMath(line) {
                 let isBracket = line.hasPrefix("\\[")
                 let closing = isBracket ? "\\]" : "$$"
                 if !isBracket && line.count > 4 && line.hasSuffix("$$") {
@@ -394,20 +472,28 @@ public enum MarkdownReader {
                     let source = raw(index); index += 1
                     emit(.math(id: id, source: source)); continue
                 }
-                if line.hasPrefix("$$") || line.hasPrefix("\\[") {
-                    var source = [raw(index)]
-                    var scan = index + 1
-                    var foundClosing = false
-                    while has(scan) {
-                        let next = trimmed(scan); source.append(raw(scan)); scan += 1
-                        if next.hasSuffix(closing) { foundClosing = true; break }
-                    }
-                    if foundClosing {
+                var source = [raw(index)]
+                var scan = index + 1
+                var foundClosing = false
+                while has(scan) {
+                    let next = trimmed(scan); source.append(raw(scan)); scan += 1
+                    if next.hasSuffix(closing) { foundClosing = true; break }
+                }
+                if foundClosing {
+                    let joined = source.joined(separator: "\n")
+                    let isEscapedProse: Bool = {
+                        guard isBracket else { return false }
+                        var inner = joined.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if inner.hasPrefix("\\[") { inner.removeFirst(2) }
+                        if inner.hasSuffix("\\]") { inner.removeLast(2) }
+                        return HCTeXProseGuard.isProse(inner)
+                    }()
+                    if !isEscapedProse {
                         index = scan
-                        emit(.math(id: id, source: source.joined(separator: "\n"))); continue
+                        emit(.math(id: id, source: joined)); continue
                     }
                 }
-                // Unclosed `$$` / `\[` mid-stream: render as plain paragraph so trailing lines never flicker.
+                // Unclosed `$$` / `\[` mid-stream or escaped prose: render as plain paragraph so trailing lines never flicker.
             }
             if isDivider(line) { index += 1; emit(.divider(id: id)); continue }
             if has(index + 1), let headers = validTableHeaders(headerLine: line, separatorLine: trimmed(index + 1)) {
@@ -423,7 +509,15 @@ public enum MarkdownReader {
                 while has(index), trimmed(index).hasPrefix(">") {
                     let text = String(trimmed(index).dropFirst()); quote.append(text.hasPrefix(" ") ? String(text.dropFirst()) : text); index += 1
                 }
-                emit(.blockquote(id: id, text: quote.joined(separator: "\n"))); continue
+                if let firstLine = quote.first, let alert = HCMarkdownAlerts.parseHeader(firstLine) {
+                    var bodyLines: [String] = []
+                    if !alert.remainder.isEmpty { bodyLines.append(alert.remainder) }
+                    bodyLines.append(contentsOf: quote.dropFirst())
+                    emit(.alert(id: id, kind: alert.kind, text: bodyLines.joined(separator: "\n")))
+                } else {
+                    emit(.blockquote(id: id, text: quote.joined(separator: "\n")))
+                }
+                continue
             }
             let hashes = line.prefix(while: { $0 == "#" }).count
             if (1...6).contains(hashes), line.dropFirst(hashes).hasPrefix(" ") || line.dropFirst(hashes).hasPrefix("\t") {

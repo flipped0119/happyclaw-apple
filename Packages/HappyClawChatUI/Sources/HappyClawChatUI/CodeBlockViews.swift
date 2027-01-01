@@ -7,21 +7,98 @@ import HappyClawFeatureSupport
 /// Pieces every code block draws, whole (`MarkdownCodeBlockView`) or as line chunks
 /// (`ChatCodeChunkView`), so a chunked block looks exactly like a whole one.
 
-/// Language label, an optional accessory (the "收起" of an expanded long block) and the copy
-/// button. `code` is read only when the button is pressed: a chunked block copies the whole
-/// block, which it assembles from its chunks on demand.
+/// Per-block line-wrap override stored in `ChatRowUIStateStore` (`nil` inherits `palette.wrapsCodeLines`).
+public enum HCCodeBlockWrapOverride: String, Sendable, Equatable {
+    case wrapped
+    case unwrapped
+}
+
+public enum HCCodeBlockWrapPolicy {
+    public static func statePart(for foldKey: String) -> String {
+        foldKey.isEmpty ? "code:wrap" : "\(foldKey)|wrap"
+    }
+
+    public static func effectiveWrap(override: HCCodeBlockWrapOverride?, globalDefault: Bool) -> Bool {
+        switch override {
+        case .wrapped: true
+        case .unwrapped: false
+        case nil: globalDefault
+        }
+    }
+
+    public static func toggledOverride(currentOverride: HCCodeBlockWrapOverride?, globalDefault: Bool) -> HCCodeBlockWrapOverride? {
+        let next = !effectiveWrap(override: currentOverride, globalDefault: globalDefault)
+        if next == globalDefault { return nil }
+        return next ? .wrapped : .unwrapped
+    }
+
+    @MainActor
+    public static func binding(
+        store: ChatRowUIStateStore?,
+        scope: String?,
+        foldKey: String,
+        globalDefault: Bool,
+        localOverride: Binding<HCCodeBlockWrapOverride?>
+    ) -> Binding<Bool> {
+        let part = statePart(for: foldKey)
+        if let store, let scope, !scope.isEmpty {
+            let key = ChatRowUIStateStore.key(scope: scope, part: part)
+            return Binding(
+                get: {
+                    let override = store.choiceValue(key).flatMap(HCCodeBlockWrapOverride.init(rawValue:))
+                    return effectiveWrap(override: override, globalDefault: globalDefault)
+                },
+                set: { newValue in
+                    let nextOverride: HCCodeBlockWrapOverride? = (newValue == globalDefault)
+                        ? nil
+                        : (newValue ? .wrapped : .unwrapped)
+                    store.setChoiceValue(key, nextOverride?.rawValue)
+                }
+            )
+        }
+        return Binding(
+            get: { effectiveWrap(override: localOverride.wrappedValue, globalDefault: globalDefault) },
+            set: { newValue in
+                localOverride.wrappedValue = (newValue == globalDefault)
+                    ? nil
+                    : (newValue ? .wrapped : .unwrapped)
+            }
+        )
+    }
+}
+
+/// Language label, optional accessory ("收起"), optional per-block wrap toggle, HTML preview, and
+/// native borderless copy button. `code` is read only on demand.
 public struct HCCodeBlockHeader<Accessory: View>: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     public let language: String
     public let code: () -> String
+    public var allowHTMLPreview: Bool = true
+    public var wrapsLines: Binding<Bool>? = nil
     @ViewBuilder public var accessory: () -> Accessory
     @State private var copied = false
+    @State private var showingHTMLPreview = false
 
-    public init(language: String, code: @escaping () -> String, @ViewBuilder accessory: @escaping () -> Accessory) {
+    public init(
+        language: String,
+        code: @escaping () -> String,
+        allowHTMLPreview: Bool = true,
+        wrapsLines: Binding<Bool>? = nil,
+        @ViewBuilder accessory: @escaping () -> Accessory
+    ) {
         self.language = language
         self.code = code
+        self.allowHTMLPreview = allowHTMLPreview
+        self.wrapsLines = wrapsLines
         self.accessory = accessory
+    }
+
+    private var canPreviewHTML: Bool {
+        guard allowHTMLPreview, HCHTMLSandboxPreviewPolicy.isPreviewableLanguage(language) else {
+            return false
+        }
+        return HCHTMLSandboxPreviewPolicy.isPreviewable(language: language, code: code())
     }
 
     public var body: some View {
@@ -29,15 +106,54 @@ public struct HCCodeBlockHeader<Accessory: View>: View {
             bar
             Divider().overlay(palette.border.opacity(0.45))
         }
+        .sheet(isPresented: $showingHTMLPreview) {
+            HCHTMLSandboxPreviewSheet(language: language, code: code())
+        }
     }
 
     private var bar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 4) {
             Text(language.isEmpty ? "code" : language)
                 .font(.caption2.weight(.semibold).monospaced())
                 .foregroundStyle(palette.textMuted)
-            Spacer()
+                .lineLimit(1)
+            Spacer(minLength: 4)
             accessory()
+            if let wrapsLines {
+                let isWrapped = wrapsLines.wrappedValue
+                Button {
+                    HCHaptics.selection()
+                    wrapsLines.wrappedValue.toggle()
+                } label: {
+                    Image(systemName: "arrow.turn.down.left")
+                        .hcScaledFont(size: 11, weight: isWrapped ? .semibold : .regular)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .tint(isWrapped ? palette.accent : palette.textSecondary)
+                .accessibilityLabel(isWrapped ? "取消自动换行" : "开启自动换行")
+                .help(isWrapped ? "取消自动换行" : "自动换行")
+            }
+            if canPreviewHTML {
+                Button {
+                    HCHaptics.light()
+                    showingHTMLPreview = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "eye")
+                            .hcScaledFont(size: 10, weight: .semibold)
+                        Text("预览")
+                            .font(.caption2.weight(.medium))
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .tint(palette.textSecondary)
+                .accessibilityLabel("预览 \(language.uppercased()) 内容")
+            }
             Button {
                 HCClipboard.copy(code())
                 HCHaptics.success()
@@ -69,8 +185,8 @@ public struct HCCodeBlockHeader<Accessory: View>: View {
 }
 
 extension HCCodeBlockHeader where Accessory == EmptyView {
-    public init(language: String, code: @escaping () -> String) {
-        self.init(language: language, code: code) { EmptyView() }
+    public init(language: String, code: @escaping () -> String, allowHTMLPreview: Bool = true, wrapsLines: Binding<Bool>? = nil) {
+        self.init(language: language, code: code, allowHTMLPreview: allowHTMLPreview, wrapsLines: wrapsLines) { EmptyView() }
     }
 }
 
@@ -100,18 +216,21 @@ public struct HCHighlightedCodeText: View, Equatable {
     public var deferHighlighting = false
     /// Off for the sealed chunks of a streaming block, like the rest of a streaming reply.
     public var selectable = true
+    /// Optional per-block wrap override (`nil` inherits `palette.wrapsCodeLines`).
+    public var wrapsLines: Bool? = nil
     @State private var localHighlight: HighlightedCode?
 
-    public init(code: String, language: String, deferHighlighting: Bool = false, selectable: Bool = true) {
+    public init(code: String, language: String, deferHighlighting: Bool = false, selectable: Bool = true, wrapsLines: Bool? = nil) {
         self.code = code
         self.language = language
         self.deferHighlighting = deferHighlighting
         self.selectable = selectable
+        self.wrapsLines = wrapsLines
     }
 
     public nonisolated static func == (lhs: HCHighlightedCodeText, rhs: HCHighlightedCodeText) -> Bool {
         lhs.code == rhs.code && lhs.language == rhs.language && lhs.deferHighlighting == rhs.deferHighlighting
-            && lhs.selectable == rhs.selectable
+            && lhs.selectable == rhs.selectable && lhs.wrapsLines == rhs.wrapsLines
     }
 
     public var body: some View {
@@ -153,7 +272,7 @@ extension HCHighlightedCodeText {
             HCNativeAttributedText(
                 text: HCNativeCode.text(shown, code: code, font: font, color: UIColor(palette.textPrimary)),
                 key: HCNativeCode.key(code: code, highlighted: shown != nil, font: font),
-                wraps: palette.wrapsCodeLines
+                wraps: wrapsLines ?? palette.wrapsCodeLines
             )
         } else {
             swiftUICodeText(shown)

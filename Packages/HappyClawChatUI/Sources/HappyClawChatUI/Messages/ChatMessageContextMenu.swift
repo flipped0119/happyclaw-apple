@@ -278,9 +278,13 @@ public struct ChatMessageContextMenuProvider: Equatable {
                         }
                     }
                 }
-            case let .blockquote(_, text):
+            case let .blockquote(_, text), let .alert(_, _, text):
                 if text.contains("![") {
                     collectInlineImagePaths(in: MarkdownReader.parse(text, cacheResult: false), depth: depth + 1, into: &out)
+                }
+            case let .details(_, _, body):
+                if body.contains("![") {
+                    collectInlineImagePaths(in: MarkdownReader.parse(body, cacheResult: false), depth: depth + 1, into: &out)
                 }
             default:
                 break

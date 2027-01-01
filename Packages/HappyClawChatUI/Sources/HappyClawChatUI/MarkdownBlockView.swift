@@ -115,12 +115,14 @@ public struct MarkdownProseText: View {
                     if !HCMarkdownTablePolicy.hasRenderableColumns(headers: headers, rows: rows) {
                         NativeMarkdownTable(headers: headers, rows: rows, exportMode: false)
                     } else if MarkdownImageExtractor.containsImage(in: headers, rows: rows) {
-                        NativeMarkdownTable(headers: headers, rows: rows, exportMode: false)
+                        HCMarkdownExpandableTableContainer(headers: headers, rows: rows) {
+                            NativeMarkdownTable(headers: headers, rows: rows, exportMode: false)
+                        }
                     } else {
                         // A wide table scrolls sideways itself: swipe-to-quote must leave drags on it alone.
-                        ScrollView(.horizontal) { HCNativeTable(headers: headers, rows: rows) }
-                            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                            .hcExcludedFromSwipeToQuote()
+                        HCMarkdownExpandableTableContainer(headers: headers, rows: rows) {
+                            HCNativeScrollableTable(headers: headers, rows: rows)
+                        }
                     }
                 case let .block(block):
                     MarkdownBlockView(
@@ -371,12 +373,38 @@ public struct MarkdownBlockView: View, Equatable {
                     .fill(palette.surface.opacity(0.6))
             )
             .hcProseMeasure(enabled: !exportMode)
+        case .alert(let id, let kind, let text):
+            HCMarkdownAlertBlockView(
+                blockID: id,
+                kind: kind,
+                text: text,
+                allowSelection: allowSelection,
+                browserURL: browserURL,
+                exportMode: exportMode,
+                isStreaming: isStreaming,
+                foldPart: foldPart,
+                quoteDepth: quoteDepth
+            )
+        case .details(let id, let summary, let body):
+            HCMarkdownDetailsBlockView(
+                blockID: id,
+                summary: summary,
+                bodyText: body,
+                allowSelection: allowSelection,
+                browserURL: browserURL,
+                exportMode: exportMode,
+                isStreaming: isStreaming,
+                foldPart: foldPart,
+                quoteDepth: quoteDepth
+            )
         case .table(_, let headers, let rows):
-            if allowSelection && !exportMode {
-                NativeMarkdownTable(headers: headers, rows: rows, exportMode: exportMode)
-                    .textSelection(.enabled)
-            } else {
-                NativeMarkdownTable(headers: headers, rows: rows, exportMode: exportMode)
+            HCMarkdownExpandableTableContainer(headers: headers, rows: rows, allowFullscreen: !exportMode) {
+                if allowSelection && !exportMode {
+                    NativeMarkdownTable(headers: headers, rows: rows, exportMode: exportMode)
+                        .textSelection(.enabled)
+                } else {
+                    NativeMarkdownTable(headers: headers, rows: rows, exportMode: exportMode)
+                }
             }
         case .codeBlock(_, let language, let code):
             if exportMode {
@@ -554,6 +582,7 @@ public struct MarkdownCodeBlockView: View {
     /// `ChatRowUIStateStore` part key of this block's fold state.
     public var foldKey: String = ""
     @State private var localExpanded = false
+    @State private var localWrapOverride: HCCodeBlockWrapOverride? = nil
     /// Created only while streaming (settled blocks allocate nothing).
     @State private var streamingChunks: HCStreamingCodeChunks?
     /// The block's top in its row, written as it moves (no re-render), read by a fold.
@@ -565,6 +594,16 @@ public struct MarkdownCodeBlockView: View {
     }
 
     private var isDiffBlock: Bool { HCDiffCodeText.isDiff(language) }
+
+    private var wrapsLinesBinding: Binding<Bool> {
+        HCCodeBlockWrapPolicy.binding(
+            store: rowUI,
+            scope: rowScope,
+            foldKey: foldKey,
+            globalDefault: palette.wrapsCodeLines,
+            localOverride: $localWrapOverride
+        )
+    }
 
     private var expanded: Binding<Bool> {
         let code = code
@@ -586,21 +625,29 @@ public struct MarkdownCodeBlockView: View {
         let lineCount = isStreaming ? 0 : code.utf8.reduce(1) { $1 == UInt8(ascii: "\n") ? $0 + 1 : $0 }
         let foldable = Self.folds(lineCount: lineCount, isStreaming: isStreaming, exportMode: exportMode)
         let collapsed = foldable && !expanded.wrappedValue
+        let wrapBinding = wrapsLinesBinding
+        let effectiveWraps = wrapBinding.wrappedValue
         VStack(alignment: .leading, spacing: 0) {
-            HCCodeBlockHeader(language: language, code: { code }, accessory: {
-                if foldable, !collapsed {
-                    HCCodeFoldButton(totalLines: lineCount, isExpanded: true, compact: true) { toggle(expanding: false) }
+            HCCodeBlockHeader(
+                language: language,
+                code: { code },
+                allowHTMLPreview: !isStreaming && !exportMode,
+                wrapsLines: (!isStreaming && !exportMode) ? wrapBinding : nil,
+                accessory: {
+                    if foldable, !collapsed {
+                        HCCodeFoldButton(totalLines: lineCount, isExpanded: true, compact: true) { toggle(expanding: false) }
+                    }
                 }
-            })
+            )
 
-            if palette.wrapsCodeLines {
-                codeBodyView(collapsed: collapsed)
+            if effectiveWraps {
+                codeBodyView(collapsed: collapsed, wrapsLines: true)
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .overlay(alignment: .bottom) { if collapsed { HCCodeFade() } }
             } else {
                 ScrollView(.horizontal) {
-                    codeBodyView(collapsed: collapsed)
+                    codeBodyView(collapsed: collapsed, wrapsLines: false)
                         .padding(12)
                         .fixedSize(horizontal: true, vertical: false)
                 }
@@ -643,7 +690,7 @@ public struct MarkdownCodeBlockView: View {
     }
 
     @ViewBuilder
-    private func codeBodyView(collapsed: Bool) -> some View {
+    private func codeBodyView(collapsed: Bool, wrapsLines: Bool) -> some View {
         if isDiffBlock {
             HCDiffCodeText(code: collapsed ? String(HCCodeFold.prefix(code, lines: HCCodeFold.collapsedLines)) : code)
         } else if isStreaming {
@@ -655,7 +702,7 @@ public struct MarkdownCodeBlockView: View {
                 ForEach(chunks.sealed.indices, id: \.self) { index in
                     // Sealed text never changes: equal inputs skip the body and keep its layout.
                     // Highlighted now, so the settled reply finds its chunks in the cache.
-                    HCHighlightedCodeText(code: chunks.sealed[index], language: language, selectable: false).equatable()
+                    HCHighlightedCodeText(code: chunks.sealed[index], language: language, selectable: false, wrapsLines: wrapsLines).equatable()
                 }
                 if !chunks.tail.isEmpty || chunks.sealed.isEmpty {
                     Text(chunks.tail)
@@ -667,7 +714,7 @@ public struct MarkdownCodeBlockView: View {
             // Collapsed: the first source lines (wrapped or not), not the first visual lines.
             HCHighlightedCodeText(
                 code: collapsed ? String(HCCodeFold.prefix(code, lines: HCCodeFold.collapsedLines)) : code,
-                language: language, deferHighlighting: deferHighlighting
+                language: language, deferHighlighting: deferHighlighting, wrapsLines: wrapsLines
             )
         }
     }

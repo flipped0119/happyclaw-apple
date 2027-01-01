@@ -117,4 +117,75 @@ struct MarkdownTableHardeningTests {
         #expect(HCMarkdownTablePolicy.sanitizedWidth(-.infinity) == nil)
         #expect(HCMarkdownTablePolicy.sanitizedWidth(320) == 320)
     }
+
+    @Test("Quantized available width ignores invalid values and rounds down to 8pt buckets")
+    func quantizedAvailableWidthGuardsJitter() {
+        #expect(HCMarkdownTablePolicy.quantizedAvailableWidth(0) == nil)
+        #expect(HCMarkdownTablePolicy.quantizedAvailableWidth(-40) == nil)
+        #expect(HCMarkdownTablePolicy.quantizedAvailableWidth(.nan) == nil)
+        #expect(HCMarkdownTablePolicy.quantizedAvailableWidth(.infinity) == nil)
+        #expect(HCMarkdownTablePolicy.quantizedAvailableWidth(760) == 760)
+        #expect(HCMarkdownTablePolicy.quantizedAvailableWidth(763.7) == 760)
+        #expect(HCMarkdownTablePolicy.quantizedAvailableWidth(393) == 392)
+    }
+
+    @Test("Alma water-level columnWidths fills wide column, keeps short tables tight, and preserves narrowestCap horizontal scroll")
+    func waterLevelColumnWidthsAllocation() {
+        // Wide single long column on 760pt iPad reading column: short cols stay exact, long col takes remaining room
+        let wideThreeCol = HCMarkdownTablePolicy.columnWidths(
+            naturalWidths: [88, 190, 950],
+            availableWidth: 760,
+            narrowestCap: 120
+        )
+        #expect(wideThreeCol == [88, 190, 482])
+        #expect(wideThreeCol.reduce(0, +) == 760)
+
+        // Two long columns share leftover space evenly after short column takes its natural width
+        let twoLongCols = HCMarkdownTablePolicy.columnWidths(
+            naturalWidths: [88, 500, 600],
+            availableWidth: 760,
+            narrowestCap: 120
+        )
+        #expect(twoLongCols == [88, 336, 336])
+        #expect(twoLongCols.reduce(0, +) == 760)
+
+        // All-short table does NOT stretch apart to fill 760pt
+        let allShort = HCMarkdownTablePolicy.columnWidths(
+            naturalWidths: [88, 120, 140],
+            availableWidth: 760,
+            narrowestCap: 120
+        )
+        #expect(allShort == [88, 120, 140])
+
+        // Many wide columns on compact 360pt screen hit narrowestCap floor (120pt) so table scrolls horizontally
+        let manyCols = HCMarkdownTablePolicy.columnWidths(
+            naturalWidths: [150, 180, 200, 220, 240, 260, 280],
+            availableWidth: 360,
+            narrowestCap: 120
+        )
+        #expect(manyCols == Array(repeating: CGFloat(120), count: 7))
+        #expect(manyCols.reduce(0, +) > 360)
+
+        // Mixed many-column table keeps naturally short columns (< 120pt) at natural widths and caps wide ones at 120pt
+        let mixedMany = HCMarkdownTablePolicy.columnWidths(
+            naturalWidths: [88, 95, 300, 300, 300, 300],
+            availableWidth: 360,
+            narrowestCap: 120
+        )
+        #expect(mixedMany == [88, 95, 120, 120, 120, 120])
+
+        // Nil / invalid availableWidth falls back to 260pt clamp; invalid natural widths fall back to 88pt minimum
+        let unmeasured = HCMarkdownTablePolicy.columnWidths(
+            naturalWidths: [88, 950],
+            availableWidth: nil
+        )
+        #expect(unmeasured == [88, 260])
+
+        let invalidAvailable = HCMarkdownTablePolicy.columnWidths(
+            naturalWidths: [.nan, -5, 400],
+            availableWidth: .nan
+        )
+        #expect(invalidAvailable == [88, 88, 260])
+        #expect(HCMarkdownTablePolicy.columnWidths(naturalWidths: [], availableWidth: 760).isEmpty)
+    }
 }

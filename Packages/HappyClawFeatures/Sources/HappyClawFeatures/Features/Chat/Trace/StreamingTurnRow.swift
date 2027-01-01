@@ -271,6 +271,7 @@ struct StreamingTurnRow: View {
                             : ""
                         StreamingThinkingCard(
                             isRunning: isThinkingActive,
+                            hasAnswerText: !reducer.partialText.isEmpty,
                             totalDurationMs: reducer.totalThinkingDurationMs,
                             activeThinkingStartedAt: activeThinkingStep.map { Date(timeIntervalSince1970: $0.at / 1000.0) } ?? reducer.runStartedAt,
                             summaryTitle: reducer.latestThinkingTitle,
@@ -386,19 +387,20 @@ private struct EquatableWorkflowRunsLeaf: View, Equatable {
     }
 }
 
-/// Equatable live thinking card.
+/// Equatable live thinking disclosure.
 ///
-/// While collapsed, only receives a bounded preview (`collapsedThinkingText`), so once the preview
-/// fills `collapsedThinkingLines` later `thinking_delta` chunks produce identical props and skip
-/// `body` (and CoreText re-layout) completely. While expanded, `StreamingThinkingExpandedText`
-/// reads the full text directly from the active session's `LiveTurnCell`.
+/// While thinking is active and no answer text has begun (and the reader has not manually toggled),
+/// shows a faint 2–3 line top-faded live tail preview beneath the frameless `思考中 · Ns ⌄` header,
+/// smoothly paced by `StreamRevealDriver` + `HCStreamPacer`. Once answer text starts or thinking
+/// settles, it automatically folds back to a single frameless line (`思考了 Ns ⌄`).
 private struct StreamingThinkingCard: View, Equatable {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatRowPin) private var rowPin
-    @State private var expandFullThinking = false
+    @State private var manualOverride: HCThinkingManualOverride? = nil
 
     let isRunning: Bool
+    let hasAnswerText: Bool
     let totalDurationMs: Int?
     let activeThinkingStartedAt: Date?
     let summaryTitle: String?
@@ -408,6 +410,7 @@ private struct StreamingThinkingCard: View, Equatable {
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.isRunning == rhs.isRunning
+            && lhs.hasAnswerText == rhs.hasAnswerText
             && lhs.totalDurationMs == rhs.totalDurationMs
             && lhs.activeThinkingStartedAt == rhs.activeThinkingStartedAt
             && lhs.summaryTitle == rhs.summaryTitle
@@ -416,13 +419,28 @@ private struct StreamingThinkingCard: View, Equatable {
             && lhs.sessionKey == rhs.sessionKey
     }
 
+    private var displayMode: HCThinkingDisplayMode {
+        HCThinkingDisclosurePolicy.resolveMode(
+            isThinkingActive: isRunning,
+            hasThinkingText: hasText,
+            hasAnswerText: hasAnswerText,
+            manualOverride: manualOverride
+        )
+    }
+
+    private func toggleDisclosure() {
+        rowPin?.hold()
+        withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
+            manualOverride = HCThinkingDisclosurePolicy.nextOverride(afterTapping: displayMode)
+        }
+    }
+
     var body: some View {
+        let mode = displayMode
+        let isExpanded = mode == .expanded
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                rowPin?.hold()
-                withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
-                    expandFullThinking.toggle()
-                }
+                toggleDisclosure()
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "brain.head.profile")
@@ -431,7 +449,7 @@ private struct StreamingThinkingCard: View, Equatable {
                     if isRunning {
                         HCElapsedTimerLabel(startedAt: activeThinkingStartedAt ?? Date(), prefix: "思考中")
                     } else if let ms = totalDurationMs, ms > 0 {
-                        Text("已思考 \(formatDuration(ms))")
+                        Text("思考了 \(formatDuration(ms))")
                             .font(ChatTraceStyle.caption.weight(.medium).monospacedDigit())
                             .foregroundStyle(palette.textSecondary)
                     } else {
@@ -440,7 +458,7 @@ private struct StreamingThinkingCard: View, Equatable {
                             .foregroundStyle(palette.textSecondary)
                     }
 
-                    if let title = summaryTitle, !expandFullThinking {
+                    if let title = summaryTitle, !isExpanded {
                         Text("· \(title)")
                             .font(ChatTraceStyle.caption2)
                             .foregroundStyle(palette.textMuted)
@@ -451,7 +469,7 @@ private struct StreamingThinkingCard: View, Equatable {
                         Image(systemName: "chevron.down")
                             .hcScaledFont(size: 10, weight: .semibold)
                             .foregroundStyle(palette.textMuted)
-                            .rotationEffect(.degrees(expandFullThinking ? 180 : 0))
+                            .rotationEffect(.degrees(isExpanded ? 180 : 0))
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -459,12 +477,34 @@ private struct StreamingThinkingCard: View, Equatable {
             }
             .buttonStyle(.plain)
 
-            if expandFullThinking, hasText {
-                StreamingThinkingExpandedText(sessionKey: sessionKey, fallbackText: collapsedText)
-                    .chatTraceQuoteBar(highlighted: isRunning)
+            switch mode {
+            case .collapsed:
+                EmptyView()
+            case .tailPreview:
+                StreamingThinkingLiveBody(
+                    sessionKey: sessionKey,
+                    fallbackText: collapsedText,
+                    isRunning: isRunning,
+                    isTailPreview: true
+                )
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    toggleDisclosure()
+                }
+                .transition(.opacity)
+            case .expanded:
+                StreamingThinkingLiveBody(
+                    sessionKey: sessionKey,
+                    fallbackText: collapsedText,
+                    isRunning: isRunning,
+                    isTailPreview: false
+                )
+                .chatTraceQuoteBar(highlighted: isRunning)
+                .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .animation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion), value: mode)
     }
 
     private func formatDuration(_ ms: Int) -> String {
@@ -479,24 +519,75 @@ private struct StreamingThinkingCard: View, Equatable {
     }
 }
 
-/// Reads full thinking text from the session's `LiveTurnCell` only while the thinking card is expanded.
-private struct StreamingThinkingExpandedText: View {
-    @Environment(SceneSession.self) private var scene
+/// Reads full thinking text from the session's `LiveTurnCell` only while in tail-preview or
+/// expanded mode, pacing updates smoothly through `StreamRevealDriver` + `HCStreamPacer`.
+private struct StreamingThinkingLiveBody: View {
+    @Environment(SceneSession.self) private var scene: SceneSession?
     @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let sessionKey: String?
     let fallbackText: String
+    let isRunning: Bool
+    let isTailPreview: Bool
+    @State private var driver = StreamRevealDriver()
+    @State private var hasSyncedDriver = false
+
+    private var sourceText: String {
+        if let key = sessionKey, let scene {
+            return scene.store.sharedData.liveTurnCell(for: key).reducer.combinedThinkingText
+        }
+        return fallbackText
+    }
 
     var body: some View {
-        let fullText: String = {
-            if let key = sessionKey {
-                return scene.store.sharedData.liveTurnCell(for: key).reducer.combinedThinkingText
+        let fullText = sourceText
+        let revealed = hasSyncedDriver ? driver.shown : fullText
+        Group {
+            if isTailPreview {
+                let tail = HCThinkingDisclosurePolicy.tailPreviewText(from: revealed)
+                if !tail.isEmpty {
+                    Text(tail)
+                        .font(ChatTraceStyle.caption2)
+                        .foregroundStyle(palette.textMuted.opacity(0.74))
+                        .lineSpacing(2.5)
+                        .lineLimit(HCThinkingDisclosurePolicy.tailPreviewMaxLines)
+                        .truncationMode(.head)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, 18)
+                        .padding(.bottom, 4)
+                        .mask(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .black.opacity(0.22), location: 0.0),
+                                    .init(color: .black, location: 0.38),
+                                    .init(color: .black, location: 1.0),
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                }
+            } else {
+                Text(revealed)
+                    .font(ChatTraceStyle.caption)
+                    .foregroundStyle(palette.textSecondary)
+                    .lineSpacing(3.5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            return fallbackText
-        }()
-        Text(fullText)
-            .font(ChatTraceStyle.caption)
-            .foregroundStyle(palette.textSecondary)
-            .lineSpacing(3.5)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .onChange(of: fullText, initial: true) { _, newValue in
+            hasSyncedDriver = true
+            driver.receive(newValue, revealing: isRunning && !reduceMotion)
+        }
+        .onChange(of: isRunning) { _, running in
+            if !running { driver.finish() }
+        }
+        .onChange(of: reduceMotion) { _, reduce in
+            if reduce { driver.finish() }
+        }
+        .onDisappear {
+            driver.stop()
+        }
     }
 }

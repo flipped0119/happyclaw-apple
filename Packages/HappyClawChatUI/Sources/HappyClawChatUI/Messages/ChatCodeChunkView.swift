@@ -32,6 +32,7 @@ public struct ChatCodeChunkView: View {
         self.code = code
     }
     @State private var localExpanded = false
+    @State private var localWrapOverride: HCCodeBlockWrapOverride? = nil
     @State private var localScroll = ChatRowUIStateStore.CodeScroll()
     @AccessibilityFocusState private var toggleFocused: Bool
 
@@ -40,6 +41,16 @@ public struct ChatCodeChunkView: View {
     private var stateScope: String { rowScope ?? messageId }
     private var foldKey: String { HCCodeFold.stateKey(chunkedBlock: chunk.block) }
     private var stateKey: String { ChatRowUIStateStore.key(scope: stateScope, part: foldKey) }
+
+    private var wrapsLinesBinding: Binding<Bool> {
+        HCCodeBlockWrapPolicy.binding(
+            store: rowUI,
+            scope: stateScope,
+            foldKey: foldKey,
+            globalDefault: palette.wrapsCodeLines,
+            localOverride: $localWrapOverride
+        )
+    }
 
     private var expanded: Binding<Bool> {
         let (messageId, stateScope, content, chunk, code) = (messageId, stateScope, content, chunk, code)
@@ -51,18 +62,20 @@ public struct ChatCodeChunkView: View {
 
     public var body: some View {
         let layout = Self.layout(chunk, collapsed: !expanded.wrappedValue)
+        let wrapBinding = wrapsLinesBinding
+        let effectiveWraps = wrapBinding.wrappedValue
         VStack(alignment: .leading, spacing: 0) {
             if chunk.isFirst {
                 HCCodeBlockHeader(language: chunk.language, code: { [messageId, content, chunk, code] in
                     HCAnswerParts.code(ofBlock: chunk.block, in: HCAnswerParts.cached(id: messageId, content: content)) ?? code
-                }, accessory: {
+                }, wrapsLines: wrapBinding, accessory: {
                     if layout.headerCollapse {
                         HCCodeFoldButton(totalLines: chunk.totalLines, isExpanded: true, compact: true) { toggle(expanding: false) }
                             .accessibilityFocused($toggleFocused)
                     }
                 })
             }
-            codeBody(collapsed: layout.cutsLines)
+            codeBody(collapsed: layout.cutsLines, wrapsLines: effectiveWraps)
                 .padding(.top, chunk.isFirst ? HCCodeBlockMetrics.padding : isDiff ? HCCodeBlockMetrics.diffRunSpacing : 0)
                 .padding(.bottom, layout.isBottom ? HCCodeBlockMetrics.padding : 0)
                 .overlay(alignment: .bottom) { if layout.cutsLines { HCCodeFade() } }
@@ -127,21 +140,21 @@ public struct ChatCodeChunkView: View {
     private var isDiff: Bool { HCDiffCodeText.isDiff(chunk.language) }
 
     @ViewBuilder
-    private func codeBody(collapsed: Bool) -> some View {
+    private func codeBody(collapsed: Bool, wrapsLines: Bool) -> some View {
         if isDiff {
             // Diff lines keep their red/green runs; a run cut by a chunk edge continues below.
-            lines(HCDiffCodeText(code: collapsed ? String(HCCodeFold.prefix(code, lines: HCCodeFold.collapsedLines)) : code).equatable())
+            lines(HCDiffCodeText(code: collapsed ? String(HCCodeFold.prefix(code, lines: HCCodeFold.collapsedLines)) : code).equatable(), wrapsLines: wrapsLines)
         } else {
             // Collapsed: the first source lines (wrapped or not), not the first visual lines.
             let shown = collapsed ? String(HCCodeFold.prefix(code, lines: HCCodeFold.collapsedLines)) : code
-            lines(HCHighlightedCodeText(code: shown, language: chunk.language).equatable())
+            lines(HCHighlightedCodeText(code: shown, language: chunk.language, wrapsLines: wrapsLines).equatable(), wrapsLines: wrapsLines)
         }
     }
 
     /// Wrapped to the column, or scrolled sideways together with the block's other chunks.
     @ViewBuilder
-    private func lines(_ text: some View) -> some View {
-        if palette.wrapsCodeLines {
+    private func lines(_ text: some View, wrapsLines: Bool) -> some View {
+        if wrapsLines {
             text
                 .padding(.horizontal, HCCodeBlockMetrics.padding)
                 .frame(maxWidth: .infinity, alignment: .leading)

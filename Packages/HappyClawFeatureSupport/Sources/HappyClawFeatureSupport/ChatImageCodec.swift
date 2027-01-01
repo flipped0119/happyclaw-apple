@@ -4,6 +4,9 @@ import HappyClawKit
 import ImageIO
 import SwiftUI
 import HappyClawSession
+#if canImport(UIKit)
+import UIKit
+#endif
 
 // MARK: - Bounded Image Decode Cache (Prevents Repeated Main-Thread Decoding & Jetsam OOM)
 
@@ -14,6 +17,30 @@ public final class ChatImageMemoryCache: @unchecked Sendable {
         cache.countLimit = 80; cache.totalCostLimit = 48 * 1024 * 1024
         return cache
     }()
+    #if canImport(UIKit)
+    private var memoryWarningObserver: NSObjectProtocol?
+    #endif
+
+    public init() {
+        #if canImport(UIKit)
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.removeAll()
+        }
+        #endif
+    }
+
+    deinit {
+        #if canImport(UIKit)
+        if let observer = memoryWarningObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        #endif
+    }
+
     public func image(forKey key: String) -> CGImage? { cache.object(forKey: key as NSString) }
     public func store(_ image: CGImage, forKey key: String, byteCost: Int) {
         cache.setObject(image, forKey: key as NSString, cost: max(1, byteCost))

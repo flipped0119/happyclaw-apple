@@ -3,6 +3,9 @@ import Foundation
 import HappyClawCore
 import HappyClawKit
 import HappyClawSession
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Account-scoped loader and bounded byte cache for images referenced from Markdown
 /// (owned by `AccountSession`, so cached bytes never outlive or cross accounts).
@@ -15,6 +18,9 @@ public final class MarkdownImageStore {
     private let remoteFetcher: RemoteFetcher
     private let workspaceFetcher: WorkspaceFetcher
     private let now: @MainActor () -> Date
+    #if canImport(UIKit)
+    private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
+    #endif
 
     /// Fetchers are injectable so sharing, cancellation and caching are testable without a network.
     public init(
@@ -38,6 +44,25 @@ public final class MarkdownImageStore {
         self.remoteFetcher = remoteFetcher
         self.workspaceFetcher = workspaceFetcher
         self.now = now
+        #if canImport(UIKit)
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.clearMemoryCaches()
+            }
+        }
+        #endif
+    }
+
+    deinit {
+        #if canImport(UIKit)
+        if let observer = memoryWarningObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        #endif
     }
 
     public struct CachedDownloadResult: Sendable, Equatable {
@@ -163,6 +188,15 @@ public final class MarkdownImageStore {
 
     public func cachedData(forKey key: String) -> Data? { cache.object(forKey: key as NSString) as Data? }
 
+    /// Evicts in-memory raw bytes and decoded bitmaps under OS memory pressure while keeping
+    /// lightweight `pixelSizes` hints and active in-flight downloads intact.
+    public func clearMemoryCaches() {
+        cache.removeAllObjects()
+        decodedCache.removeAllObjects()
+        workspaceFetchedAt.removeAll()
+        decodedKeysByFingerprint.removeAll()
+    }
+
     /// Clears all in-memory bytes, decoded bitmaps, size hints, and in-flight downloads
     /// (called on server-side user-ID recreation so a replacement user never sees prior bytes).
     public func resetAll() {
@@ -175,11 +209,8 @@ public final class MarkdownImageStore {
                 continuation.resume(returning: nil)
             }
         }
-        cache.removeAllObjects()
-        decodedCache.removeAllObjects()
-        workspaceFetchedAt.removeAll()
+        clearMemoryCaches()
         pixelSizes.removeAll()
-        decodedKeysByFingerprint.removeAll()
     }
 
     /// Delegate for one anonymous remote fetch: appends body chunks as they arrive, cancels the

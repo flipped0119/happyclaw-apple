@@ -278,9 +278,11 @@ public enum HCLaTeXMathFormatter {
                 return
             }
             let fullRange = match.range
-            let innerRange = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
+            let isDollarMatch = match.range(at: 1).location != NSNotFound
+            let innerRange = isDollarMatch ? match.range(at: 1) : match.range(at: 2)
             let raw = ns.substring(with: fullRange)
             let inner = innerRange.location != NSNotFound ? ns.substring(with: innerRange) : raw
+            if !isDollarMatch, HCTeXProseGuard.isProse(inner) { return }
             guard canFormat(inner) else { return }
             let innerBytes = inner.utf8.count
             guard innerBytes <= remainingBytes else {

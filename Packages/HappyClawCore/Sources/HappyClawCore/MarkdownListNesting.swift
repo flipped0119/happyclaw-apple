@@ -14,12 +14,12 @@ extension MarkdownReader {
     /// `parse(content)`.
     public static func listDepths(_ content: String, cacheResult: Bool = true) -> [Int: Int] {
         guard cacheResult else {
-            let lines = splitLines(content)
-            return listDepths(lines: lines, spans: parseSpans(lines, from: 0, firstID: 0))
+            let parsed = parseFullSpans(content)
+            return listDepths(lines: parsed.lines, spans: parsed.spans)
         }
         return listDepthsCache.value(for: content) {
-            let lines = splitLines(content)
-            return listDepths(lines: lines, spans: parseSpans(lines, from: 0, firstID: 0))
+            let parsed = parseFullSpans(content)
+            return listDepths(lines: parsed.lines, spans: parsed.spans)
         }
     }
 

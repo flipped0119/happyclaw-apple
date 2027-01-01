@@ -513,7 +513,12 @@ struct GlassChatComposer: View {
             ComposerPageEditor(
                 text: Binding(
                     get: { scene.composerText },
-                    set: { scene.composerText = $0 }
+                    set: { newValue in
+                        if scene.composerText != newValue {
+                            HCStreamPacer.noteTyping()
+                            scene.composerText = newValue
+                        }
+                    }
                 ),
                 placeholder: HCComposerPlaceholder.text(streaming: runState.running, steer: scene.composerFollowUpMode == .steer),
                 canSend: (!scene.composerDraftBoundaries.isEmpty || !scene.composerAttachments.isEmpty || !scene.composerPastedBlocks.isEmpty) && !scene.isSending,

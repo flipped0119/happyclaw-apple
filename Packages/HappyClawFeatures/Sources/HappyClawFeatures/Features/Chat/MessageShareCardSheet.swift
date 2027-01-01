@@ -340,7 +340,8 @@ extension HCMessageShareCardSheet {
             let raw: String
             switch block {
             case .heading(_, _, let text), .paragraph(_, let text), .bullet(_, let text),
-                 .numbered(_, _, let text), .task(_, _, let text), .blockquote(_, let text): raw = text
+                 .numbered(_, _, let text), .task(_, _, let text), .blockquote(_, let text), .alert(_, _, let text): raw = text
+            case .details(_, let summary, let body): raw = summary.isEmpty ? body : "\(summary) \(body)"
             case .table(_, let headers, _): raw = headers.joined(separator: " ")
             case .codeBlock(_, _, let code): raw = code
             case .math(_, let source): raw = source
