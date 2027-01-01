@@ -241,4 +241,40 @@ public enum HCDuoAdaptiveLayoutPolicy: Equatable, Sendable {
     ) -> String? {
         feedTargetWorkspaceJid ?? sceneSelectedWorkspaceJid ?? storeSelectedWorkspaceJid ?? firstWorkspaceJid
     }
+
+    // MARK: - iPhone Duo Hinge & Book Posture
+
+    public static func isBookPosture(
+        posture: HCDuoWindowPosture,
+        hingeState: HCDuoHingeState,
+        forcedBookOverride: Bool = HCDuoFoldPosturePolicy.isForcedBookModeEnabled()
+    ) -> Bool {
+        HCDuoFoldPosturePolicy.isBookPosture(
+            isWideRegular: posture == .wideRegular,
+            hingeState: hingeState,
+            forcedBookOverride: forcedBookOverride
+        )
+    }
+
+    public static func foldTransitionBlurRadius(
+        hingeState: HCDuoHingeState,
+        reduceMotion: Bool,
+        reduceTransparency: Bool
+    ) -> CGFloat {
+        HCDuoFoldPosturePolicy.foldTransitionBlurRadius(
+            hingeState: hingeState,
+            reduceMotion: reduceMotion,
+            reduceTransparency: reduceTransparency
+        )
+    }
+
+    public static func creaseInsets(
+        isBookPosture: Bool,
+        containerWidth: CGFloat
+    ) -> HCDuoCreaseInsets {
+        HCDuoFoldPosturePolicy.creaseInsets(
+            isBookPosture: isBookPosture,
+            containerWidth: containerWidth
+        )
+    }
 }
