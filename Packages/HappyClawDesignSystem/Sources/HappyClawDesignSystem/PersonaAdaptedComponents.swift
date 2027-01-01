@@ -337,7 +337,7 @@ public struct HCApprovalCard: View {
                                                 .foregroundStyle(palette.accent)
                                                 .padding(.horizontal, 6)
                                                 .padding(.vertical, 2)
-                                                .background(Capsule().fill(palette.accentSoft))
+                                                .background(Capsule().fill(palette.accent.opacity(palette.isDark ? 0.14 : 0.08)))
                                         }
                                     }
                                     if let detail = choice.detail, !detail.isEmpty {
@@ -349,48 +349,31 @@ public struct HCApprovalCard: View {
                                 }
                                 Spacer(minLength: 0)
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(isPicked ? palette.accentSoft.opacity(0.65) : palette.surface)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .strokeBorder(
-                                                isPicked ? palette.accent.opacity(0.6) : palette.border.opacity(0.75),
-                                                lineWidth: isPicked ? 1.2 : 0.75
-                                            )
-                                    )
-                            )
+                            .padding(.vertical, 4)
+                            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 12))
+                        .tint(isPicked ? palette.accent : palette.textSecondary)
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(isPicked ? palette.accent.opacity(0.45) : .clear, lineWidth: 0.5))
+                        .accessibilityAddTraits(isPicked ? .isSelected : [])
                         .disabled(!choice.isEnabled || submitted || submitting)
                     }
                 }
 
                 if question.allowsCustom {
-                    TextField(
-                        "或输入其他补充回答…",
-                        text: Binding(
-                            get: { answers.custom[currentIndex] ?? "" },
-                            set: { newValue in
-                                answers.custom[currentIndex] = newValue
-                                if question.kind == .single && !newValue.trimmingCharacters(in: .whitespaces).isEmpty {
-                                    answers.picks[currentIndex] = []
-                                }
-                            }
-                        )
-                    )
+                    TextField("或输入其他补充回答…", text: Binding(
+                        get: { answers.custom[currentIndex] ?? "" },
+                        set: { newValue in
+                            answers.custom[currentIndex] = newValue
+                            if question.kind == .single && !newValue.trimmingCharacters(in: .whitespaces).isEmpty { answers.picks[currentIndex] = [] }
+                        }
+                    ))
                     .font(.subheadline)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
+                    .padding(.horizontal, 12).padding(.vertical, 9)
                     .background(
                         RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill(palette.surface)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                    .strokeBorder(palette.border.opacity(0.75), lineWidth: 0.75)
-                            )
+                            .fill(palette.canvas.opacity(0.5))
+                            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(palette.border.opacity(palette.isDark ? 0.45 : 0.65), lineWidth: 0.5))
                     )
                     .disabled(submitted || submitting)
                 }
@@ -400,8 +383,7 @@ public struct HCApprovalCard: View {
                         Button("上一题") {
                             withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) { currentIndex -= 1 }
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small)
                     }
 
                     Spacer()
@@ -410,14 +392,12 @@ public struct HCApprovalCard: View {
                         Button("下一题") {
                             withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) { currentIndex += 1 }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
+                        .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.small).tint(palette.accent)
                         .disabled(!answers.hasAnswer(for: currentIndex))
                     } else {
                         Button(submitted ? "已提交" : (submitting ? "提交中…" : (submitFailed ? "失败，重试回答" : "发送回答"))) {
                             let response = answers.formattedResponse(for: questions)
-                            guard !response.isEmpty else { return }
-                            guard !submitting else { return }
+                            guard !response.isEmpty, !submitting else { return }
                             submitting = true
                             submitFailed = false
                             Task { @MainActor in
@@ -426,14 +406,14 @@ public struct HCApprovalCard: View {
                                 submitting = false
                             }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
+                        .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.small).tint(palette.accent)
                         .disabled(submitted || submitting || !allAnswered)
                     }
                 }
             }
             .padding(14)
-            .hcPaperCard(cornerRadius: 16)
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(palette.surface))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(palette.border.opacity(palette.isDark ? 0.45 : 0.65), lineWidth: 0.5))
             // Ticks on option picks only: typing a custom answer must not buzz per keystroke (RFC-0003 P1-6).
             .onChange(of: answers.picks) { _, _ in HCHaptics.selection() }
         }

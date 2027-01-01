@@ -33,7 +33,7 @@ struct ChatActiveTodosStrip: View {
                     } label: {
                         headerRow(summary: summary, isExpanded: isExpanded)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.borderless)
                     .accessibilityIdentifier("chat-todo-progress-toggle")
                     .accessibilityLabel("\(summary.headerTitle) \(summary.countText)")
                     .accessibilityValue(isExpanded ? "已展开" : "已折叠")
@@ -41,7 +41,7 @@ struct ChatActiveTodosStrip: View {
 
                     if isExpanded {
                         Divider()
-                            .overlay(palette.border.opacity(0.65))
+                            .overlay(palette.border.opacity(0.45))
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(todos) { todo in
                                 todoRow(todo)
@@ -51,7 +51,15 @@ struct ChatActiveTodosStrip: View {
                         .padding(.vertical, 10)
                     }
                 }
-                .hcPaperCard(cornerRadius: HappyClawRadius.md.value)
+                .background(
+                    RoundedRectangle(cornerRadius: HappyClawRadius.md.value, style: .continuous)
+                        .fill(palette.surface)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: HappyClawRadius.md.value, style: .continuous)
+                        .strokeBorder(palette.border.opacity(palette.isDark ? 0.45 : 0.65), lineWidth: 0.5)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: HappyClawRadius.md.value, style: .continuous))
                 .padding(.horizontal, 12)
                 .padding(.top, 8)
                 .padding(.bottom, 4)
@@ -112,7 +120,7 @@ struct ChatActiveTodosStrip: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .frame(minHeight: 38)
+        .frame(minHeight: 44)
         .contentShape(Rectangle())
     }
 
@@ -143,12 +151,12 @@ struct ChatActiveTodosStrip: View {
         .background {
             if isActive {
                 RoundedRectangle(cornerRadius: HappyClawRadius.sm.value, style: .continuous)
-                    .fill(palette.accentSoft)
+                    .fill(palette.accent.opacity(palette.isDark ? 0.12 : 0.065))
                     .overlay(
                         RoundedRectangle(cornerRadius: HappyClawRadius.sm.value, style: .continuous)
                             .strokeBorder(
-                                palette.accent.opacity(reduceMotion ? 0.22 : 0.34),
-                                lineWidth: 0.75
+                                palette.accent.opacity(reduceMotion ? 0.18 : 0.26),
+                                lineWidth: 0.5
                             )
                     )
             }
