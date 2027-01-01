@@ -60,25 +60,32 @@ struct ChatRowStabilityTests {
 
     @Test func rowUIStateStoreEnforcesHardLRUCapIncludingTrueFlagsAndCleansOldScopes() {
         let store = ChatRowUIStateStore()
+        let firstKey = ChatRowUIStateStore.key(scope: "msg-0", part: "details:0")
+        let firstFlag = store.flag(firstKey)
+        firstFlag.isOn = true
         // Insert more than flagLimit all-true flags; count must never exceed flagLimit and
-        // recently touched keys must survive while oldest entries are evicted.
+        // recently touched keys must survive while oldest entries are evicted (and existing Flag resets).
         let total = ChatRowUIStateStore.flagLimit + 250
-        for i in 0 ..< total {
+        for i in 1 ..< total {
             let k = ChatRowUIStateStore.key(scope: "msg-\(i)", part: "details:0")
             store.set(k, true)
         }
         #expect(store.count <= ChatRowUIStateStore.flagLimit)
         #expect(store.isOn(ChatRowUIStateStore.key(scope: "msg-\(total - 1)", part: "details:0")))
-        #expect(!store.isOn(ChatRowUIStateStore.key(scope: "msg-0", part: "details:0")))
+        #expect(!store.isOn(firstKey))
+        #expect(!firstFlag.isOn)
 
-        // Prune scopes cleans out old sessions across flags, choices, and code scrolls.
+        // Prune scopes cleans out old sessions across flags, choices, and code scrolls, resetting observed objects.
         let keepScope = "msg-\(total - 1)"
+        let oldScopeFlag = store.flag(ChatRowUIStateStore.key(scope: "old-session-msg", part: "details:0"))
+        oldScopeFlag.isOn = true
         store.setChoiceValue(ChatRowUIStateStore.key(scope: keepScope, part: "wrap"), "wrapped")
         store.setChoiceValue(ChatRowUIStateStore.key(scope: "old-session-msg", part: "wrap"), "wrapped")
         _ = store.codeScroll(ChatRowUIStateStore.key(scope: keepScope, part: "code:0"))
         _ = store.codeScroll(ChatRowUIStateStore.key(scope: "old-session-msg", part: "code:0"))
 
         store.pruneScopes(keeping: [keepScope])
+        #expect(!oldScopeFlag.isOn)
         #expect(store.count == 1)
         #expect(store.choiceCount == 1)
         #expect(store.codeScrollCount == 1)

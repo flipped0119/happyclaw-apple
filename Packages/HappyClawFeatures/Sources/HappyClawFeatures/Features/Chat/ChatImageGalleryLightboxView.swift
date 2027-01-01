@@ -155,6 +155,7 @@ struct ChatImageGalleryLightboxView: View {
         ) {
             chromeActions
         }
+        .presentationBackground(.clear)
         #if canImport(AppKit)
         .focusable()
         .focusEffectDisabled()

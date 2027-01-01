@@ -73,6 +73,8 @@ public final class HCMagnifyingScrollView: NSScrollView, NSGestureRecognizerDele
     private var singleClickRecognizer: NSClickGestureRecognizer?
     private var doubleClickRecognizer: NSClickGestureRecognizer?
     private var lastReportedScale: CGFloat = 1
+    /// Suppresses synchronous `onZoomScaleChanged` callbacks while SwiftUI is executing `updateNSView`.
+    private var isApplyingSwiftUIUpdate = false
     private var fittedSize: CGSize = .zero
     private var fittedViewport: CGSize = .zero
     private var reduceMotion: Bool
@@ -141,6 +143,8 @@ public final class HCMagnifyingScrollView: NSScrollView, NSGestureRecognizerDele
         isAnimated: Bool = false,
         playAnimatedImages: Bool = true
     ) {
+        isApplyingSwiftUIUpdate = true
+        defer { isApplyingSwiftUIUpdate = false }
         self.reduceMotion = reduceMotion
         self.animatedData = animatedData
         self.isAnimated = isAnimated
@@ -205,8 +209,14 @@ public final class HCMagnifyingScrollView: NSScrollView, NSGestureRecognizerDele
 
     private func notifyZoomScaleIfChanged() {
         let scale = magnification
-        if abs(scale - lastReportedScale) > 0.005 {
-            lastReportedScale = scale
+        guard abs(scale - lastReportedScale) > 0.005 else { return }
+        lastReportedScale = scale
+        if isApplyingSwiftUIUpdate {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.onZoomScaleChanged?(self.magnification)
+            }
+        } else {
             onZoomScaleChanged?(scale)
         }
     }

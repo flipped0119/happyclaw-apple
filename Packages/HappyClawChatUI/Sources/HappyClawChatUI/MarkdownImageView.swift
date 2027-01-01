@@ -537,6 +537,7 @@ public struct MarkdownImageLightboxView: View {
             .hcLightboxGlassButtonStyle()
             .accessibilityLabel("分享图片")
         }
+        .presentationBackground(.clear)
         .task(id: identity) {
             let bytes = data
             let moving = await OffMainWork.run(priority: .utility) {

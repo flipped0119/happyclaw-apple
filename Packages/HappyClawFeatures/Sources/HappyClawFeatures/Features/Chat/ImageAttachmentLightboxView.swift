@@ -210,6 +210,7 @@ struct ImageAttachmentLightboxView: View {
             .hcLightboxGlassButtonStyle()
             .accessibilityLabel("分享图片")
         }
+        .presentationBackground(.clear)
         .onChange(of: store.loginGeneration) { _, _ in
             originalImage = nil
             sharpenedImage = nil

@@ -158,6 +158,9 @@ public final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate, UIGe
     public var onPullDismissEnded: ((CGSize, CGPoint) -> Void)?
     private var pullDismissPan: UIPanGestureRecognizer?
     private var lastReportedScale: CGFloat = 1
+    /// Suppresses synchronous `onZoomScaleChanged` callbacks while SwiftUI is executing `updateUIView`
+    /// so we never mutate `@State` synchronously inside a SwiftUI view update pass.
+    private var isApplyingSwiftUIUpdate = false
     private var fittedSize: CGSize = .zero
     /// Viewport the content was last fitted to. A new one (rotation, split view, Stage Manager
     /// resize, the viewer's status pill appearing or fading) re-fits the image and keeps the zoom
@@ -248,6 +251,8 @@ public final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate, UIGe
         isAnimated: Bool = false,
         playAnimatedImages: Bool = true
     ) {
+        isApplyingSwiftUIUpdate = true
+        defer { isApplyingSwiftUIUpdate = false }
         self.reduceMotion = reduceMotion
         self.animatedData = animatedData
         self.isAnimated = isAnimated
@@ -319,8 +324,14 @@ public final class HCZoomingScrollView: UIScrollView, UIScrollViewDelegate, UIGe
 
     private func notifyZoomScaleIfChanged() {
         let scale = zoomScale
-        if abs(scale - lastReportedScale) > 0.005 {
-            lastReportedScale = scale
+        guard abs(scale - lastReportedScale) > 0.005 else { return }
+        lastReportedScale = scale
+        if isApplyingSwiftUIUpdate {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.onZoomScaleChanged?(self.zoomScale)
+            }
+        } else {
             onZoomScaleChanged?(scale)
         }
     }

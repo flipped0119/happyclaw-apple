@@ -58,6 +58,33 @@ public struct HCPlayingImageView: View {
         return detectedAnimated ?? false
     }
 
+    private struct FallbackDetectionKey: Equatable {
+        let disabled: Bool
+        let count: Int
+        let head: Data
+        let tail: Data
+        let bitmapID: ObjectIdentifier
+    }
+
+    private var fallbackDetectionKey: FallbackDetectionKey {
+        guard isAnimated == nil, let animatedData else {
+            return FallbackDetectionKey(
+                disabled: true,
+                count: 0,
+                head: Data(),
+                tail: Data(),
+                bitmapID: ObjectIdentifier(bitmap.cgImage)
+            )
+        }
+        return FallbackDetectionKey(
+            disabled: false,
+            count: animatedData.count,
+            head: Data(animatedData.prefix(32)),
+            tail: Data(animatedData.suffix(32)),
+            bitmapID: ObjectIdentifier(bitmap.cgImage)
+        )
+    }
+
     public var body: some View {
         Group {
             if let animatedData,
@@ -87,8 +114,9 @@ public struct HCPlayingImageView: View {
                     .scaledToFit()
             }
         }
-        .task(id: isAnimated == nil ? (animatedData?.count ?? -1) : -2) {
+        .task(id: fallbackDetectionKey) {
             guard isAnimated == nil else { return }
+            detectedAnimated = nil
             guard let animatedData else {
                 detectedAnimated = false
                 return

@@ -4,9 +4,25 @@ import HappyClawChatUI
 import HappyClawCore
 import HappyClawFeatureSupport
 import HappyClawKit
+import HappyClawSession
 import ImageIO
 import Testing
 @testable import HappyClawFeatures
+
+@MainActor
+private final class StubGalleryHost: ChatUIHostContext {
+    let accountToken = "test-account"
+    let loginGeneration = UUID()
+    let markdownImageStore: MarkdownImageStore?
+    let taskScope = AccountTaskScope()
+
+    init(markdownImageStore: MarkdownImageStore?) {
+        self.markdownImageStore = markdownImageStore
+    }
+
+    func showToast(_ message: String) {}
+    func loadMarkdownImage(_ source: MarkdownImageSource, sessionKey: String?) async -> Data? { nil }
+}
 
 @Suite("FLP-491 Lightbox Gallery Neighbor Memory Pruning & Sharpening")
 struct FLP491LightboxGalleryPruningTests {
@@ -34,6 +50,31 @@ struct FLP491LightboxGalleryPruningTests {
         CGImageDestinationAddImage(dest, bitmap.cgImage, nil)
         #expect(CGImageDestinationFinalize(dest))
         return out as Data
+    }
+
+    private static func makeAnimatedGIFData(width: Int = 8, height: Int = 8, frames: Int = 2) throws -> Data {
+        let bitmap = try makeBitmap(width: width, height: height)
+        let out = NSMutableData()
+        let dest = try #require(CGImageDestinationCreateWithData(out, "com.compuserve.gif" as CFString, frames, nil))
+        let props = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.1]] as CFDictionary
+        for _ in 0 ..< frames {
+            CGImageDestinationAddImage(dest, bitmap.cgImage, props)
+        }
+        #expect(CGImageDestinationFinalize(dest))
+        return out as Data
+    }
+
+    @MainActor
+    private static func makeStore() -> AppStore {
+        let suite = TestDefaults.suite(named: "flp491-gallery-\(UUID().uuidString)") ?? .standard
+        return AppStore(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: suite,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            autoRestore: false,
+            enableWebSocket: false,
+            persistsSessionState: false
+        )
     }
 
     @Test("ChatImageGalleryModel retains only active page and immediate neighbors (index-1...index+1)")
@@ -117,5 +158,95 @@ struct FLP491LightboxGalleryPruningTests {
         // Zooming back to 1x releases sharpening signature cleanly.
         model.releaseSharpenedBitmap(for: item.id)
         #expect(model.pageState(for: item, markdownStore: nil).sharpenedBitmap == nil)
+    }
+
+    @Test("Preloaded tapped markdown image takes precedence over overwritten shared cache in same slot")
+    @MainActor
+    func markdownPreloadedVersionWinsOverOverwrittenSharedCache() async throws {
+        let sessionKey = "s1"
+        let identity = "workspace:chart.png"
+        let slot = HCImageGalleryPolicy.markdownSlot(sessionKey: sessionKey, identity: identity)
+
+        let v1Data = try Self.makeAnimatedGIFData(width: 12, height: 12, frames: 2)
+        let v1Bitmap = try Self.makeBitmap(width: 12, height: 12)
+        let v2Data = try Self.makePNGData(width: 48, height: 48)
+        let v2Bitmap = try Self.makeBitmap(width: 48, height: 48)
+
+        let markdownStore = MarkdownImageStore()
+        markdownStore.storeDecoded(
+            MarkdownImageStore.Decoded.makeOffMain(data: v2Data, bitmap: v2Bitmap),
+            forKey: slot
+        )
+
+        let tappedOlderItem = HCImageGalleryItem.markdown(
+            source: .workspace("chart.png"),
+            alt: "chart v1",
+            sessionKey: sessionKey,
+            baseDirectory: nil,
+            preloadedData: v1Data,
+            preloadedBitmap: v1Bitmap,
+            identity: identity,
+            saveKey: "md:\(slot)|msg-old"
+        )
+        let unpreloadedNewerItem = HCImageGalleryItem.markdown(
+            source: .workspace("chart.png"),
+            alt: "chart v2",
+            sessionKey: sessionKey,
+            baseDirectory: nil,
+            preloadedData: nil,
+            preloadedBitmap: nil,
+            identity: identity,
+            saveKey: "md:\(slot)|msg-new"
+        )
+
+        let collection = HCImageGalleryCollection(
+            items: [tappedOlderItem, unpreloadedNewerItem],
+            initialIndex: 0
+        )
+        let model = ChatImageGalleryModel()
+        let appStore = Self.makeStore()
+        let host = StubGalleryHost(markdownImageStore: markdownStore)
+        let epoch = appStore.sharedData.messageCacheUserEpoch
+
+        // Initial seeding and synchronous pageState must use the tapped v1 bytes/bitmap, not cached v2.
+        model.seedNeighborPages(from: collection, around: 0, markdownStore: markdownStore)
+        let seededOld = model.pageState(for: tappedOlderItem, markdownStore: markdownStore)
+        #expect(seededOld.fullData == v1Data)
+        #expect(seededOld.fullBitmap?.cgImage === v1Bitmap.cgImage)
+        #expect(seededOld.hasAttemptedLoad)
+
+        // Neighbor without preloaded data still falls back to the shared cache (v2).
+        let seededNew = model.pageState(for: unpreloadedNewerItem, markdownStore: markdownStore)
+        #expect(seededNew.fullData == v2Data)
+        #expect(seededNew.fullBitmap?.cgImage === v2Bitmap.cgImage)
+        #expect(!seededNew.isAnimated)
+        #expect(seededNew.hasAttemptedLoad)
+
+        // Async loadIfNeeded must preserve v1 over the overwritten cache and detect v1's animation flag.
+        await model.loadIfNeeded(tappedOlderItem, store: appStore, host: host, expectedUserEpoch: epoch)
+        let loadedOld = model.pageState(for: tappedOlderItem, markdownStore: markdownStore)
+        #expect(loadedOld.fullData == v1Data)
+        #expect(loadedOld.fullBitmap?.cgImage === v1Bitmap.cgImage)
+        #expect(loadedOld.isAnimated)
+        #expect(loadedOld.hasAttemptedLoad)
+
+        // Fresh model calling loadIfNeeded directly (without prior seed) also prefers preloaded v1.
+        let directModel = ChatImageGalleryModel()
+        await directModel.loadIfNeeded(tappedOlderItem, store: appStore, host: host, expectedUserEpoch: epoch)
+        let directLoaded = directModel.pageState(for: tappedOlderItem, markdownStore: markdownStore)
+        #expect(directLoaded.fullData == v1Data)
+        #expect(directLoaded.fullBitmap?.cgImage === v1Bitmap.cgImage)
+        #expect(directLoaded.isAnimated)
+
+        // Cancelled loadIfNeeded keeps preloaded v1 and never overwrites it with cached v2.
+        let cancelledModel = ChatImageGalleryModel()
+        let cancelledTask = Task { @MainActor in
+            withUnsafeCurrentTask { $0?.cancel() }
+            await cancelledModel.loadIfNeeded(tappedOlderItem, store: appStore, host: host, expectedUserEpoch: epoch)
+        }
+        await cancelledTask.value
+        let cancelledState = cancelledModel.pageState(for: tappedOlderItem, markdownStore: markdownStore)
+        #expect(cancelledState.fullData == v1Data)
+        #expect(cancelledState.fullBitmap?.cgImage === v1Bitmap.cgImage)
     }
 }

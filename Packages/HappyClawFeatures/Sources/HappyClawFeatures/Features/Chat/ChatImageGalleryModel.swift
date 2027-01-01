@@ -86,14 +86,19 @@ final class ChatImageGalleryModel {
             state.thumbnailBitmap = ChatImageCodec.cachedAttachmentBitmap(attachment)
         case let .markdown(_, _, sessionKey, _, preloadedData, preloadedBitmap, identity, _):
             let slot = HCImageGalleryPolicy.markdownSlot(sessionKey: sessionKey, identity: identity)
-            if let hit = markdownStore?.decoded(forKey: slot) {
+            let hit = markdownStore?.decoded(forKey: slot)
+            // Always prioritize the tapped row's preloaded image bytes/bitmap over a newer shared cache entry.
+            if let preloadedBitmap, let preloadedData {
+                state.fullBitmap = preloadedBitmap
+                state.fullData = preloadedData
+                if let hit, hit.data == preloadedData {
+                    state.isAnimated = hit.isAnimated
+                }
+                state.hasAttemptedLoad = true
+            } else if let hit {
                 state.fullBitmap = hit.bitmap
                 state.fullData = hit.data
                 state.isAnimated = hit.isAnimated
-                state.hasAttemptedLoad = true
-            } else if let preloadedBitmap, let preloadedData {
-                state.fullBitmap = preloadedBitmap
-                state.fullData = preloadedData
                 state.hasAttemptedLoad = true
             }
         }
@@ -334,28 +339,34 @@ final class ChatImageGalleryModel {
         var state = statesByID[id] ?? ChatImageGalleryPageState()
         let markdownStore = host?.markdownImageStore ?? store.accountSession?.markdownImageStore
         let slot = HCImageGalleryPolicy.markdownSlot(sessionKey: sessionKey, identity: identity)
+        let hit = markdownStore?.decoded(forKey: slot)
 
-        if let hit = markdownStore?.decoded(forKey: slot) {
-            state.fullBitmap = hit.bitmap
-            state.fullData = hit.data
-            state.isAnimated = hit.isAnimated
-            state.hasAttemptedLoad = true
-            statesByID[id] = state
-            return
-        }
-
+        // Preserve the tapped row's preloaded bytes/bitmap over a refreshed shared cache entry,
+        // reusing cached animation metadata only when the bytes match.
         if let preloadedBitmap, let preloadedData {
-            if state.fullBitmap == nil {
-                state.fullBitmap = preloadedBitmap
-                state.fullData = preloadedData
-                state.hasAttemptedLoad = true
+            state.fullBitmap = preloadedBitmap
+            state.fullData = preloadedData
+            state.hasAttemptedLoad = true
+            if let hit, hit.data == preloadedData {
+                state.isAnimated = hit.isAnimated
                 statesByID[id] = state
+                return
             }
+            statesByID[id] = state
             let animated = await OffMainWork.run(priority: .utility) {
                 MarkdownImageStore.detectAnimatedImage(preloadedData)
             }
             guard !Task.isCancelled else { return }
             statesByID[id]?.isAnimated = animated
+            return
+        }
+
+        if let hit {
+            state.fullBitmap = hit.bitmap
+            state.fullData = hit.data
+            state.isAnimated = hit.isAnimated
+            state.hasAttemptedLoad = true
+            statesByID[id] = state
             return
         }
 

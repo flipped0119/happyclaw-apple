@@ -79,13 +79,19 @@ public final class ChatRowUIStateStore {
 
     /// Hard-capped LRU eviction: first drops switched-off non-code flags, then evicts the least
     /// recently used entries (including `true` flags) down to 75% of `flagLimit` in amortized O(1).
+    /// Resets evicted `Flag.isOn` to `false` before removal so views observing an existing `Flag`
+    /// are notified without invalidating unrelated rows.
     private func pruneFlags() {
         let target = Self.flagLimit * 3 / 4
         flags = flags.filter { $0.value.flag.isOn || Self.isCodeKey($0.key) }
         if flags.count > target {
             let toDrop = flags.count - target
             let stale = flags.sorted { $0.value.used < $1.value.used }.prefix(toDrop)
-            for (oldKey, _) in stale { flags.removeValue(forKey: oldKey) }
+            for (oldKey, entry) in stale {
+                if entry.flag.isOn { entry.flag.isOn = false }
+                flags.removeValue(forKey: oldKey)
+            }
+            generation.value &+= 1
         }
     }
 
@@ -111,6 +117,12 @@ public final class ChatRowUIStateStore {
         guard !prefix.isEmpty else { return }
         let beforeFlags = flags.count
         let beforeChoices = choices.count
+        for (key, entry) in flags where key.hasPrefix(prefix) {
+            if entry.flag.isOn { entry.flag.isOn = false }
+        }
+        for (key, entry) in choices where key.hasPrefix(prefix) {
+            if entry.box.value != nil { entry.box.value = nil }
+        }
         flags = flags.filter { !$0.key.hasPrefix(prefix) }
         choices = choices.filter { !$0.key.hasPrefix(prefix) }
         codeScrolls = codeScrolls.filter { !$0.key.hasPrefix(prefix) }
@@ -125,6 +137,12 @@ public final class ChatRowUIStateStore {
         func isKept(_ key: String) -> Bool {
             guard let sep = key.firstIndex(of: "|") else { return false }
             return activeScopes.contains(String(key[..<sep]))
+        }
+        for (key, entry) in flags where !isKept(key) {
+            if entry.flag.isOn { entry.flag.isOn = false }
+        }
+        for (key, entry) in choices where !isKept(key) {
+            if entry.box.value != nil { entry.box.value = nil }
         }
         flags = flags.filter { isKept($0.key) }
         choices = choices.filter { isKept($0.key) }
@@ -320,7 +338,11 @@ public final class ChatRowUIStateStore {
             choices = choices.filter { $0.value.box.value != nil }
             if choices.count > target {
                 let stale = choices.sorted { $0.value.used < $1.value.used }.prefix(choices.count - target)
-                for (oldKey, _) in stale { choices.removeValue(forKey: oldKey) }
+                for (oldKey, entry) in stale {
+                    if entry.box.value != nil { entry.box.value = nil }
+                    choices.removeValue(forKey: oldKey)
+                }
+                choiceGeneration.value &+= 1
             }
         }
         let created = ChoiceBox()
