@@ -345,12 +345,16 @@ struct GlassChatComposer: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
-                VStack(alignment: .leading, spacing: isCapsule ? 0 : 8) {
-                    GlassChatComposerMediaStrips(
-                        scene: scene,
-                        reduceMotion: reduceMotion,
-                        isComposerFocused: isComposerFocused
-                    )
+                VStack(alignment: .leading, spacing: 0) {
+                    if hasAttachments {
+                        GlassChatComposerMediaStrips(
+                            scene: scene,
+                            reduceMotion: reduceMotion,
+                            isComposerFocused: isComposerFocused
+                        )
+                        .padding(.top, 8)
+                        .padding(.bottom, 4)
+                    }
 
                     HStack(alignment: isCapsule ? .center : .bottom, spacing: 6) {
                         if isCapsule {
@@ -372,7 +376,7 @@ struct GlassChatComposer: View {
                         // The UIKit field carries its own insets (composerTextInsets); the SwiftUI
                         // TextField (Mac) keeps the outer padding.
                         .padding(.horizontal, isCapsule || !HCPlatform.isMac ? 0 : 14)
-                        .padding(.top, isCapsule || !HCPlatform.isMac ? 0 : (hasAttachments ? 4 : (queuedItems.isEmpty ? 12 : 9)))
+                        .padding(.top, isCapsule || !HCPlatform.isMac ? 0 : (hasAttachments ? 4 : (queuedItems.isEmpty ? 10 : 8)))
                         if isCapsule {
                             trailingActions(streaming: streaming, stopping: stopping, canSend: canSend, compact: true, layout: toolbarLayout)
                                 .transition(.opacity)
@@ -394,17 +398,21 @@ struct GlassChatComposer: View {
                             trailingActions(streaming: streaming, stopping: stopping, canSend: canSend, compact: false, layout: toolbarLayout)
                         }
                         .padding(.horizontal, HCComposerMetrics.rowInset)
-                        .padding(.top, 4)
-                        .padding(.bottom, HCComposerMetrics.rowInset)
+                        .padding(.top, 0)
+                        .padding(.bottom, HCComposerMetrics.toolbarBottomInset)
                         .animation(HCMotion.resolve(HCComposerMotion.swap, reduceMotion: reduceMotion), value: toolbarLayout.showsDismissKeyboardButton)
                         .transition(.opacity.combined(with: .offset(y: 6)))
                     }
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: HCComposerMetrics.radius, style: .continuous))
-            // Glass while it floats over the messages; a flat card with a hairline once the docked
-            // keyboard is up, when nothing scrolls behind it (persona #28160).
-            .modifier(HCComposerSurface(flat: isKeyboardActive))
+            // Pure translucent Liquid Glass while floating over full-bleed messages; switches to a
+            // readable flat card only when a docked software keyboard physically sits beneath it.
+            #if canImport(UIKit)
+            .modifier(HCComposerSurface(flat: isSoftwareKeyboardVisible))
+            #else
+            .modifier(HCComposerSurface(flat: false))
+            #endif
             #if canImport(UIKit)
             .simultaneousGesture(
                 DragGesture(minimumDistance: 16, coordinateSpace: .local)

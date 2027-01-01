@@ -4,6 +4,85 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
 
+/// Pure layout & typography invariants for `QuickWorkspaceSwitcherSheet` (FLP-498):
+/// - Flattens all workspaces and expanded sessions into a single grouped section so collapsed
+///   workspaces sit at uniform ~44–48pt row spacing with zero empty-section voids.
+/// - Enforces clear primary > secondary typography (`workspaceTitlePointSize > sessionTitlePointSize`).
+/// - Reserves a constant trailing menu column width even for protected Home workspaces so every
+///   row's `+` button aligns on a single vertical axis.
+enum QuickWorkspaceSwitcherLayoutPolicy {
+    static let trailingButtonWidth: CGFloat = 36
+    static let rowMinHeight: CGFloat = 44
+    static let childSessionLeadingIndent: CGFloat = 26
+    /// Nominal Dynamic Type base point sizes confirming workspace header > child session > preview.
+    static let workspaceTitlePointSize: CGFloat = 15   // .subheadline.weight(.semibold)
+    static let sessionTitlePointSize: CGFloat = 13     // .footnote
+    static let sessionPreviewPointSize: CGFloat = 11   // .caption2
+
+    static func trailingMenuSlotWidth(isProtectedHome: Bool) -> CGFloat {
+        // Reserve identical width for both Home and non-Home workspaces so `+` never shifts right.
+        trailingButtonWidth
+    }
+
+    enum FlatRow: Identifiable {
+        case workspaceHeader(workspace: WorkspaceGroup, isProtectedHome: Bool, sessionCount: Int, isExpanded: Bool)
+        case emptyNewSession(workspace: WorkspaceGroup)
+        case session(workspace: WorkspaceGroup, session: SessionInfo)
+        case showMore(workspace: WorkspaceGroup, remaining: Int)
+        case collapse(workspace: WorkspaceGroup, initialLimit: Int)
+
+        var id: String {
+            switch self {
+            case let .workspaceHeader(ws, _, _, _): return "ws::\(ws.jid)"
+            case let .emptyNewSession(ws): return "empty::\(ws.jid)"
+            case let .session(ws, sess): return "sess::\(ws.jid)::\(sess.id)"
+            case let .showMore(ws, _): return "more::\(ws.jid)"
+            case let .collapse(ws, _): return "collapse::\(ws.jid)"
+            }
+        }
+    }
+
+    static func flattenedRows(
+        workspaces: [WorkspaceGroup],
+        isSearching: Bool,
+        isWorkspaceExpanded: (String) -> Bool,
+        matchedSessions: (WorkspaceGroup) -> [SessionInfo],
+        visibleLimit: (String) -> Int,
+        unloadedCount: (String) -> Int,
+        initialSessionsPerWorkspace: Int
+    ) -> [FlatRow] {
+        var rows: [FlatRow] = []
+        for ws in workspaces {
+            let isProtectedHome = (ws.isHome == true) || (ws.isMyHome == true)
+            let allSessions = matchedSessions(ws)
+            let isExpanded = isSearching || isWorkspaceExpanded(ws.jid)
+            rows.append(.workspaceHeader(
+                workspace: ws,
+                isProtectedHome: isProtectedHome,
+                sessionCount: allSessions.count,
+                isExpanded: isExpanded
+            ))
+            guard isExpanded else { continue }
+            let limit = isSearching ? allSessions.count : visibleLimit(ws.jid)
+            let visible = Array(allSessions.prefix(limit))
+            let remaining = max(0, allSessions.count - visible.count) + (isSearching ? 0 : unloadedCount(ws.jid))
+            if visible.isEmpty {
+                rows.append(.emptyNewSession(workspace: ws))
+            } else {
+                for sess in visible {
+                    rows.append(.session(workspace: ws, session: sess))
+                }
+                if remaining > 0 {
+                    rows.append(.showMore(workspace: ws, remaining: remaining))
+                } else if !isSearching && allSessions.count > initialSessionsPerWorkspace {
+                    rows.append(.collapse(workspace: ws, initialLimit: initialSessionsPerWorkspace))
+                }
+            }
+        }
+        return rows
+    }
+}
+
 struct QuickWorkspaceSwitcherSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
@@ -22,13 +101,29 @@ struct QuickWorkspaceSwitcherSheet: View {
         let avatars = HCWorkspaceIconResolver.avatarJids(in: store.workspaces)
         let query = trimmedQuery
         let workspaces = filteredWorkspaces
+        let flatRows = QuickWorkspaceSwitcherLayoutPolicy.flattenedRows(
+            workspaces: workspaces,
+            isSearching: !query.isEmpty,
+            isWorkspaceExpanded: { scene.isWorkspaceExpanded($0) },
+            matchedSessions: { matchedSessions(in: $0) },
+            visibleLimit: { store.visibleSessionLimit(for: $0) },
+            unloadedCount: { store.unloadedSessionCount(in: $0) },
+            initialSessionsPerWorkspace: AppStore.initialSessionsPerWorkspace
+        )
         NavigationStack {
             List {
-                ForEach(workspaces) { ws in
-                    workspaceSection(ws, showsAgentAvatar: avatars.contains(ws.jid))
+                if !flatRows.isEmpty {
+                    // Single compact section eliminates the ~70–80pt empty-section voids between
+                    // collapsed workspaces under `.insetGrouped` while preserving smooth expansion.
+                    Section {
+                        ForEach(flatRows) { row in
+                            switcherFlatRowView(row, avatars: avatars)
+                        }
+                    }
                 }
             }
             .hcGroupedListStyle()
+            .accessibilityIdentifier("quick-workspace-switcher-list")
             .overlay {
                 if !query.isEmpty && workspaces.isEmpty {
                     ContentUnavailableView(
@@ -86,67 +181,101 @@ struct QuickWorkspaceSwitcherSheet: View {
         }
     }
 
-    private func workspaceSection(_ ws: WorkspaceGroup, showsAgentAvatar: Bool) -> some View {
-        let isProtectedHome = (ws.isHome == true) || (ws.isMyHome == true)
-        let allSessions = matchedSessions(in: ws)
-        let isSearching = !trimmedQuery.isEmpty
-        let isExpanded = isSearching || scene.isWorkspaceExpanded(ws.jid)
-        let limit = isSearching ? allSessions.count : store.visibleSessionLimit(for: ws.jid)
-        let visibleSessions = Array(allSessions.prefix(limit))
-        let remaining = max(0, allSessions.count - visibleSessions.count) + (isSearching ? 0 : store.unloadedSessionCount(in: ws.jid))
-
-        return Section {
-            if isExpanded {
-                if visibleSessions.isEmpty {
-                    Button {
-                        store.deferredSessionCreationWorkspaceJid = ws.jid
-                        dismiss()
-                    } label: {
-                        Label("新建首个会话", systemImage: "plus.bubble")
-                            .font(.subheadline)
-                            .foregroundStyle(palette.accent)
-                    }
-                } else {
-                    ForEach(visibleSessions) { sess in
-                        switcherSessionRow(workspace: ws, session: sess)
-                    }
-                    if remaining > 0 {
-                        Button {
-                            withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
-                                store.showMoreSessions(in: ws.jid)
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Text("还有 \(remaining) 条会话")
-                                    .font(.footnote.weight(.medium))
-                                Spacer()
-                                Image(systemName: "chevron.down")
-                                    .font(.caption2.weight(.semibold))
-                            }
-                            .foregroundStyle(palette.textSecondary)
-                        }
-                        .buttonStyle(.borderless)
-                    } else if !isSearching && allSessions.count > AppStore.initialSessionsPerWorkspace {
-                        Button {
-                            withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
-                                store.collapseSessionsPage(in: ws.jid)
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Text("收起至前 \(AppStore.initialSessionsPerWorkspace) 条")
-                                    .font(.footnote.weight(.medium))
-                                Spacer()
-                                Image(systemName: "chevron.up")
-                                    .font(.caption2.weight(.semibold))
-                            }
-                            .foregroundStyle(palette.textSecondary)
-                        }
-                        .buttonStyle(.borderless)
-                    }
+    private func switcherFlatRowView(
+        _ row: QuickWorkspaceSwitcherLayoutPolicy.FlatRow,
+        avatars: Set<String>
+    ) -> some View {
+        let isHeader: Bool = {
+            if case .workspaceHeader = row { return true }
+            return false
+        }()
+        let swipeSession: (WorkspaceGroup, SessionInfo)? = {
+            if case let .session(ws, sess) = row { return (ws, sess) }
+            return nil
+        }()
+        return HStack(spacing: 0) {
+            switch row {
+            case let .workspaceHeader(ws, isProtectedHome, sessionCount, isExpanded):
+                switcherWorkspaceHeaderRow(
+                    workspace: ws,
+                    showsAgentAvatar: avatars.contains(ws.jid),
+                    isProtectedHome: isProtectedHome,
+                    sessionCount: sessionCount,
+                    isExpanded: isExpanded
+                )
+            case let .emptyNewSession(ws):
+                Button {
+                    store.deferredSessionCreationWorkspaceJid = ws.jid
+                    dismiss()
+                } label: {
+                    Label("新建首个会话", systemImage: "plus.bubble")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(palette.accent)
+                        .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                        .padding(.leading, QuickWorkspaceSwitcherLayoutPolicy.childSessionLeadingIndent)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+            case let .session(ws, sess):
+                switcherSessionRow(workspace: ws, session: sess)
+                    .padding(.leading, QuickWorkspaceSwitcherLayoutPolicy.childSessionLeadingIndent)
+            case let .showMore(ws, remaining):
+                Button {
+                    withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
+                        store.showMoreSessions(in: ws.jid)
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text("还有 \(remaining) 条会话")
+                            .font(.caption.weight(.medium))
+                        Spacer()
+                        Image(systemName: "chevron.down")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .foregroundStyle(palette.textSecondary)
+                    .frame(minHeight: 36)
+                    .padding(.leading, QuickWorkspaceSwitcherLayoutPolicy.childSessionLeadingIndent)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+            case let .collapse(ws, initialLimit):
+                Button {
+                    withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
+                        store.collapseSessionsPage(in: ws.jid)
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text("收起至前 \(initialLimit) 条")
+                            .font(.caption.weight(.medium))
+                        Spacer()
+                        Image(systemName: "chevron.up")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .foregroundStyle(palette.textSecondary)
+                    .frame(minHeight: 36)
+                    .padding(.leading, QuickWorkspaceSwitcherLayoutPolicy.childSessionLeadingIndent)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
             }
-        } header: {
-            switcherSectionHeader(workspace: ws, showsAgentAvatar: showsAgentAvatar, isProtectedHome: isProtectedHome, sessionCount: allSessions.count, isExpanded: isExpanded)
+        }
+        .listRowInsets(
+            isHeader
+                ? EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 10)
+                : EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16)
+        )
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            if let (ws, sess) = swipeSession {
+                Button {
+                    Task { await store.togglePinSession(workspaceJid: ws.jid, session: sess) }
+                } label: {
+                    Label(
+                        sess.isPinned ? "取消置顶" : "置顶",
+                        systemImage: sess.isPinned ? "pin.slash.fill" : "pin.fill"
+                    )
+                }
+                .tint(.orange)
+            }
         }
     }
 
@@ -162,36 +291,47 @@ struct QuickWorkspaceSwitcherSheet: View {
         }
     }
 
-    private func switcherSectionHeader(workspace ws: WorkspaceGroup, showsAgentAvatar: Bool, isProtectedHome: Bool, sessionCount: Int, isExpanded: Bool) -> some View {
-        HStack(spacing: 0) {
+    private func switcherWorkspaceHeaderRow(
+        workspace ws: WorkspaceGroup,
+        showsAgentAvatar: Bool,
+        isProtectedHome: Bool,
+        sessionCount: Int,
+        isExpanded: Bool
+    ) -> some View {
+        let trailingSlotWidth = QuickWorkspaceSwitcherLayoutPolicy.trailingMenuSlotWidth(isProtectedHome: isProtectedHome)
+        return HStack(spacing: 0) {
             Button {
+                HCHaptics.light()
                 withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
                     scene.toggleWorkspaceExpanded(ws.jid)
                 }
             } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
                     Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
+                        .frame(width: 12)
                     WorkspaceSidebarIcon(
                         workspace: ws, showsAgentAvatar: showsAgentAvatar,
                         customIcon: scene.accountSession?.workspaceSidebarPrefs.customIcon(for: ws.jid)
                     )
                     Text(ws.name)
-                        .font(.caption.weight(.semibold))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                     if ws.isPinned {
                         Image(systemName: "pin.fill")
-                            .hcScaledFont(size: 9, weight: .semibold)
+                            .hcScaledFont(size: 10, weight: .semibold)
                             .foregroundStyle(palette.warning)
                     }
                     Text("\(sessionCount)")
-                        .font(.caption2.monospacedDigit())
+                        .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .hcNumericTransition()
+                    Spacer(minLength: 4)
                 }
-                .frame(minHeight: 44)
+                .frame(maxWidth: .infinity, minHeight: QuickWorkspaceSwitcherLayoutPolicy.rowMinHeight, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
@@ -199,23 +339,34 @@ struct QuickWorkspaceSwitcherSheet: View {
             .accessibilityLabel("\(ws.name)，\(sessionCount) 个会话")
             .accessibilityValue(isExpanded ? "已展开" : "已收起")
             .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("quick-switcher-ws-\(ws.jid)")
 
-            Spacer(minLength: 8)
-
+            // Fixed-column `+` button followed by a constant-width `•••` slot (or symmetrical
+            // spacer for protected Home) so every row's `+` stays vertically aligned.
             Button {
+                HCHaptics.light()
                 store.deferredSessionCreationWorkspaceJid = ws.jid
                 dismiss()
             } label: {
                 Image(systemName: "plus")
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(palette.textSecondary)
-                    .frame(width: 36, height: 44)
+                    .frame(
+                        width: QuickWorkspaceSwitcherLayoutPolicy.trailingButtonWidth,
+                        height: QuickWorkspaceSwitcherLayoutPolicy.rowMinHeight
+                    )
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             .accessibilityLabel("在此工作区新建会话")
+            .accessibilityIdentifier("quick-switcher-add-\(ws.jid)")
 
-            if !isProtectedHome {
+            if isProtectedHome {
+                Color.clear
+                    .frame(width: trailingSlotWidth, height: QuickWorkspaceSwitcherLayoutPolicy.rowMinHeight)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            } else {
                 Menu {
                     Button(
                         ws.isPinned ? "取消置顶工作区" : "置顶工作区",
@@ -231,11 +382,15 @@ struct QuickWorkspaceSwitcherSheet: View {
                     Image(systemName: "ellipsis")
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(palette.textSecondary)
-                        .frame(width: 36, height: 44)
+                        .frame(
+                            width: trailingSlotWidth,
+                            height: QuickWorkspaceSwitcherLayoutPolicy.rowMinHeight
+                        )
                         .contentShape(Rectangle())
                 }
                 .hcQuietMenu()
                 .accessibilityLabel("工作区更多操作")
+                .accessibilityIdentifier("quick-switcher-more-\(ws.jid)")
             }
         }
         .textCase(nil)
@@ -275,17 +430,17 @@ struct QuickWorkspaceSwitcherSheet: View {
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(sess.name)
-                        .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                        .font(.footnote.weight(isSelected ? .semibold : .regular))
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
                     if let draft {
                         Text("[草稿] \(draft)")
-                            .font(.caption)
+                            .font(.caption2)
                             .foregroundStyle(palette.accent)
                             .lineLimit(1)
                     } else if let preview = sess.lastMessagePreview, !preview.isEmpty {
                         Text(InlineMarkdown.plainPreview(preview))
-                            .font(.caption)
+                            .font(.caption2)
                             .foregroundStyle(palette.textMuted)
                             .lineLimit(1)
                     }
@@ -302,17 +457,9 @@ struct QuickWorkspaceSwitcherSheet: View {
                         .foregroundStyle(palette.accent)
                 }
             }
+            .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        .swipeActions(edge: .leading, allowsFullSwipe: true) {
-            Button {
-                Task { await store.togglePinSession(workspaceJid: ws.jid, session: sess) }
-            } label: {
-                Label(
-                    sess.isPinned ? "取消置顶" : "置顶",
-                    systemImage: sess.isPinned ? "pin.slash.fill" : "pin.fill"
-                )
-            }
-            .tint(.orange)
-        }
+        .buttonStyle(.plain)
     }
 }

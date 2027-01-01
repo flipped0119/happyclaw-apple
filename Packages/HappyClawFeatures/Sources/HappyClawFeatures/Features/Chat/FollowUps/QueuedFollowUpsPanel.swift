@@ -8,7 +8,40 @@ import HappyClawDesignTokens
 import HappyClawKit
 
 
-// MARK: - Fused Queued Follow-Ups Panel (1:1 Web `QueuedFollowUpsPanel` Inside Top of Composer)
+// MARK: - Compact Single-Line Queued Follow-Ups Presentation Policy (FLP-498)
+
+enum HCQueuedFollowUpsPresentationPolicy {
+    /// Queued follow-ups default to a single-line ~32pt bar on all form factors; tapping expands
+    /// full steer/edit/reorder/delete controls.
+    static let defaultExpanded = false
+    static let collapsedBarHeight: CGFloat = 32
+
+    static func isExpanded(userToggledFromDefault: Bool) -> Bool {
+        userToggledFromDefault != defaultExpanded
+    }
+
+    static func countLabel(count: Int) -> String {
+        "\(count) 条排队"
+    }
+
+    static func compactSummary(for items: [QueuedFollowUp]) -> String? {
+        guard let first = items.first else { return nil }
+        let singleLine = first.content
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        if !singleLine.isEmpty {
+            return singleLine
+        }
+        let imageCount = first.attachments?.filter(\.isImage).count ?? 0
+        if imageCount > 0 {
+            return imageCount == 1 ? "[图片]" : "[\(imageCount) 张图片]"
+        }
+        return nil
+    }
+}
+
+// MARK: - Fused Queued Follow-Ups Panel (Compact Single-Line Default Inside Top of Composer)
 
 struct QueuedFollowUpsPanel: View {
     @Environment(AppStore.self) private var store
@@ -19,7 +52,7 @@ struct QueuedFollowUpsPanel: View {
     let items: [QueuedFollowUp]
     let isKeyboardActive: Bool
 
-    @State private var fallbackIsCollapsed = false
+    @State private var fallbackUserToggledFromDefault = false
     @State private var fallbackExpandedIds: Set<String> = []
     @State private var fallbackEditingId: String?
     @State private var fallbackEditingDraft = ""
@@ -36,15 +69,22 @@ struct QueuedFollowUpsPanel: View {
         }
     }
 
-    private var isCollapsed: Bool {
-        get { shellTransientState?.queuedFollowUpsCollapsed ?? fallbackIsCollapsed }
+    /// Reuses `HCSidebarTransientState.queuedFollowUpsCollapsed` (which initializes/resets to `false`)
+    /// to store whether the user manually toggled away from the default collapsed state without
+    /// modifying `DuoHingeObserverAndBookHost.swift`.
+    private var userToggledFromDefault: Bool {
+        get { shellTransientState?.queuedFollowUpsCollapsed ?? fallbackUserToggledFromDefault }
         nonmutating set {
             if let shellTransientState {
                 shellTransientState.queuedFollowUpsCollapsed = newValue
             } else {
-                fallbackIsCollapsed = newValue
+                fallbackUserToggledFromDefault = newValue
             }
         }
+    }
+
+    private var isExpanded: Bool {
+        HCQueuedFollowUpsPresentationPolicy.isExpanded(userToggledFromDefault: userToggledFromDefault)
     }
 
     private var expandedIds: Set<String> {
@@ -101,47 +141,63 @@ struct QueuedFollowUpsPanel: View {
             isKeyboardActive: isKeyboardActive,
             hasExpandedOrEditingItem: hasExpandedOrEditingItem
         )
+        let summary = HCQueuedFollowUpsPresentationPolicy.compactSummary(for: items)
 
         VStack(alignment: .leading, spacing: 0) {
-            // Header row: "N 条消息已排队，将合并为下一轮" · "收起/展开"
-            HStack(spacing: 8) {
-                Image(systemName: "text.line.last.and.arrowtriangle.forward")
-                    .hcScaledFont(size: 11, weight: .semibold)
-                    .foregroundStyle(palette.accent)
+            // Compact ~32pt single-line header: `≡ N 条排队 · <摘要>  展开 v`
+            Button {
+                HCHaptics.selection()
+                withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
+                    userToggledFromDefault.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "text.line.last.and.arrowtriangle.forward")
+                        .hcScaledFont(size: 11, weight: .semibold)
+                        .foregroundStyle(palette.accent)
+                        .accessibilityHidden(true)
 
-                Text("\(items.count) 条消息已排队，将合并为下一轮")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.textPrimary)
-                    .lineLimit(1)
+                    Text(HCQueuedFollowUpsPresentationPolicy.countLabel(count: items.count))
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
 
-                Spacer(minLength: 4)
-
-                Button {
-                    withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
-                        isCollapsed.toggle()
+                    if !isExpanded, let summary {
+                        Text("· \(summary)")
+                            .font(.caption)
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
-                } label: {
+
+                    Spacer(minLength: 4)
+
                     HStack(spacing: 3) {
-                        Text(isCollapsed ? "展开" : "收起")
+                        Text(isExpanded ? "收起" : "展开")
                             .font(.caption2.weight(.medium))
-                        Image(systemName: isCollapsed ? "chevron.down" : "chevron.up")
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                             .hcScaledFont(size: 9, weight: .semibold)
                     }
                     .foregroundStyle(palette.textMuted)
-                    .padding(.horizontal, 8)
-                    .frame(minHeight: HCComposerHitTarget.minimum)
-                    .contentShape(Rectangle())
+                    .fixedSize(horizontal: true, vertical: false)
                 }
-                .padding(.vertical, -12)
-                .buttonStyle(.plain)
+                .padding(.leading, HCComposerMetrics.contentInset)
+                .padding(.trailing, 14)
+                .frame(minHeight: HCComposerHitTarget.minimum)
+                .contentShape(Rectangle())
             }
-            // Aligned with the card's text inset (persona's top accessory, fused into the card).
-            .padding(.leading, 16)
-            .padding(.trailing, 8)
-            .padding(.top, 12)
-            .padding(.bottom, isCollapsed ? 12 : 8)
+            .padding(.vertical, -6)
+            .buttonStyle(.plain)
+            .accessibilityLabel(
+                summary.map { "\(HCQueuedFollowUpsPresentationPolicy.countLabel(count: items.count))，\($0)" }
+                    ?? HCQueuedFollowUpsPresentationPolicy.countLabel(count: items.count)
+            )
+            .accessibilityHint(isExpanded ? "轻点收起排队列表" : "轻点展开排队操作")
+            .accessibilityIdentifier("chat-queued-followups-toggle")
 
-            if !isCollapsed {
+            if isExpanded {
                 if sizing.usesScrollView, let fixedHeight = sizing.fixedHeight {
                     ScrollView {
                         queuedRowsStack
@@ -149,25 +205,17 @@ struct QueuedFollowUpsPanel: View {
                     }
                     .frame(height: fixedHeight)
                     .padding(.horizontal, 10)
-                    .padding(.bottom, sizing.showFooterHint ? 6 : 10)
+                    .padding(.bottom, 8)
                 } else {
                     queuedRowsStack
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 10)
-                        .padding(.bottom, sizing.showFooterHint ? 6 : 10)
-                }
-
-                if sizing.showFooterHint, !HCPlatform.isMac {  // the header already says it on the Mac
-                    Text("所有排队消息将在当前回复结束后合并发送")
-                        .hcScaledFont(size: 11)
-                        .foregroundStyle(palette.textMuted)
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 10)
+                        .padding(.bottom, 8)
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.isDark ? Color.white.opacity(0.035) : palette.surface.opacity(0.55))
+        .background(palette.isDark ? Color.white.opacity(0.03) : palette.surface.opacity(0.40))
         .onChange(of: items.map(\.id), initial: true) { _, ids in
             reconcileEditingState(validIds: ids, activeSessionKey: scene.activeSessionKey)
         }

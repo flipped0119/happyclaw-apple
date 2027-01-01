@@ -45,6 +45,41 @@ public struct SessionRowWorkerInfo: Equatable, Hashable, Sendable {
     }
 }
 
+/// Minimalist trailing badge on a parent conversation row in the expanded sidebar (`• 4`)
+/// when its background-task subtasks are collapsed into the parent row itself (FLP-498).
+public struct SessionRowWorkItemBadge: Equatable, Hashable, Sendable {
+    public enum Tone: Equatable, Hashable, Sendable {
+        case needsYou
+        case running
+        case quiet
+    }
+
+    public let total: Int
+    public let needsYouCount: Int
+    public let activeCount: Int
+    public let isExpanded: Bool
+
+    public init(total: Int, needsYouCount: Int, activeCount: Int, isExpanded: Bool) {
+        self.total = total
+        self.needsYouCount = needsYouCount
+        self.activeCount = activeCount
+        self.isExpanded = isExpanded
+    }
+
+    public var tone: Tone {
+        if needsYouCount > 0 { return .needsYou }
+        if activeCount > 0 { return .running }
+        return .quiet
+    }
+
+    public var accessibilityLabel: String {
+        var parts = ["后台任务 \(total) 个"]
+        if needsYouCount > 0 { parts.append("\(needsYouCount) 个待你处理") }
+        else if activeCount > 0 { parts.append("\(activeCount) 个进行中") }
+        return parts.joined(separator: "，")
+    }
+}
+
 /// Precomputed, pure-value render state for a single minimal conversation row.
 ///
 /// Row views take only this value (`Equatable`) and callbacks; they never touch `AppStore`,
@@ -84,6 +119,9 @@ public struct SessionRowViewState: Identifiable, Equatable, Sendable {
     }
     /// Fold lines for background-task workers follow this row in the same group.
     public var hasWorkItemFold = false
+    /// Minimalist trailing badge (`• N`) used by the expanded sidebar when background subtasks
+    /// are folded directly into the parent row (tapping expands/collapses subtask rows).
+    public var workItemFoldBadge: SessionRowWorkItemBadge? = nil
     /// Custom sidebar group membership (nil when ungrouped, pinned, or archived).
     public var customGroupId: String? = nil
     public var customGroupName: String? = nil
@@ -249,6 +287,7 @@ struct SessionRowLiveInput: Equatable, Sendable {
         calendar: Calendar,
         worker: SessionRowWorkerInfo? = nil,
         hasWorkItemFold: Bool = false,
+        workItemFoldBadge: SessionRowWorkItemBadge? = nil,
         customGroup: HCSidebarCustomGroup? = nil,
         isArchived: Bool = false
     ) -> SessionRowViewState {
@@ -283,6 +322,7 @@ struct SessionRowLiveInput: Equatable, Sendable {
             ),
             worker: worker,
             hasWorkItemFold: hasWorkItemFold,
+            workItemFoldBadge: workItemFoldBadge,
             customGroupId: effectiveGroup?.id,
             customGroupName: effectiveGroup?.name,
             isArchived: isArchived
@@ -312,7 +352,11 @@ extension SessionFeedRenderedSection {
         }
         func waits(_ unit: [SessionFeedRenderedEntry]) -> Bool {
             guard case let .row(state)? = unit.first else { return false }
-            if state.trailingStatus == .waitingAnswer || state.worker?.needsYou == true { return true }
+            if state.trailingStatus == .waitingAnswer
+                || state.worker?.needsYou == true
+                || (state.workItemFoldBadge?.needsYouCount ?? 0) > 0 {
+                return true
+            }
             return unit.contains { entry in
                 if case let .workItem(line) = entry { return line.needsYou }
                 return false

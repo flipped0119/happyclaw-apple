@@ -68,7 +68,9 @@ extension SessionsListContentView {
     var conversationListToolbar27: some ToolbarContent {
         let layout = toolbarLayout
         let secondaryBarItems = layout.barItems.filter { $0 != .action(.newSession) }
-        let hasNewSessionBarItem = layout.barItems.contains(.action(.newSession))
+        // Regular expanded sidebar moves New Session into the bottom-left floating glass capsule
+        // (`UnifiedSidebarFooterRow`), removing the isolated top-bar button (FLP-498).
+        let hasNewSessionBarItem = !isSidebarColumn && layout.barItems.contains(.action(.newSession))
 
         if showsTopBarAvatarAndMoreMenu {
             ToolbarItem(placement: .navigation) {
@@ -121,7 +123,9 @@ extension SessionsListContentView {
     var conversationListToolbar26: some ToolbarContent {
         let layout = toolbarLayout
         let secondaryBarItems = layout.barItems.filter { $0 != .action(.newSession) }
-        let hasNewSessionBarItem = layout.barItems.contains(.action(.newSession))
+        // Regular expanded sidebar moves New Session into the bottom-left floating glass capsule
+        // (`UnifiedSidebarFooterRow`), removing the isolated top-bar button (FLP-498).
+        let hasNewSessionBarItem = !isSidebarColumn && layout.barItems.contains(.action(.newSession))
 
         if showsTopBarAvatarAndMoreMenu {
             ToolbarItem(placement: .navigation) {
@@ -174,7 +178,7 @@ extension SessionsListContentView {
             if showsTopBarAvatarAndMoreMenu {
                 moreActionsMenu(layout)
             }
-            ForEach(layout.barItems, id: \.self) { item in
+            ForEach(layout.barItems.filter { !isSidebarColumn || $0 != .action(.newSession) }, id: \.self) { item in
                 switch item {
                 case let .action(action):
                     conversationListActionButton(action, inBar: true)
@@ -251,7 +255,7 @@ extension SessionsListContentView {
         .accessibilityIdentifier("chat-list-more-menu")
     }
 
-    enum ScopeTitleStyle { case bar, header, compactPill }
+    enum ScopeTitleStyle { case bar, header, compactPill, minimalHeader }
 
     func scopeTitleMenu(_ layout: HCConversationListToolbarLayout, style: ScopeTitleStyle) -> some View {
         let title = showWorkspaceDirectoryMode ? "工作区" : feedModel.scopeTitle
@@ -325,6 +329,23 @@ extension SessionsListContentView {
                 }
                 .padding(.horizontal, 6)
                 .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            case .minimalHeader:
+                HStack(alignment: .center, spacing: 5) {
+                    Text(title)
+                        .font(.headline.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if hasAttention {
+                        Circle().fill(palette.accent).frame(width: 6, height: 6).fixedSize()
+                    }
+                    Image(systemName: "chevron.down")
+                        .hcFont(.micro, weight: .semibold)
+                        .foregroundStyle(palette.textMuted)
+                        .fixedSize()
+                }
+                .frame(minHeight: 34)
                 .contentShape(Rectangle())
             }
         }

@@ -61,6 +61,16 @@ public final class SessionFeedModel {
             if hasRendered { sync() }
         }
     }
+    /// Expanded regular sidebar folds background subtasks into a minimalist trailing badge (`• N`)
+    /// directly on the parent conversation row by default; tapping the badge expands/collapses
+    /// subtask rows on demand (FLP-498).
+    public var foldsWorkItemsIntoRowBadge = false {
+        didSet {
+            guard foldsWorkItemsIntoRowBadge != oldValue else { return }
+            cachedSourceKey = nil
+            if hasRendered { sync() }
+        }
+    }
 
     /// Precomputed, Equatable render sections consumed directly by SwiftUI `List` / `LazyVStack`.
     public internal(set) var renderedSections: [SessionFeedRenderedSection] = []
@@ -102,6 +112,10 @@ public final class SessionFeedModel {
     @ObservationIgnored var isObserving = false
     @ObservationIgnored var observationGeneration: UInt64 = 0
     @ObservationIgnored var observationPassGeneration: UInt64 = 0
+    @ObservationIgnored var observationThrottleTask: Task<Void, Never>?
+    @ObservationIgnored var lastObservationSyncUptime: TimeInterval?
+    @ObservationIgnored var lastObservedSelectionKey: String?
+    @ObservationIgnored var observationThrottleInterval: TimeInterval = SidebarObservationThrottlePolicy.defaultIntervalSeconds
     @ObservationIgnored var dayChangeTask: Task<Void, Never>?
     @ObservationIgnored var cachedIdentityNamespace: String = ""
     /// Views showing this model, by token.
@@ -149,6 +163,7 @@ public final class SessionFeedModel {
         let workItemFold: WorkItemFoldExpansion
         let busyWorkItemIds: Set<String>
         let customGroupsRevision: UInt64
+        let foldsWorkItemsIntoRowBadge: Bool
     }
 
     var activeCustomGroupPrefs: WorkspaceSidebarPrefsStore? {
@@ -169,6 +184,7 @@ public final class SessionFeedModel {
 
     deinit {
         dayChangeTask?.cancel()
+        observationThrottleTask?.cancel()
     }
 
     /// The list has been built or is being observed, so a state change should rebuild it.
@@ -327,7 +343,8 @@ public final class SessionFeedModel {
             workItemsRevision: workItemsRevision,
             workItemFold: workItemFold,
             busyWorkItemIds: busyWorkItemIds,
-            customGroupsRevision: customGroupsRevision
+            customGroupsRevision: customGroupsRevision,
+            foldsWorkItemsIntoRowBadge: foldsWorkItemsIntoRowBadge
         )
         let minuteBucket = Int(now.timeIntervalSince1970 / 60)
         let timeBucketChanged = minuteBucket != cachedMinuteBucket || calendar != cachedCalendar || cachedBoundaries == nil
@@ -497,17 +514,23 @@ public final class SessionFeedModel {
             }
             return SessionFeedRenderedSection(bucket: section.bucket, entries: entries)
         }
+        let nextSections: [SessionFeedRenderedSection]
         if projectsCustomGroupsOrArchive, let groupPrefs {
-            renderedSections = SessionFeedRenderedSection.projectingCustomGroups(
+            nextSections = SessionFeedRenderedSection.projectingCustomGroups(
                 builtSections,
                 groups: groupPrefs.customGroups,
                 assignedGroupId: { groupPrefs.customGroupId(forSessionKey: $0) },
                 isArchived: { groupPrefs.isSessionArchived($0) }
             )
         } else {
-            renderedSections = builtSections
+            nextSections = builtSections
         }
-        isDirty = false
+        // Equivalence isolation: concurrent background-task updates that leave rendered rows/badges
+        // identical must not trigger `@Observable` List redraws (FLP-498).
+        if renderedSections != nextSections {
+            renderedSections = nextSections
+        }
+        if isDirty { isDirty = false }
 
         cachedSnapshot = snap
         cachedPrefixRows = prefixRows
@@ -522,10 +545,16 @@ public final class SessionFeedModel {
         })
         requestMissingWorkItems(in: snap.rows, index: workItemIndex, now: now)
         setStatusCounts(liveInput.statusCounts(for: snap.rows))
-        displayedConversationCount = snap.counts.conversations
-        hasUnloadedConversations = snap.counts.hasUnloaded
-        // Search also looks through the loaded background-task workers.
-        loadedRowCountInScope = snap.counts.listed + snap.counts.workItems
+        if displayedConversationCount != snap.counts.conversations {
+            displayedConversationCount = snap.counts.conversations
+        }
+        if hasUnloadedConversations != snap.counts.hasUnloaded {
+            hasUnloadedConversations = snap.counts.hasUnloaded
+        }
+        let nextLoadedCount = snap.counts.listed + snap.counts.workItems
+        if loadedRowCountInScope != nextLoadedCount {
+            loadedRowCountInScope = nextLoadedCount
+        }
         if !isSearching, fillTask == nil, case .idle = loadState {
             loadState = SessionFeed.settledState(snap, wanted: limit)
         }

@@ -88,6 +88,29 @@ extension ChatFeatureView {
     /// `surfaceToken`; the controller keeps its rebuild budget across that `.mount` (same session key).
     var swiftUIScrollSurface: some View {
         let timeline = scene.activeMessages
+        #if canImport(UIKit)
+        return ChatSwiftUISurfaceView(
+            viewport: viewport,
+            scroll: scroll,
+            rowUIState: rowUIState,
+            rowPin: rowPin,
+            rowAction: $rowAction,
+            isContentUnderTopBar: isContentUnderTopBar,
+            followsBottomOnSizeChange: followsBottomOnSizeChange,
+            showsLiveTurn: showsLiveTurn,
+            horizontalPadding: horizontalPadding,
+            hideJumpButton: isCompactFloatingCollapsed,
+            dockInsetBridge: dockInsetBridge,
+            content: { AnyView(swiftUIListContent(timeline: timeline)) },
+            onScrollSample: { old, new in
+                handleScrollSample(from: old, to: new, tracker: viewport.tracker)
+            },
+            onAppearWithProxy: { proxy in
+                viewport.proxy = proxy
+                mountScrollSurface(viewport)
+            }
+        )
+        #else
         return ChatSwiftUISurfaceView(
             viewport: viewport,
             scroll: scroll,
@@ -108,6 +131,7 @@ extension ChatFeatureView {
                 mountScrollSurface(viewport)
             }
         )
+        #endif
     }
 
     /// Keep the end of the content in view while it grows: only while following the bottom, and

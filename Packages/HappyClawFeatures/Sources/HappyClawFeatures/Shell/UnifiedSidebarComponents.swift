@@ -4,6 +4,239 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
 
+/// Pure on-demand search visibility and toggle rules for the minimalist expanded sidebar (FLP-498).
+enum SidebarOnDemandSearchPolicy {
+    static func isSearchVisible(isPresented: Bool, query: String) -> Bool {
+        isPresented || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    static func toggle(currentlyPresented: Bool, query: String) -> (presented: Bool, clearsQuery: Bool) {
+        if isSearchVisible(isPresented: currentlyPresented, query: query) {
+            return (presented: false, clearsQuery: true)
+        }
+        return (presented: true, clearsQuery: false)
+    }
+}
+
+/// Compact inline on-demand search bar revealed at the top of the expanded sidebar ONLY when
+/// triggered from the bottom-left `🔍` glass capsule or collapsed rail search button.
+struct SidebarOnDemandSearchBar: View {
+    @Environment(\.hcPalette) private var palette
+    @Binding var query: String
+    @Binding var isPresented: Bool
+    let prompt: String
+    @FocusState private var isFieldFocused: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(palette.textMuted)
+                TextField(prompt, text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.subheadline)
+                    .foregroundStyle(palette.textPrimary)
+                    .focused($isFieldFocused)
+                    .submitLabel(.search)
+                    .accessibilityIdentifier("sidebar-ondemand-search-field")
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(palette.textMuted)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清空搜索")
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 34)
+            .hcLiquidGlass(in: Capsule(), interactive: true)
+
+            Button("取消") {
+                HCHaptics.light()
+                query = ""
+                isFieldFocused = false
+                isPresented = false
+            }
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(palette.textSecondary)
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("sidebar-ondemand-search-cancel")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .onAppear {
+            isFieldFocused = true
+        }
+        .onChange(of: isPresented) { _, presented in
+            if presented {
+                isFieldFocused = true
+            } else {
+                isFieldFocused = false
+            }
+        }
+    }
+}
+
+/// Minimalist single-line header row at the top of the expanded sidebar (FLP-498):
+/// leading scope switcher, optional dismissible active status/workspace filter pill, and trailing compact filter menu.
+struct SidebarMinimalHeaderRow<ScopeTitle: View>: View {
+    let palette: HappyClawPalette
+    let leadingInset: CGFloat
+    let grouped: Bool
+    let statusFilter: SessionStatusFilter
+    let statusCounts: SessionStatusCounts
+    let directoryFilterMode: HCWorkspaceSidebarFilterMode
+    let onClearStatusFilter: () -> Void
+    let onClearDirectoryFilter: () -> Void
+    let onSelectGrouped: (Bool) -> Void
+    let onSelectStatus: (SessionStatusFilter) -> Void
+    let onSelectDirectoryFilter: (HCWorkspaceSidebarFilterMode) -> Void
+    @ViewBuilder let scopeTitle: () -> ScopeTitle
+
+    private var activeFilterPillTitle: String? {
+        if grouped {
+            return directoryFilterMode == .all ? nil : directoryFilterMode.label
+        }
+        return statusFilter == .all ? nil : statusFilter.title
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            scopeTitle()
+                .buttonStyle(.borderless)
+            if let pillTitle = activeFilterPillTitle {
+                Button {
+                    HCHaptics.selection()
+                    if grouped {
+                        onClearDirectoryFilter()
+                    } else {
+                        onClearStatusFilter()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(pillTitle)
+                        Image(systemName: "xmark")
+                            .hcScaledFont(size: 8, weight: .bold)
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(palette.accent)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(palette.accentSoft))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清除筛选：\(pillTitle)")
+                .accessibilityIdentifier("sidebar-active-status-filter-pill")
+            }
+            Spacer(minLength: 4)
+            SidebarMinimalFilterMenu(
+                grouped: grouped,
+                statusFilter: statusFilter,
+                statusCounts: statusCounts,
+                directoryFilterMode: directoryFilterMode,
+                palette: palette,
+                onSelectGrouped: onSelectGrouped,
+                onSelectStatus: onSelectStatus,
+                onSelectDirectoryFilter: onSelectDirectoryFilter
+            )
+        }
+        .padding(.leading, leadingInset)
+        .padding(.trailing, 10)
+        .padding(.top, 2)
+        .padding(.bottom, 4)
+    }
+}
+
+/// Compact single-button filter & grouping menu placed on the trailing edge of the sidebar's
+/// minimalist 1-line header, replacing the 4-layer stacked mode/workspace/status filter wall.
+struct SidebarMinimalFilterMenu: View {
+    let grouped: Bool
+    let statusFilter: SessionStatusFilter
+    let statusCounts: SessionStatusCounts
+    let directoryFilterMode: HCWorkspaceSidebarFilterMode
+    let palette: HappyClawPalette
+    let onSelectGrouped: (Bool) -> Void
+    let onSelectStatus: (SessionStatusFilter) -> Void
+    let onSelectDirectoryFilter: (HCWorkspaceSidebarFilterMode) -> Void
+
+    private var hasActiveFilter: Bool {
+        grouped ? (directoryFilterMode != .all) : (statusFilter != .all)
+    }
+
+    var body: some View {
+        Menu {
+            Section("显示方式") {
+                Button {
+                    HCHaptics.selection()
+                    onSelectGrouped(false)
+                } label: {
+                    Label("最近对话", systemImage: grouped ? "clock" : "checkmark")
+                }
+                .accessibilityIdentifier("chat-list-mode-recent")
+
+                Button {
+                    HCHaptics.selection()
+                    onSelectGrouped(true)
+                } label: {
+                    Label("按工作区分组", systemImage: grouped ? "checkmark" : "folder")
+                }
+                .accessibilityIdentifier("chat-list-mode-workspace")
+            }
+
+            if grouped {
+                Section("筛选工作区") {
+                    ForEach(HCWorkspaceSidebarFilterMode.allCases, id: \.self) { mode in
+                        Button {
+                            HCHaptics.selection()
+                            onSelectDirectoryFilter(mode)
+                        } label: {
+                            Label(
+                                mode.label,
+                                systemImage: directoryFilterMode == mode ? "checkmark" : "circle.fill"
+                            )
+                        }
+                        .accessibilityIdentifier("sidebar-dir-filter-\(mode.rawValue)")
+                    }
+                }
+            } else {
+                Section("状态筛选") {
+                    ForEach(SessionStatusFilter.allCases) { filter in
+                        let count = statusCounts[filter]
+                        if filter == .all || filter == statusFilter || count > 0 {
+                            Button {
+                                HCHaptics.selection()
+                                onSelectStatus(filter)
+                            } label: {
+                                let labelText = count > 0 ? "\(filter.title) (\(count))" : filter.title
+                                Label(
+                                    labelText,
+                                    systemImage: statusFilter == filter ? "checkmark" : "circle.fill"
+                                )
+                            }
+                            .accessibilityIdentifier(filter.accessibilityId)
+                        }
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: hasActiveFilter ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
+                .hcScaledFont(size: 14, weight: .medium)
+                .foregroundStyle(hasActiveFilter ? palette.accent : palette.textSecondary)
+                .frame(width: 32, height: 32)
+                .contentShape(Circle())
+        }
+        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .accessibilityLabel(hasActiveFilter ? "筛选与视图方式（已启用筛选）" : "筛选与视图方式")
+        .accessibilityIdentifier("sidebar-header-filter-menu")
+    }
+}
+
 /// Pure presentation rules for the single unified sidebar section `Menu` so unit tests can verify
 /// secondary-section highlighting, return-to-chat ordering, and strict pending-inbox-only red dot.
 enum HCSidebarMenuPolicy {
@@ -175,13 +408,15 @@ struct UnifiedSidebarSectionMenu: View {
     }
 }
 
-/// Floating Liquid Glass bottom bar pinned to the unified sidebar's bottom edge via
-/// `.hcSafeAreaBar(edge: .bottom)`: left native `.glass` capsule account button (opens large
-/// Settings Sheet) paired with the single right native `.glass` circular section `Menu`.
+/// Minimalist bottom-left dual floating native Liquid Glass capsules pinned to the expanded
+/// sidebar's bottom edge via `.hcSafeAreaBar(edge: .bottom)` (FLP-498):
+/// - Left accent glass capsule: `[ ✎ 新建 ]`
+/// - Right dual-icon glass capsule: `[ 🔍 | ⚙ ]` (on-demand search + unified section/account menu)
 struct UnifiedSidebarFooterRow: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let activeSection: AppTab
     let onSelectSection: (AppTab) -> Void
@@ -196,38 +431,211 @@ struct UnifiedSidebarFooterRow: View {
         return username.isEmpty ? "账号" : username
     }
 
+    private var targetNewSessionWorkspaceJid: String? {
+        HCDuoAdaptiveLayoutPolicy.resolvedRailNewSessionWorkspaceJid(
+            feedTargetWorkspaceJid: scene.conversationFeedModel?.activeTargetWorkspace?.jid,
+            sceneSelectedWorkspaceJid: scene.selectedWorkspace?.jid,
+            storeSelectedWorkspaceJid: store.selectedWorkspace?.jid,
+            firstWorkspaceJid: store.workspaces.first?.jid
+        )
+    }
+
+    private var isSearchActive: Bool {
+        SidebarOnDemandSearchPolicy.isSearchVisible(
+            isPresented: scene.sidebarSearchPresented,
+            query: scene.conversationFeedModel?.query ?? ""
+        )
+    }
+
+    private var pendingInboxCount: Int {
+        store.pendingInboxBadgeCount
+    }
+
+    private var isOnSecondarySection: Bool {
+        HCSidebarMenuPolicy.highlightsSecondarySection(activeSection: activeSection)
+    }
+
+    private var showsAlertDot: Bool {
+        HCSidebarMenuPolicy.showsInboxAlertDot(pendingInboxCount: pendingInboxCount)
+    }
+
+    private var normalizedActive: AppTab {
+        HCShellChromePolicy.section(for: activeSection)
+    }
+
     var body: some View {
         HCGlassEffectGroup(spacing: 10) {
             HStack(spacing: 10) {
+                // Capsule 1: Prominent accent native Liquid Glass `[ ✎ 新建 ]`
                 Button {
-                    HCHaptics.selection()
-                    onOpenSettings()
-                } label: {
-                    HStack(spacing: 8) {
-                        UnifiedSidebarAccountAvatar(user: store.currentUser, palette: palette, size: 26)
-                        Text(displayName)
-                            .hcFont(.meta, weight: .semibold)
-                            .foregroundStyle(palette.textPrimary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Spacer(minLength: 0)
+                    guard let wsJid = targetNewSessionWorkspaceJid else { return }
+                    HCHaptics.light()
+                    if scene.settingsSheetPresented {
+                        scene.settingsSheetPresented = false
                     }
-                    .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                    if HCSidebarMenuPolicy.showsReturnToChat(activeSection: activeSection) {
+                        onSelectSection(.chat)
+                    }
+                    scene.newSessionWorkspaceJid = wsJid
+                } label: {
+                    HStack(spacing: 6) {
+                        if store.isCreatingSession {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(palette.onAccent)
+                        } else {
+                            Image(systemName: "square.and.pencil")
+                                .hcScaledFont(size: 14, weight: .semibold)
+                        }
+                        Text("新建")
+                            .hcFont(.meta, weight: .semibold)
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(palette.onAccent)
+                    .padding(.horizontal, 6)
+                    .frame(minHeight: 30)
                 }
                 .hcNativeGlassButtonStyle(
-                    prominent: false,
-                    tint: scene.settingsSheetPresented ? palette.accent : nil,
+                    prominent: true,
+                    tint: palette.accent,
                     shape: .capsule
                 )
-                .accessibilityAddTraits(scene.settingsSheetPresented ? .isSelected : [])
-                .accessibilityLabel("账号与设置，\(displayName)")
-                .accessibilityIdentifier("section-bar-platform")
+                .disabled(store.isCreatingSession || targetNewSessionWorkspaceJid == nil)
+                .accessibilityLabel("新建会话")
+                .accessibilityIdentifier("chat-list-new-session")
 
-                UnifiedSidebarSectionMenu(
-                    activeSection: activeSection,
-                    onSelectSection: onSelectSection,
-                    onOpenInbox: onOpenInbox
-                )
+                Spacer(minLength: 4)
+
+                // Capsule 2: Dual-icon native Liquid Glass `[ 🔍 | ⚙ ]`
+                HStack(spacing: 0) {
+                    Button {
+                        HCHaptics.light()
+                        let next = SidebarOnDemandSearchPolicy.toggle(
+                            currentlyPresented: scene.sidebarSearchPresented,
+                            query: scene.conversationFeedModel?.query ?? ""
+                        )
+                        withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                            if next.clearsQuery {
+                                scene.conversationFeedModel?.query = ""
+                            }
+                            scene.sidebarSearchPresented = next.presented
+                        }
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                            .hcScaledFont(size: 15, weight: isSearchActive ? .semibold : .medium)
+                            .foregroundStyle(isSearchActive ? palette.accent : palette.textPrimary)
+                            .frame(width: 42, height: 38)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isSearchActive ? "关闭搜索" : "搜索会话")
+                    .accessibilityAddTraits(isSearchActive ? .isSelected : [])
+                    .accessibilityIdentifier("sidebar-footer-search")
+
+                    Rectangle()
+                        .fill(palette.textPrimary.opacity(palette.isDark ? 0.14 : 0.10))
+                        .frame(width: 0.5, height: 18)
+                        .accessibilityHidden(true)
+
+                    Menu {
+                        if HCSidebarMenuPolicy.showsReturnToChat(activeSection: activeSection) {
+                            Button {
+                                HCHaptics.selection()
+                                onSelectSection(.chat)
+                            } label: {
+                                Label("返回对话", systemImage: AppTab.chat.systemImage)
+                            }
+                            .accessibilityIdentifier("sidebar-menu-chat")
+
+                            Divider()
+                        }
+
+                        Button {
+                            HCHaptics.selection()
+                            onSelectSection(.agents)
+                        } label: {
+                            Label(
+                                "智能体",
+                                systemImage: normalizedActive == .agents ? "checkmark" : AppTab.agents.systemImage
+                            )
+                        }
+                        .accessibilityIdentifier("sidebar-menu-agents")
+
+                        Button {
+                            HCHaptics.selection()
+                            onSelectSection(.automations)
+                        } label: {
+                            Label(
+                                "自动化与工作项",
+                                systemImage: normalizedActive == .automations ? "checkmark" : AppTab.automations.systemImage
+                            )
+                        }
+                        .accessibilityIdentifier("sidebar-menu-automations")
+
+                        Button {
+                            HCHaptics.light()
+                            onOpenInbox()
+                        } label: {
+                            if let badge = PendingInbox.badgeText(for: pendingInboxCount) {
+                                Label {
+                                    Text("收件箱")
+                                    Text("\(badge) 项待处理")
+                                } icon: {
+                                    Image(systemName: "tray")
+                                }
+                            } else {
+                                Label("收件箱", systemImage: "tray")
+                            }
+                        }
+                        .accessibilityIdentifier("sidebar-menu-inbox")
+
+                        Divider()
+
+                        Button {
+                            HCHaptics.selection()
+                            onOpenSettings()
+                        } label: {
+                            Label {
+                                Text("设置与账号")
+                                Text(displayName)
+                            } icon: {
+                                Image(systemName: "gearshape")
+                            }
+                        }
+                        .accessibilityIdentifier("section-bar-platform")
+                    } label: {
+                        Image(systemName: "gearshape")
+                            .hcScaledFont(size: 15, weight: (isOnSecondarySection || scene.settingsSheetPresented) ? .semibold : .medium)
+                            .foregroundStyle(
+                                (isOnSecondarySection || scene.settingsSheetPresented)
+                                    ? palette.accent
+                                    : palette.textPrimary
+                            )
+                            .frame(width: 42, height: 38)
+                            .overlay(alignment: .topTrailing) {
+                                if showsAlertDot {
+                                    Circle()
+                                        .fill(palette.danger)
+                                        .frame(width: 7, height: 7)
+                                        .offset(x: -7, y: 7)
+                                        .allowsHitTesting(false)
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                    }
+                    .menuIndicator(.hidden)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(
+                        showsAlertDot
+                            ? "更多与设置，收件箱有 \(pendingInboxCount) 项待处理"
+                            : "更多与设置，\(displayName)"
+                    )
+                    .accessibilityAddTraits(isOnSecondarySection ? .isSelected : [])
+                    .accessibilityIdentifier("sidebar-workspace-menu")
+                }
+                .padding(.horizontal, 4)
+                .hcLiquidGlass(in: Capsule(), interactive: true)
             }
         }
         .padding(.horizontal, 12)

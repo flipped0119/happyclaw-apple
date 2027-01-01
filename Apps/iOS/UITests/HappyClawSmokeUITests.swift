@@ -173,8 +173,14 @@ final class HappyClawSmokeUITests: XCTestCase {
         )
 
         let platformTab = app.buttons["section-bar-platform"].firstMatch
-        XCTAssertTrue(platformTab.waitForExistence(timeout: 5), "Account & Settings button must exist on iPad")
-        platformTab.tap()
+        if platformTab.waitForExistence(timeout: 2), platformTab.isHittable {
+            platformTab.tap()
+        } else {
+            XCTAssertTrue(
+                app.selectUnifiedSidebarMenuItem(identifier: "section-bar-platform", label: "设置与账号"),
+                "Account & Settings must be reachable from the bottom-left sidebar Menu on iPad"
+            )
+        }
 
         // 5. Verify Theme Gallery opens in Platform detail column and switches Dark + Neutral ("极简石墨") cleanly.
         XCTAssertTrue(app.staticTexts["实时主题画廊"].waitForExistence(timeout: 6), "Platform detail should display Theme Gallery on iPad")

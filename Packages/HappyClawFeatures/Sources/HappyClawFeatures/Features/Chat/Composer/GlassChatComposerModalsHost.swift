@@ -399,14 +399,22 @@ struct GlassChatComposerAuxBanners: View {
 /// Concrete non-generic wrapper for the queued follow-ups strip inside the composer card.
 struct GlassChatComposerQueuedTray: View {
     @Environment(\.hcPalette) private var palette
+    @Environment(\.hcSidebarTransientState) private var shellTransientState
     let queuedItems: [QueuedFollowUp]
     let isKeyboardActive: Bool
 
     var body: some View {
-        if !queuedItems.isEmpty {
-            QueuedFollowUpsPanel(items: queuedItems, isKeyboardActive: isKeyboardActive)
-            Divider()
-                .overlay(palette.border.opacity(0.45))
+        Group {
+            if !queuedItems.isEmpty {
+                QueuedFollowUpsPanel(items: queuedItems, isKeyboardActive: isKeyboardActive)
+                Divider()
+                    .overlay(palette.border.opacity(0.40))
+            }
+        }
+        .onChange(of: queuedItems.isEmpty) { _, isEmpty in
+            if isEmpty, shellTransientState?.queuedFollowUpsCollapsed == true {
+                shellTransientState?.queuedFollowUpsCollapsed = false
+            }
         }
     }
 }
