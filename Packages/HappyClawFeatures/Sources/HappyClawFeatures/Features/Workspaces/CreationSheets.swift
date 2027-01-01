@@ -44,7 +44,7 @@ struct SessionCreationSheet: View {
                     Text("适用于宿主机 Git 工作区；后端会检查仓库条件。").font(.caption).foregroundStyle(.secondary)
                 }
             }
-            .formStyle(.grouped)
+            .hcGroupedFormStyle()
             .disabled(store.isCreatingSession)
             .navigationTitle("新建会话")
             .toolbar {

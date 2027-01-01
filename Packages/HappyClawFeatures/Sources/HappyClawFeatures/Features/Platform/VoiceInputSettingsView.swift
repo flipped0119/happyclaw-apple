@@ -120,12 +120,10 @@ struct VoiceInputSettingsView: View {
                                 )
                                 .font(.subheadline.weight(.semibold))
                             }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 9)
-                            .background(Capsule().fill(testDictation.isRecording ? palette.danger : palette.accent))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
+                        .tint(testDictation.isRecording ? palette.danger : palette.accent)
 
                         if testDictation.isRecording {
                             HCLiveAudioWaveform(level: testDictation.audioLevel, color: palette.danger)

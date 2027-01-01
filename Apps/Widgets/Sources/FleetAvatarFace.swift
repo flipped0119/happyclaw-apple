@@ -56,6 +56,7 @@ enum HCFleetAvatarLookResolver {
 
 /// The extension uses the same brand artwork for every resolved look.
 struct HCFleetAvatarFace: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.widgetRenderingMode) private var renderingMode
     let mood: HCFleetAvatarMood
     let size: CGFloat
@@ -72,25 +73,48 @@ struct HCFleetAvatarFace: View {
         self.showsBadge = showsBadge
     }
 
+    private var badgeDiameter: CGFloat {
+        let d = max(10, size * 0.42)
+        switch mood {
+        case .working, .stale:
+            return d * 0.62
+        case .needsYou, .failed, .done:
+            return d
+        case .idle:
+            return 0
+        }
+    }
+
     var body: some View {
         let hasBadge = showsBadge && size > 18 && mood != .idle
         let overhang = hasBadge ? size * 0.14 : 0
         let innerSize = size - overhang
-        Image("HappyClawMark")
-            .resizable()
-            .interpolation(.high)
-            .widgetAccentedRenderingMode(.desaturated)
-            .frame(width: innerSize, height: innerSize)
-            .clipShape(RoundedRectangle(cornerRadius: innerSize * 0.24, style: .continuous))
-            .saturation(mood == .stale ? 0 : 1)
-            .opacity(mood == .stale ? 0.62 : 1)
-            .frame(width: size, height: size, alignment: .topLeading)
-            .overlay(alignment: .bottomTrailing) {
-                if hasBadge {
-                    badge
+        let cutoutDiameter = badgeDiameter + 3
+        ZStack(alignment: .bottomTrailing) {
+            Image("HappyClawMark")
+                .resizable()
+                .interpolation(.high)
+                .widgetAccentedRenderingMode(.desaturated)
+                .frame(width: innerSize, height: innerSize)
+                .clipShape(RoundedRectangle(cornerRadius: innerSize * 0.24, style: .continuous))
+                .saturation(mood == .stale ? 0 : 1)
+                .opacity(mood == .stale ? 0.62 : 1)
+                .frame(width: size, height: size, alignment: .topLeading)
+                .overlay(alignment: .bottomTrailing) {
+                    if hasBadge {
+                        Circle()
+                            .frame(width: cutoutDiameter, height: cutoutDiameter)
+                            .offset(x: 1.5, y: 1.5)
+                            .blendMode(.destinationOut)
+                    }
                 }
+                .compositingGroup()
+
+            if hasBadge {
+                badge
             }
-            .accessibilityHidden(true)
+        }
+        .accessibilityHidden(true)
     }
 
     @ViewBuilder
@@ -114,7 +138,7 @@ struct HCFleetAvatarFace: View {
 
     private func circle(_ diameter: CGFloat, tone: HCFleetPalette.Tone, symbol: String? = nil) -> some View {
         Circle()
-            .fill(tone.dot(onDark: true))
+            .fill(tone.dot(onDark: colorScheme == .dark || renderingMode != .fullColor))
             .frame(width: diameter, height: diameter)
             .overlay {
                 if let symbol {
@@ -122,9 +146,6 @@ struct HCFleetAvatarFace: View {
                         .font(.system(size: diameter * 0.54, weight: .bold)) // hc-allow-fixed-font: fixed badge geometry
                         .foregroundStyle(.white)
                 }
-            }
-            .overlay {
-                Circle().stroke(renderingMode == .accented ? Color.clear : Color.black, lineWidth: 1.5)
             }
             .widgetAccentable()
     }

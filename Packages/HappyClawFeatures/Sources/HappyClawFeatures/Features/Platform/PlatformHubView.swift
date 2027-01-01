@@ -174,11 +174,23 @@ struct PlatformHubView: View {
     }
 
     private var inboxRow: some View {
-        HStack {
-            Label("待处理收件箱", systemImage: "tray")
-            Spacer()
-            Text("\(PendingInbox.badgeText(for: store.pendingInboxBadgeCount) ?? "0")").monospacedDigit()
+        HStack(spacing: 12) {
+            HCTelegramSettingsIcon(
+                systemName: "tray.fill",
+                color: HCPlatformIconStyle.color(for: .inbox),
+                size: 28
+            )
+            Text("待处理收件箱")
+                .hcFont(.meta, weight: .medium)
+            Spacer(minLength: 6)
+            if let badge = PendingInbox.badgeText(for: store.pendingInboxBadgeCount) {
+                Text(badge)
+                    .hcFont(.caption, weight: .semibold)
+                    .monospacedDigit()
+                    .foregroundStyle(palette.accent)
+            }
         }
+        .padding(.vertical, 2)
         // 合成一个元素：否则标签会落到图标、文字和数字上各读一遍。
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("待处理收件箱，\(store.pendingInboxBadgeCount) 项")

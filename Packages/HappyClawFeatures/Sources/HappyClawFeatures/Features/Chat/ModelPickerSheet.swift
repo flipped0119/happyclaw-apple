@@ -165,57 +165,46 @@ struct ModelPickerSheet: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                ambientGlassBackdrop
-
-                List {
-                    Section {
-                        Text("模型与推理强度将在下一轮生效。切换模型时保留当前强度；若新模型不支持，则采用其默认强度。")
-                            .font(.footnote)
-                        if let error = store.modelUpdateError {
-                            Label(error, systemImage: "exclamationmark.circle").foregroundStyle(palette.danger)
-                        }
-                        if store.isUpdatingModelSelection { ProgressView("正在提交…") }
+            List {
+                Section {
+                    Text("模型与推理强度将在下一轮生效。切换模型时保留当前强度；若新模型不支持，则采用其默认强度。")
+                        .font(.footnote)
+                    if let error = store.modelUpdateError {
+                        Label(error, systemImage: "exclamationmark.circle").foregroundStyle(palette.danger)
                     }
-                    if let selection, !selection.effortSwitchTargets.isEmpty {
-                        let targets = selection.effortSwitchTargets
-                        let usesSiblingVariants = targets.contains { $0.targetModel != nil }
-                        Section {
-                            ScrollView(.horizontal) {
-                                HStack(spacing: 8) {
-                                    ForEach(targets) { target in
-                                        let active = target.isCurrent
-                                        Button {
-                                            HCHaptics.selection()
-                                            Task {
-                                                await scene.applyEffortTarget(target, in: selection)
-                                            }
-                                        } label: {
-                                            HStack(spacing: 5) {
-                                                if active {
-                                                    Image(systemName: "checkmark")
-                                                        .hcScaledFont(size: 11, weight: .bold)
-                                                }
-                                                Text(ModelEffortLabels.display(for: target.effort))
-                                                    .font(.subheadline.weight(active ? .semibold : .medium))
-                                            }
-                                            .foregroundStyle(active ? palette.onAccent : palette.textPrimary)
-                                            .padding(.horizontal, 14)
-                                            .padding(.vertical, 9)
-                                            .background(
-                                                Capsule()
-                                                    .fill(active ? palette.accent : (palette.isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.055)))
-                                            )
-                                            .contentShape(Capsule())
+                    if store.isUpdatingModelSelection { ProgressView("正在提交…") }
+                }
+                if let selection, !selection.effortSwitchTargets.isEmpty {
+                    let targets = selection.effortSwitchTargets
+                    let usesSiblingVariants = targets.contains { $0.targetModel != nil }
+                    Section {
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 8) {
+                                ForEach(targets) { target in
+                                    let active = target.isCurrent
+                                    Button {
+                                        HCHaptics.selection()
+                                        Task {
+                                            await scene.applyEffortTarget(target, in: selection)
                                         }
-                                        .buttonStyle(HCTactileButtonStyle(.capsule))
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            if active {
+                                                Image(systemName: "checkmark")
+                                                    .hcScaledFont(size: 11, weight: .bold)
+                                            }
+                                            Text(ModelEffortLabels.display(for: target.effort))
+                                                .font(.subheadline.weight(active ? .semibold : .medium))
+                                        }
                                     }
+                                    .hcNativeChipButtonStyle(selected: active)
                                 }
-                                .padding(.vertical, 4)
                             }
-                            .scrollIndicators(.hidden)
-                            .listRowBackground(glassRowBackground(highlighted: false))
-                        } header: {
+                            .padding(.vertical, 4)
+                        }
+                        .scrollIndicators(.hidden)
+                        .listRowBackground(glassRowBackground(highlighted: false))
+                    } header: {
                             HStack(spacing: 6) {
                                 Image(systemName: "brain.head.profile")
                                     .foregroundStyle(palette.accent)
@@ -348,7 +337,6 @@ struct ModelPickerSheet: View {
                     }
                 }
                 .hcGroupedListStyle()
-            }
             .searchable(text: $searchText, prompt: "搜索连接或模型名称")
             .interactiveDismissDisabled(store.isUpdatingModelSelection)
             .navigationTitle("选择模型")
@@ -392,16 +380,11 @@ struct ModelPickerSheet: View {
         }
     }
 
-    // MARK: - Zero-Jank Themed Backdrop & Rows (Eliminates Nested Material Frame Drops)
-
-    private var ambientGlassBackdrop: some View {
-        palette.canvas
-            .ignoresSafeArea()
-    }
+    // MARK: - Themed Row Surface
 
     private func glassRowBackground(highlighted: Bool) -> some View {
         Rectangle()
-            .fill(highlighted ? palette.accentSoft : palette.surface)
+            .fill(highlighted ? palette.accentSoft : palette.groupedCard)
     }
 
     private func connectionSectionHeader(_ connection: ModelConnectionOption) -> some View {
@@ -480,30 +463,10 @@ struct ModelPickerSheet: View {
                         if item.formattedContextWindow != nil || !item.efforts.isEmpty {
                             HStack(spacing: 6) {
                                 if let windowText = item.formattedContextWindow ?? formattedContextWindow(item.contextWindow) {
-                                    Text(windowText)
-                                        .hcScaledFont(size: 10, weight: .semibold, design: .monospaced)
-                                        .foregroundStyle(palette.textSecondary)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(
-                                            Capsule()
-                                                .fill(palette.isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.055))
-                                        )
+                                    HCStatusBadge(windowText, tone: .neutral)
                                 }
                                 if !item.efforts.isEmpty {
-                                    HStack(spacing: 2) {
-                                        Image(systemName: "slider.horizontal.3")
-                                            .hcScaledFont(size: 9, weight: .semibold)
-                                        Text("可调推理")
-                                            .hcScaledFont(size: 10, weight: .medium)
-                                    }
-                                    .foregroundStyle(palette.textMuted)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(
-                                        Capsule()
-                                            .fill(palette.isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.04))
-                                    )
+                                    HCStatusBadge("可调推理", tone: .neutral)
                                 }
                             }
                         }
@@ -543,7 +506,6 @@ struct ModelPickerSheet: View {
             .hcScaledFont(size: 20, weight: .semibold)
             .symbolRenderingMode(.palette)
             .foregroundStyle(palette.onAccent, palette.accent)
-            .shadow(color: palette.accent.opacity(0.32), radius: 4, y: 1)
     }
 
     private func effortBinding(for selection: SessionModelSelectionState) -> Binding<String> {

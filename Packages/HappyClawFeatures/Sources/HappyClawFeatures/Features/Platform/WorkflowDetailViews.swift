@@ -102,6 +102,7 @@ struct WorkItemDetailView: View {
                 }.disabled(account?.workItemsStore.busyItemIDs.contains(item.id) ?? true)
             }
         }
+        .hcGroupedListStyle()
         .hcReadableDetailMargins()
         .navigationTitle(item.title)
         .task(id: item.id) { await account?.loadWorkItem(id: item.id) }
@@ -159,6 +160,7 @@ struct MemoryDetailView: View {
                     if model.versions.isEmpty { Text("暂无版本记录").foregroundStyle(.secondary) }
                 }
             }
+            .hcGroupedFormStyle()
             .navigationTitle("记忆详情")
             .task(id: model.itemId) {
                 await model.reload(for: account)
@@ -184,7 +186,10 @@ struct PendingInboxView: View {
             let items = store.inboxItems
             let actions = items.filter { $0.kind != .running }
             let running = items.filter { $0.kind == .running }
-            if items.isEmpty { ContentUnavailableView("暂无待处理事项", systemImage: "tray") }
+            if items.isEmpty {
+                ContentUnavailableView("暂无待处理事项", systemImage: "tray")
+                    .listRowBackground(Color.clear)
+            }
             if !actions.isEmpty {
                 Section("待你处理") { ForEach(actions) { inboxRow($0) } }
             }
@@ -192,6 +197,7 @@ struct PendingInboxView: View {
                 Section("运行中") { ForEach(running) { inboxRow($0) } }
             }
         }
+        .hcGroupedListStyle()
         .navigationTitle("待处理收件箱（\(PendingInbox.badgeText(for: store.pendingInboxBadgeCount) ?? "0")）")
         .task { await store.refreshInbox() }
         .refreshable { await store.refreshInbox() }

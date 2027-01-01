@@ -127,6 +127,7 @@ extension GlassChatComposer {
         let optionsCount = trigger.map {
             ComposerAutocompleteOverlay.choices(trigger: $0, store: store, scene: scene).count
         } ?? 0
+        let modal = scene.escapeModalState
         return HCComposerKeyboardShortcutPolicy.Context(
             hasMarkedText: hasMarkedText,
             canSend: canSend,
@@ -142,7 +143,11 @@ extension GlassChatComposer {
                 optionsCount: optionsCount
             ),
             hasReplyQuote: scene.replyingToMessage != nil,
-            escapeStopsStreaming: true
+            escapeStopsStreaming: HCEscapeStopPolicy.shouldStop(
+                isRunning: streaming,
+                isStopping: stopping,
+                modal: modal
+            )
         )
     }
 
@@ -154,6 +159,7 @@ extension GlassChatComposer {
         streaming: Bool,
         stopping: Bool
     ) -> Bool {
+        let modal = scene.escapeModalState
         let action = HCComposerKeyboardShortcutPolicy.resolve(
             key: key,
             context: shortcutContext(
@@ -165,6 +171,18 @@ extension GlassChatComposer {
         )
         switch action {
         case .ignore:
+            if key == .escape,
+               !hasMarkedText,
+               HCEscapeStopPolicy.resolveEscapeAction(
+                isRunning: streaming,
+                isStopping: stopping,
+                modal: modal
+               ) == .dismissInChatSearch {
+                HCHaptics.light()
+                scene.sidebarTransientState.inChatSearchVisible = false
+                scene.sidebarTransientState.inChatSearchQuery = ""
+                return true
+            }
             return false
         case .send:
             triggerSendDraft()
@@ -183,6 +201,13 @@ extension GlassChatComposer {
             }
             return true
         case .stopStreaming:
+            guard HCEscapeStopPolicy.shouldStop(
+                isRunning: streaming,
+                isStopping: stopping,
+                modal: modal
+            ) else {
+                return false
+            }
             HCHaptics.medium()
             Task { await scene.stopActiveSession() }
             return true

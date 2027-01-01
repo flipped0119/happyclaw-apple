@@ -216,6 +216,7 @@ struct BackgroundTasksSheetView: View {
                     }
                 }
             }
+            .hcGroupedListStyle()
             .refreshable {
                 await refreshAll(force: true)
             }

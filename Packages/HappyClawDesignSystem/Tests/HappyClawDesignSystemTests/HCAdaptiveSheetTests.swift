@@ -45,4 +45,12 @@ struct HCAdaptiveSheetTests {
         #expect(lock.heldWide == !wide)
         #expect(lock.activeChannel(isPresented: true, currentIsWide: wide) == expected)
     }
+
+    @Test("Short windows and vertical-toolbar Duo displays release popover preference to sheet")
+    func shortWindowReleasesPopoverToSheet() {
+        #expect(HCAdaptivePresentationLock.effectivePrefersPopover(prefersPopover: true, isCompactHeight: false, hasVerticalToolbar: false))
+        #expect(!HCAdaptivePresentationLock.effectivePrefersPopover(prefersPopover: true, isCompactHeight: true, hasVerticalToolbar: false))
+        #expect(!HCAdaptivePresentationLock.effectivePrefersPopover(prefersPopover: true, isCompactHeight: false, hasVerticalToolbar: true))
+        #expect(!HCAdaptivePresentationLock.effectivePrefersPopover(prefersPopover: false, isCompactHeight: false, hasVerticalToolbar: false))
+    }
 }

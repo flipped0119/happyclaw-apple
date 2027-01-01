@@ -156,23 +156,29 @@ private struct HCThemedSidebarListModifier: ViewModifier {
     @Environment(\.hcPalette) private var palette
 
     func body(content: Content) -> some View {
-        #if os(macOS)
-        content
-            .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
-            .background(palette.surface.opacity(palette.isDark ? 0.65 : 0.78))
-            .tint(palette.accent)
-        #elseif os(iOS)
-        content
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .background(palette.canvas.ignoresSafeArea())
-            .tint(palette.accent)
-        #else
-        content
-            .background(palette.canvas.ignoresSafeArea())
-            .tint(palette.accent)
-        #endif
+        if #available(iOS 26.0, macOS 26.0, *) {
+            content
+                .listStyle(.sidebar)
+                .tint(palette.accent)
+        } else {
+            #if os(macOS)
+            content
+                .listStyle(.sidebar)
+                .scrollContentBackground(.hidden)
+                .background(palette.surface.opacity(palette.isDark ? 0.65 : 0.78))
+                .tint(palette.accent)
+            #elseif os(iOS)
+            content
+                .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
+                .background(palette.canvas.ignoresSafeArea())
+                .tint(palette.accent)
+            #else
+            content
+                .background(palette.canvas.ignoresSafeArea())
+                .tint(palette.accent)
+            #endif
+        }
     }
 }
 

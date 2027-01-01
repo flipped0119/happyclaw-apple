@@ -1,4 +1,5 @@
 import SwiftUI
+import HappyClawChatUI
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawFeatureSupport
@@ -11,6 +12,11 @@ extension FocusedValues {
 enum HCWindowCommandPolicy: Equatable, Sendable {
     static func == (lhs: Self, rhs: Self) -> Bool { switch lhs {} }
 
+    enum FindAction: Equatable, Sendable {
+        case inChatSearch
+        case globalSearch
+    }
+
     /// Send shortcuts (`⌘↩`, `⌘⇧↩`) only fire when the active primary section is Chat and no
     /// blocking modal or pushed detail route (Settings Sheet, Command Palette, Quick Switcher,
     /// Inbox, pushed Work Item detail, dialogs) is presented.
@@ -19,6 +25,92 @@ enum HCWindowCommandPolicy: Equatable, Sendable {
         modal: HCEscapeStopPolicy.ModalState
     ) -> Bool {
         HCShellChromePolicy.section(for: selectedTab) == .chat && !modal.anyPresented
+    }
+
+    /// `⌘F` opens in-chat search when the active shell shares in-chat search state, Chat has an
+    /// active session, and no non-search modal overlay is presented; otherwise it falls back to
+    /// global session search (`⌘⇧F` always opens global search).
+    static func resolveFindAction(
+        selectedTab: AppTab,
+        hasActiveSession: Bool,
+        supportsInChatSearchCommand: Bool = true,
+        modal: HCEscapeStopPolicy.ModalState
+    ) -> FindAction {
+        if supportsInChatSearchCommand,
+           HCShellChromePolicy.section(for: selectedTab) == .chat,
+           hasActiveSession,
+           !modal.anyNonSearchModalPresented {
+            return .inChatSearch
+        }
+        return .globalSearch
+    }
+
+    /// True whenever ANY on-screen software keyboard (docked full-width OR iPad floating keyboard,
+    /// even when only partially overlapping or sitting beside a Stage Manager window) is visible
+    /// inside `screenBounds`, while excluding the short hardware-keyboard shortcut bar
+    /// (`height < HCKeyboardFramePolicy.shortcutBarMaxHeight`).
+    static func isAnySoftwareKeyboardVisible(
+        endFrame: CGRect,
+        screenBounds: CGRect
+    ) -> Bool {
+        guard endFrame.width.isFinite, endFrame.height.isFinite,
+              screenBounds.width.isFinite, screenBounds.height.isFinite,
+              screenBounds.width > 0, screenBounds.height > 0,
+              endFrame.height >= HCKeyboardFramePolicy.shortcutBarMaxHeight,
+              endFrame.width >= 160 else {
+            return false
+        }
+        let visibleOnScreen = screenBounds.intersection(endFrame)
+        guard !visibleOnScreen.isNull else { return false }
+        return visibleOnScreen.height >= HCKeyboardFramePolicy.shortcutBarMaxHeight
+            && visibleOnScreen.width >= 160
+    }
+
+    /// `⌘L` focuses the chat composer unless a modal overlay is currently presented.
+    static func canFocusComposer(modal: HCEscapeStopPolicy.ModalState) -> Bool {
+        !modal.anyNonSearchModalPresented
+    }
+
+    /// Determines whether the focused composer should claim `Esc` via `UIKeyCommand`.
+    /// Yields `Esc` whenever a non-search modal sheet/dialog is presented, while handling
+    /// autocomplete dismissal, reply quote clearing, in-chat search dismissal, or run stop.
+    static func isComposerEscapeCommandActive(
+        showsAutocompleteOverlay: Bool,
+        hasReplyQuote: Bool,
+        isRunning: Bool,
+        isStopping: Bool,
+        modal: HCEscapeStopPolicy.ModalState
+    ) -> Bool {
+        guard !modal.anyNonSearchModalPresented else { return false }
+        return showsAutocompleteOverlay
+            || hasReplyQuote
+            || modal.inChatSearch
+            || (isRunning && !isStopping)
+    }
+
+    /// Resolves whether pressing Return on UIKit should send the draft directly.
+    /// Pure touch software keyboards, an explicitly shown on-screen iPad keyboard, and pasted
+    /// newline text always insert a literal newline; physical hardware Return sends when enabled
+    /// (with Shift+Return inserting a newline).
+    static func shouldReturnKeySendOnUIKit(
+        hardwareKeyboardAttached: Bool,
+        isSoftwareKeyboardVisible: Bool,
+        isHandlingPaste: Bool = false,
+        returnKeySendsMessage: Bool
+    ) -> Bool {
+        hardwareKeyboardAttached
+            && !isSoftwareKeyboardVisible
+            && !isHandlingPaste
+            && returnKeySendsMessage
+    }
+
+    /// `⌘[` / `⌘]` session cycling restores composer focus on hardware-keyboard setups when Chat is active.
+    static func shouldRestoreComposerFocusAfterSessionCycle(
+        isMac: Bool,
+        hardwareKeyboardAttached: Bool,
+        modal: HCEscapeStopPolicy.ModalState
+    ) -> Bool {
+        (isMac || hardwareKeyboardAttached) && !modal.anyNonSearchModalPresented
     }
 }
 
@@ -63,18 +155,29 @@ public struct HappyClawWindowCommands: Commands {
                     scene?.commandPalettePresented = true
                 }
                 .keyboardShortcut("k", modifiers: .command)
-                guardedButton("搜索会话") {
+                guardedButton("在当前会话中查找") {
+                    performFindCommand()
+                }
+                .keyboardShortcut("f", modifiers: .command)
+                guardedButton("全局搜索会话") {
                     scene?.commandPaletteSearchOnly = true
                     scene?.commandPalettePresented = true
                 }
-                .keyboardShortcut("f", modifiers: .command)
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+                guardedButton("聚焦输入框") {
+                    focusComposer()
+                }
+                .keyboardShortcut("l", modifiers: .command)
+                .disabled(!canFocusComposer)
                 asyncButton("停止生成") { await scene?.stopActiveSession() }
                     .keyboardShortcut(".", modifiers: .command)
                     .disabled(scene?.isActiveSessionRunning != true || scene?.isActiveSessionStopping == true)
-                // Esc stops too, but only while no sheet/palette/dialog owns the Esc key (#189).
-                asyncButton("停止生成（Esc）") { await scene?.stopActiveSession() }
-                    .keyboardShortcut(.escape, modifiers: [])
-                    .disabled(!escapeStopsRun)
+                // Esc dismisses in-chat search first, or stops the active run only while no modal owns Esc.
+                asyncButton(escapeAction == .dismissInChatSearch ? "关闭会话内查找（Esc）" : "停止生成（Esc）") {
+                    await performEscapeCommand()
+                }
+                .keyboardShortcut(.escape, modifiers: [])
+                .disabled(escapeAction == .none)
                 asyncButton("上一个会话") { await cycleSession(-1) }
                     .keyboardShortcut("[", modifiers: .command)
                 asyncButton("下一个会话") { await cycleSession(1) }
@@ -121,13 +224,60 @@ public struct HappyClawWindowCommands: Commands {
         )
     }
 
-    private var escapeStopsRun: Bool {
+    private var canFocusComposer: Bool {
         guard let scene else { return false }
-        return HCEscapeStopPolicy.shouldStop(
+        return HCWindowCommandPolicy.canFocusComposer(modal: scene.escapeModalState)
+    }
+
+    private var escapeAction: HCEscapeStopPolicy.EscapeAction {
+        guard let scene else { return .none }
+        return HCEscapeStopPolicy.resolveEscapeAction(
             isRunning: scene.isActiveSessionRunning,
             isStopping: scene.isActiveSessionStopping,
             modal: scene.escapeModalState
         )
+    }
+
+    private func performFindCommand() {
+        guard let scene else { return }
+        switch HCWindowCommandPolicy.resolveFindAction(
+            selectedTab: scene.selectedTab,
+            hasActiveSession: scene.selectedSessionId != nil,
+            supportsInChatSearchCommand: scene.hostsSharedInChatSearch,
+            modal: scene.escapeModalState
+        ) {
+        case .inChatSearch:
+            scene.sidebarTransientState.inChatSearchVisible = true
+            scene.sidebarTransientState.inChatSearchFocusTrigger &+= 1
+        case .globalSearch:
+            scene.commandPaletteSearchOnly = true
+            scene.commandPalettePresented = true
+        }
+    }
+
+    private func focusComposer() {
+        guard let scene, canFocusComposer else { return }
+        if scene.sidebarTransientState.inChatSearchVisible {
+            scene.sidebarTransientState.inChatSearchVisible = false
+            scene.sidebarTransientState.inChatSearchQuery = ""
+        }
+        if HCShellChromePolicy.section(for: scene.selectedTab) != .chat {
+            scene.selectedTab = .chat
+        }
+        scene.pendingComposerFocusRequest = true
+    }
+
+    private func performEscapeCommand() async {
+        guard let scene else { return }
+        switch escapeAction {
+        case .dismissInChatSearch:
+            scene.sidebarTransientState.inChatSearchVisible = false
+            scene.sidebarTransientState.inChatSearchQuery = ""
+        case .stopRun:
+            await scene.stopActiveSession()
+        case .none:
+            break
+        }
     }
 
     /// ⌘[ / ⌘]: previous / next session of the current workspace, in sidebar order (#189).
@@ -136,6 +286,13 @@ public struct HappyClawWindowCommands: Commands {
               let ids = store.sessionsByWorkspace[jid]?.map(\.id),
               let next = HCSessionCycle.adjacent(in: ids, current: scene.selectedSessionId, offset: offset) else { return }
         await scene.selectSession(workspaceJid: jid, sessionId: next, switchToChat: true)
+        if HCWindowCommandPolicy.shouldRestoreComposerFocusAfterSessionCycle(
+            isMac: HCPlatform.isMac,
+            hardwareKeyboardAttached: HCComposerFocusPolicy.hardwareKeyboardAttached,
+            modal: scene.escapeModalState
+        ) {
+            scene.pendingComposerFocusRequest = true
+        }
     }
 
     private var currentSessionPinned: Bool { scene?.selectedSession?.isPinned == true }

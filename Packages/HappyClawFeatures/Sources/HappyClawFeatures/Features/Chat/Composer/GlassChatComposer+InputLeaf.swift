@@ -5,6 +5,9 @@ import HappyClawDesignSystem
 import HappyClawKit
 #if canImport(UIKit)
 import UIKit
+#if canImport(GameController)
+import GameController
+#endif
 #elseif canImport(AppKit)
 import AppKit
 #endif
@@ -39,13 +42,17 @@ struct ComposerTextInputLeaf: View {
 
     #if canImport(UIKit)
     let compositionCommitter: HCComposerCompositionCommitter
+    let isSoftwareKeyboardVisible: Bool
+    @State private var hardwareKeyboardConnected = HCComposerFocusPolicy.hardwareKeyboardAttached
+    @State private var anySoftwareKeyboardVisible = false
+    @State private var pasteGuard = HCComposerTextPasteGuard()
     #else
     @FocusState.Binding var textFieldFocused: Bool
     let onSyncMacCaretSelection: (String, NSTextView?) -> Void
     let hasMacMarkedText: () -> Bool
     #endif
 
-    let onReturn: () -> Bool
+    let onReturn: (Bool, Bool) -> Bool
     let onMoveCompletion: (Int) -> KeyPress.Result
     let onDismissCompletion: () -> Bool
     let onImagePaste: () -> Bool
@@ -90,6 +97,13 @@ struct ComposerTextInputLeaf: View {
     @ViewBuilder
     private func fieldView(text: Binding<String>) -> some View {
         #if canImport(UIKit)
+        let effectiveSoftwareKeyboardVisible = isSoftwareKeyboardVisible || anySoftwareKeyboardVisible
+        let uiKitReturnKeySends = HCWindowCommandPolicy.shouldReturnKeySendOnUIKit(
+            hardwareKeyboardAttached: hardwareKeyboardConnected,
+            isSoftwareKeyboardVisible: effectiveSoftwareKeyboardVisible,
+            isHandlingPaste: pasteGuard.isHandlingPaste,
+            returnKeySendsMessage: scene.environment.preferences.appearance.returnKeySendsMessage
+        )
         HCComposerTextView(
             text: text,
             isFocused: $isComposerFocused,
@@ -104,10 +118,10 @@ struct ComposerTextInputLeaf: View {
             }(),
             textColor: palette.textPrimary,
             placeholderColor: palette.textSecondary,
-            returnKeySends: HCComposerLayoutPolicy.touchReturnKeySends,
+            returnKeySends: uiKitReturnKeySends,
             completionNavigationActive: canNavigateAutocomplete,
             completionDismissActive: showsAutocompleteOverlay,
-            onReturn: onReturn,
+            onReturn: { onReturn(pasteGuard.isHandlingPaste, isSoftwareKeyboardVisible || anySoftwareKeyboardVisible) },
             onMoveCompletion: { _ = onMoveCompletion($0) },
             onDismissCompletion: { _ = onDismissCompletion() },
             onLargePaste: { pasted in
@@ -129,6 +143,47 @@ struct ComposerTextInputLeaf: View {
             },
             selectionResetGeneration: selectionResetGeneration
         )
+        .onAppear {
+            hardwareKeyboardConnected = HCComposerFocusPolicy.hardwareKeyboardAttached
+            pasteGuard.attach(to: compositionCommitter.view)
+            if let window = compositionCommitter.view?.window {
+                scene.hostWindow = window
+            }
+        }
+        .onChange(of: isComposerFocused) { _, focused in
+            if focused {
+                pasteGuard.attach(to: compositionCommitter.view)
+            }
+            if let window = compositionCommitter.view?.window {
+                scene.hostWindow = window
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            guard let rawFrame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+                  let screenBounds = compositionCommitter.view?.window?.screen.bounds else {
+                return
+            }
+            let visible = HCWindowCommandPolicy.isAnySoftwareKeyboardVisible(
+                endFrame: rawFrame,
+                screenBounds: screenBounds
+            )
+            if anySoftwareKeyboardVisible != visible {
+                anySoftwareKeyboardVisible = visible
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            if anySoftwareKeyboardVisible {
+                anySoftwareKeyboardVisible = false
+            }
+        }
+        #if canImport(GameController)
+        .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidConnect)) { _ in
+            hardwareKeyboardConnected = HCComposerFocusPolicy.hardwareKeyboardAttached
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidDisconnect)) { _ in
+            hardwareKeyboardConnected = HCComposerFocusPolicy.hardwareKeyboardAttached
+        }
+        #endif
         .overlay(alignment: .topTrailing) {
             if !isCapsule, offersPageEditor {
                 Button {
@@ -262,3 +317,44 @@ struct ComposerTextInputLeaf: View {
         #endif
     }
 }
+
+#if canImport(UIKit)
+/// Intercepts `UITextView` paste operations via `UITextPasteDelegate` so pasting literal text
+/// (including a single `"\n"`) inserts directly into the document without invoking
+/// `textView(_:shouldChangeTextIn:replacementText:)` / `onReturn` and accidentally submitting
+/// a sendable draft when a hardware keyboard is connected.
+@MainActor
+private final class HCComposerTextPasteGuard: NSObject, UITextPasteDelegate {
+    private(set) var isHandlingPaste = false
+
+    func attach(to textView: UITextView?) {
+        guard let textView, textView.pasteDelegate !== self else { return }
+        textView.pasteDelegate = self
+    }
+
+    func textPasteConfigurationSupporting(
+        _ textPasteConfigurationSupporting: any UITextPasteConfigurationSupporting,
+        transform item: any UITextPasteItem
+    ) {
+        isHandlingPaste = true
+        DispatchQueue.main.async { [weak self] in
+            self?.isHandlingPaste = false
+        }
+        item.setDefaultResult()
+    }
+
+    func textPasteConfigurationSupporting(
+        _ textPasteConfigurationSupporting: any UITextPasteConfigurationSupporting,
+        performPasteOf attributedString: NSAttributedString,
+        to textRange: UITextRange
+    ) -> UITextRange {
+        isHandlingPaste = true
+        defer { isHandlingPaste = false }
+        guard let textView = textPasteConfigurationSupporting as? UITextView else {
+            return textRange
+        }
+        textView.replace(textRange, withText: attributedString.string)
+        return textView.selectedTextRange ?? textRange
+    }
+}
+#endif

@@ -110,6 +110,23 @@ public final class SceneSession: Identifiable {
     /// Bound to the unified sidebar's `.searchable(isPresented:)` so collapsed rail Search can
     /// expand the sidebar and focus search directly without layout jumps on first keystroke.
     public var sidebarSearchPresented = false
+    /// Window-scoped sidebar & in-chat search transient UI state (rename drafts, modals, search bar)
+    /// owned by `SceneSession` so global `Esc` / `⌘F` commands and Book Posture swaps share one source of truth.
+    let sidebarTransientState = HCSidebarTransientState()
+    /// True while composer-owned modals (`ModelPickerSheet`, `ComposerPageEditor`, photo/file/camera pickers) are up.
+    public var composerModalPresented = false
+    /// True while sidebar-owned modals (`SessionsListModalsHost` sheets, alerts, or confirmation dialogs) are up.
+    public var sidebarModalPresented = false
+    /// True while message-row modal actions (lightbox, file preview, QuickLook, confirmation dialog) are up.
+    public var rowActionModalPresented = false
+    /// True while `UnifiedRegularSplitShell` is mounted and injecting `sidebarTransientState` into `ChatFeatureView`.
+    /// Compact and macOS shells keep local chat sheets and leave this `false` so `⌘F` falls back cleanly to global search.
+    var hostsSharedInChatSearch = false
+    /// Window-scoped one-shot request to focus this scene's composer (used by `⌘L` and `⌘[`/`⌘]`),
+    /// consumed on mount/change without affecting sibling windows sharing the same `AppStore`.
+    public var pendingComposerFocusRequest = false
+    /// Weak reference to this scene's host `UIWindow`/`NSWindow` so multi-window modal probes stay window-scoped.
+    @ObservationIgnored weak var hostWindow: AnyObject?
     /// Work-item ID presented as a detail sheet (e.g. APNs approval fallback or deep link).
     public var presentedWorkItemDetailID: String?
     /// Secondary detail stack pushed inside regular-width Chat detail (e.g. Work Item details).
@@ -487,6 +504,12 @@ public final class SceneSession: Identifiable {
         chatInboxPresented = false
         settingsSheetPresented = false
         sidebarSearchPresented = false
+        sidebarTransientState.reset()
+        composerModalPresented = false
+        sidebarModalPresented = false
+        rowActionModalPresented = false
+        pendingComposerFocusRequest = false
+        presentedWebPage = nil
         backgroundTasksSheet = nil
         presentedWorkItemDetailID = nil
         chatDetailPath = []
@@ -540,6 +563,7 @@ public final class SceneSession: Identifiable {
         chatInboxPresented = false
         settingsSheetPresented = false
         sidebarSearchPresented = false
+        sidebarTransientState.inChatSearchVisible = false
         presentedWorkItemDetailID = nil
         showWorkspaceFilesSheet = false
         backgroundTasksSheet = nil

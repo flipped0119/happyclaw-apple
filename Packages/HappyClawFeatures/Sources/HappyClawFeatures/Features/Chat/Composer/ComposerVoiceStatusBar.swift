@@ -34,19 +34,11 @@ struct ComposerVoiceStatusBar: View {
                                 .font(.caption2.weight(.semibold))
                                 .opacity(0.75)
                         }
-                        .foregroundStyle(palette.danger)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 6)
-                        .background(
-                            Capsule()
-                                .fill(palette.danger.opacity(palette.isDark ? 0.18 : 0.11))
-                                .overlay(
-                                    Capsule()
-                                        .strokeBorder(palette.danger.opacity(0.28), lineWidth: 0.6)
-                                )
-                        )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .tint(palette.danger)
                     .accessibilityLabel("听写错误：\(error)，轻点关闭")
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
@@ -93,11 +85,10 @@ struct ComposerVoiceStatusBar: View {
                             HCHaptics.light()
                             voiceDictation.cancel()
                         }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.textSecondary)
-                        .frame(minHeight: 30)
-                        .contentShape(Rectangle())
-                        .buttonStyle(.plain)
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.small)
+                        .tint(palette.textSecondary)
                         .fixedSize()
                         .accessibilityLabel("取消语音录音")
                         .accessibilityIdentifier("voice-dictation-cancel")
@@ -107,19 +98,13 @@ struct ComposerVoiceStatusBar: View {
                                 HCHaptics.medium()
                                 voiceDictation.stopAndTranscribe()
                             } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "stop.fill")
-                                        .hcScaledFont(size: 9, weight: .bold)
-                                    Text("停止转写")
-                                        .font(.caption.weight(.semibold))
-                                }
-                                .foregroundStyle(Color.white)
-                                .padding(.horizontal, 10)
-                                .frame(minHeight: 30)
-                                .background(Capsule().fill(palette.danger))
-                                .contentShape(Capsule())
+                                Label("停止转写", systemImage: "stop.fill")
+                                    .font(.caption.weight(.semibold))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.borderedProminent)
+                            .buttonBorderShape(.capsule)
+                            .controlSize(.small)
+                            .tint(palette.danger)
                             .fixedSize()
                             .accessibilityLabel("停止并转写语音")
                             .accessibilityIdentifier("voice-dictation-stop-transcribe")
@@ -133,7 +118,7 @@ struct ComposerVoiceStatusBar: View {
                             .overlay(
                                 Capsule().strokeBorder(
                                     (voiceDictation.isRecording ? palette.danger : palette.accent).opacity(0.35),
-                                    lineWidth: 0.8
+                                    lineWidth: 0.5
                                 )
                             )
                     )

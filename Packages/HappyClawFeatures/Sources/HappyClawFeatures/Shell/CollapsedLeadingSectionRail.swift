@@ -15,6 +15,7 @@ struct CollapsedLeadingSectionRail: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     let activeSection: AppTab
     let onExpandSidebar: () -> Void
@@ -81,13 +82,13 @@ struct CollapsedLeadingSectionRail: View {
         .frame(width: HCShellChromePolicy.collapsedLeadingRailWidth)
         .frame(maxHeight: .infinity)
         .background {
-            palette.groupedBackground.ignoresSafeArea()
-        }
-        .overlay(alignment: .trailing) {
-            Rectangle()
-                .fill(palette.border.opacity(0.45))
-                .frame(width: 0.5)
-                .ignoresSafeArea()
+            if reduceTransparency || palette.reduceGlassEffects {
+                palette.surface.ignoresSafeArea()
+            } else {
+                Rectangle()
+                    .fill(.bar)
+                    .ignoresSafeArea()
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("折叠导航栏")

@@ -53,18 +53,10 @@ struct APNsSettingsSection: View {
             LabeledContent("推送状态") {
                 HCStatusBadge(health.statusTitle, tone: health.statusTone, showDot: true)
             }
-            LabeledContent("通知权限", value: pushCenter.authorizationState.rawValue)
-            LabeledContent("设备令牌", value: pushCenter.maskedTokenPreview)
             if let guidance = APNsPushCenter.NotificationPromptPolicy.guidanceText(for: pushCenter.authorizationState) {
                 Text(guidance)
                     .hcFont(.caption)
                     .foregroundStyle(promptAction == .openSystemSettings ? palette.warning : palette.textSecondary)
-            }
-            if health.showsServerSection {
-                if let mode = health.channelModeLabel { LabeledContent("推送通道", value: mode) }
-                if let policy = health.previewPolicyLabel { LabeledContent("通知隐私", value: policy) }
-                if let count = health.deviceCountLabel { LabeledContent("已注册设备", value: count) }
-                if let delivery = health.lastDeliveredLabel { LabeledContent("最近送达", value: delivery) }
             }
             if let notice = health.reassignmentNotice {
                 Label(notice, systemImage: "person.crop.circle.badge.checkmark")
@@ -73,12 +65,6 @@ struct APNsSettingsSection: View {
             }
             if let detail = health.diagnosticDetail {
                 Text(detail).hcFont(.caption).foregroundStyle(palette.warning)
-            }
-            if let statusMsg = pushCenter.lastRegistrationMessage, statusMsg != health.diagnosticDetail,
-               statusMsg != pushCenter.lastRegistrationResult?.message {
-                Text(statusMsg)
-                    .hcFont(.caption)
-                    .foregroundStyle(palette.textSecondary)
             }
             switch promptAction {
             case .openSystemSettings:
@@ -128,12 +114,28 @@ struct APNsSettingsSection: View {
                 }
                 .disabled(isSendingTestPush)
             }
-            if let token = pushCenter.deviceTokenHex {
-                Button {
-                    HCClipboard.copy(token)
-                    store.showToast("已复制 APNs 设备令牌")
-                } label: {
-                    Label("复制设备令牌（调试用）", systemImage: "doc.on.doc")
+            DisclosureGroup("推送诊断与令牌") {
+                LabeledContent("通知权限", value: pushCenter.authorizationState.rawValue)
+                LabeledContent("设备令牌", value: pushCenter.maskedTokenPreview)
+                if health.showsServerSection {
+                    if let mode = health.channelModeLabel { LabeledContent("推送通道", value: mode) }
+                    if let policy = health.previewPolicyLabel { LabeledContent("通知隐私", value: policy) }
+                    if let count = health.deviceCountLabel { LabeledContent("已注册设备", value: count) }
+                    if let delivery = health.lastDeliveredLabel { LabeledContent("最近送达", value: delivery) }
+                }
+                if let statusMsg = pushCenter.lastRegistrationMessage, statusMsg != health.diagnosticDetail,
+                   statusMsg != pushCenter.lastRegistrationResult?.message {
+                    Text(statusMsg)
+                        .hcFont(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                }
+                if let token = pushCenter.deviceTokenHex {
+                    Button {
+                        HCClipboard.copy(token)
+                        store.showToast("已复制 APNs 设备令牌")
+                    } label: {
+                        Label("复制设备令牌（调试用）", systemImage: "doc.on.doc")
+                    }
                 }
             }
         } header: {

@@ -31,12 +31,8 @@ struct MemoryFeatureView: View {
         let visibleItems = displaysTarget ? filtered(model.items) : []
         List {
             if displaysTarget, searchQuery.isEmpty, let dreamStatus = model.dreamStatus, let jid = workspaceJid {
-                Section {
-                    MemoryAutoDreamBannerView(status: dreamStatus, workspaceJid: jid, screen: model, account: account)
-                        .id(jid)
-                        .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
-                        .listRowBackground(Color.clear)
-                }
+                MemoryAutoDreamBannerView(status: dreamStatus, workspaceJid: jid, screen: model, account: account)
+                    .id(jid)
             }
             if displaysTarget, let error = model.errorMessage {
                 Label(error, systemImage: "exclamationmark.triangle")
@@ -211,8 +207,6 @@ struct WorkItemsStandaloneView: View {
                         ForEach(sectionRows) { row in
                             WorkItemStandaloneRow(row: row)
                                 .equatable()
-                                .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-                                .listRowBackground(Color.clear)
                         }
                     }
                 }
@@ -226,8 +220,6 @@ struct WorkItemsStandaloneView: View {
                     ForEach(flatRows) { row in
                         WorkItemStandaloneRow(row: row)
                             .equatable()
-                            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-                            .listRowBackground(Color.clear)
                     }
                 }
             }
@@ -574,10 +566,8 @@ struct WorkflowTaskCard: View {
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.vertical, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .hcPaperCard(cornerRadius: 14)
     }
 
     private static func accessibilityMetaLine(workspaceName: String?, seq: Int, updatedAt: String?) -> String {

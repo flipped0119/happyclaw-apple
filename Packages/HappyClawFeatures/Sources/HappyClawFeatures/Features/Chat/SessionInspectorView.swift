@@ -301,10 +301,11 @@ struct SessionInspectorView: View {
             }
             .sheet(isPresented: $showModelPicker) {
                 ModelPickerSheet()
-                    .presentationDetents([.fraction(0.82), .large])
+                    .hcMediumOrLargeSheetDetents()
                     .presentationDragIndicator(.visible)
                     .presentationCornerRadius(32)
                     .presentationBackground(.ultraThinMaterial)
+                    .hcAdaptiveSheetFrame(minWidth: 500, idealWidth: 560, minHeight: 500, idealHeight: 620)
             }
             .fileImporter(
                 isPresented: $showFileImporter,

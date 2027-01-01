@@ -79,8 +79,6 @@ extension EnvironmentValues {
     @Entry var hcIsSectionActive = true
     /// Whether the conversation sidebar is currently revealed (used to defer closed-sidebar list syncs).
     @Entry var hcIsSidebarVisible = true
-    /// Whether the unfolded Duo landscape trailing thumb action rail currently owns New Chat / Search / Settings.
-    @Entry var hcDuoTrailingActionRailShown = false
 }
 
 struct HCSectionStack<Content: View>: View {

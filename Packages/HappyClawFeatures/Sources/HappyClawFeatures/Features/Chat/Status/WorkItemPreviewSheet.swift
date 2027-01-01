@@ -51,9 +51,9 @@ struct WorkItemPreviewSheet: View {
                 .padding()
             }
             .background(palette.canvas)
-            .safeAreaInset(edge: .bottom) {
+            .hcSafeAreaBar(edge: .bottom, spacing: 0) {
                 if let item {
-                    HStack(spacing: 12) {
+                    HStack(spacing: 10) {
                         if let worker = item.agentId, let workspace = item.workspaceJid ?? scene.selectedWorkspaceJid {
                             Button("查看 Worker 会话") {
                                 HCHaptics.light()
@@ -68,6 +68,8 @@ struct WorkItemPreviewSheet: View {
                                     }
                                 }
                             }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                         }
                         Button("打开任务队列") {
                             HCHaptics.light()
@@ -75,12 +77,17 @@ struct WorkItemPreviewSheet: View {
                             if let onOpenFullQueue { onOpenFullQueue() }
                             else { scene.openPlatformDestination(.workItems) }
                         }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                         Spacer(minLength: 0)
                         if !WorkItemPolicy.isEnded(item) {
                             Button("停止", role: .destructive) {
                                 HCHaptics.medium()
                                 confirmingStop = true
                             }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .tint(palette.danger)
                             .disabled(busy)
                             .confirmationDialog(
                                 "停止后台任务「\(item.title)」？", isPresented: $confirmingStop, titleVisibility: .visible
@@ -100,9 +107,9 @@ struct WorkItemPreviewSheet: View {
                             }
                         }
                     }
-                    .font(.footnote.weight(.medium))
-                    .padding()
-                    .background(palette.surface)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.bar)
                 }
             }
             .navigationTitle("任务详情")

@@ -24,11 +24,25 @@ public struct HCAdaptivePresentationLock: Equatable, Sendable {
         guard isPresented else { return .none }
         return resolvedIsWide(currentIsWide: currentIsWide) ? .popover : .sheet
     }
+
+    /// Releases popover preference to a sheet on short/compact-height windows or folded Duo
+    /// displays with a vertical system toolbar so tall popovers are never clipped vertically.
+    public static func effectivePrefersPopover(
+        prefersPopover: Bool,
+        isCompactHeight: Bool,
+        hasVerticalToolbar: Bool
+    ) -> Bool {
+        prefersPopover && !isCompactHeight && !hasVerticalToolbar
+    }
 }
 
 public struct HCLockedPopoverOrSheetModifier<Presented: View>: ViewModifier {
     @Binding private var isPresented: Bool
     @State private var lock = HCAdaptivePresentationLock()
+    @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
+    #if canImport(UIKit)
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    #endif
 
     private let prefersPopover: Bool
     private let popoverWidth: CGFloat?
@@ -58,12 +72,26 @@ public struct HCLockedPopoverOrSheetModifier<Presented: View>: ViewModifier {
         presented = content
     }
 
+    private var effectivePrefersPopover: Bool {
+        #if canImport(UIKit)
+        let isCompactHeight = verticalSizeClass == .compact
+        #else
+        let isCompactHeight = false
+        #endif
+        return HCAdaptivePresentationLock.effectivePrefersPopover(
+            prefersPopover: prefersPopover,
+            isCompactHeight: isCompactHeight,
+            hasVerticalToolbar: toolbarVerticalEdge != nil
+        )
+    }
+
     public func body(content: Content) -> some View {
         content
             .popover(isPresented: binding(for: .popover), arrowEdge: .top) {
                 presented()
-                    .frame(width: popoverWidth, height: popoverHeight)
-                    .presentationCompactAdaptation(.popover)
+                    .frame(width: popoverWidth)
+                    .frame(idealHeight: popoverHeight, maxHeight: popoverHeight)
+                    .presentationCompactAdaptation(horizontal: .popover, vertical: .sheet)
                     .hcOptionalPresentationBackground(popoverBackground)
             }
             .sheet(isPresented: binding(for: .sheet), onDismiss: onDismiss) {
@@ -77,7 +105,7 @@ public struct HCLockedPopoverOrSheetModifier<Presented: View>: ViewModifier {
             .onChange(of: isPresented, initial: true) { _, presented in
                 // Only sheets have a native dismissal callback. Read the old lock before resetting it.
                 let closedPopover = !presented && lock.heldWide == true
-                lock.sync(isPresented: presented, currentIsWide: prefersPopover)
+                lock.sync(isPresented: presented, currentIsWide: effectivePrefersPopover)
                 if closedPopover { onDismiss?() }
             }
     }
@@ -85,11 +113,11 @@ public struct HCLockedPopoverOrSheetModifier<Presented: View>: ViewModifier {
     private func binding(for channel: HCAdaptivePresentationChannel) -> Binding<Bool> {
         Binding(
             get: {
-                lock.activeChannel(isPresented: isPresented, currentIsWide: prefersPopover) == channel
+                lock.activeChannel(isPresented: isPresented, currentIsWide: effectivePrefersPopover) == channel
             },
             set: { value in
                 guard isPresented,
-                      lock.activeChannel(isPresented: true, currentIsWide: prefersPopover) == channel else {
+                      lock.activeChannel(isPresented: true, currentIsWide: effectivePrefersPopover) == channel else {
                     return
                 }
                 isPresented = value
@@ -124,16 +152,19 @@ public struct HCLargeContentSheetSizingModifier: ViewModifier {
 
 public struct HCMediumOrLargeSheetDetentsModifier: ViewModifier {
     @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
+    #if canImport(UIKit)
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    #endif
 
     public init() {}
 
     public func body(content: Content) -> some View {
         #if canImport(UIKit)
-        if HCDuoOuterLayoutPolicy.usesFullHeightSheet(hasVerticalToolbar: toolbarVerticalEdge != nil) {
-            content.presentationDetents([.large])
-        } else {
-            content.presentationDetents([.medium, .large])
-        }
+        let usesFullHeight = HCDuoOuterLayoutPolicy.usesFullHeightSheet(
+            hasVerticalToolbar: toolbarVerticalEdge != nil
+        ) || verticalSizeClass == .compact
+        let detents: Set<PresentationDetent> = usesFullHeight ? [.large] : [.medium, .large]
+        content.presentationDetents(detents)
         #else
         content
         #endif

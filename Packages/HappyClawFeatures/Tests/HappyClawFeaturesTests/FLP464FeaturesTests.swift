@@ -294,48 +294,15 @@ struct FLP464FeaturesTests {
         #expect(collapse.previewWidth == 160)
     }
 
-    @Test("Duo trailing action rail activates strictly on opted-in unfolded landscape Duo and leaves all other postures unchanged")
-    func duoTrailingActionRailPostureMatrix() {
-        // Default OFF -> never active even on unfolded landscape Duo.
-        #expect(!HCDuoAdaptiveLayoutPolicy.showsTrailingActionRail(
-            enabledInPreferences: false, posture: .wideRegular, toolbarVerticalEdge: .trailing, isMac: false
-        ))
-
-        // Opted ON + unfolded landscape Duo -> active on trailing edge, omits .platform from sidebar chrome
-        // while keeping Chat, Agents, and Automations 1-tap reachable, and omits duplicated actions.
-        let edge = HCDuoAdaptiveLayoutPolicy.trailingActionRailEdge(
-            enabledInPreferences: true, posture: .wideRegular, toolbarVerticalEdge: .trailing, isMac: false
-        )
-        #expect(edge == .trailing)
-        #expect(HCDuoAdaptiveLayoutPolicy.omitsPlatformTabFromSidebarChrome(showsTrailingActionRail: true))
-        #expect(HCDuoAdaptiveLayoutPolicy.omitsDuplicatedSidebarActions(showsTrailingActionRail: true))
+    @Test("Collapsed leading rail new-session workspace prioritizes explicit sidebar feed scope")
+    func collapsedRailNewSessionWorkspaceResolution() {
         #expect(HCShellChromePolicy.showsSidebarSectionBar(usesSectionShell: true, hidesChatTabBar: false))
-        let sidebarTabs = HCShellChromePolicy.sectionTabs(omitsPlatformForTrailingRail: true)
-        #expect(sidebarTabs == [.chat, .agents, .automations])
-        #expect(!sidebarTabs.contains(.platform))
         #expect(HCDuoAdaptiveLayoutPolicy.resolvedRailNewSessionWorkspaceJid(
             feedTargetWorkspaceJid: "ws:feed-scope",
             sceneSelectedWorkspaceJid: "ws:detail-open",
             storeSelectedWorkspaceJid: "ws:store",
             firstWorkspaceJid: "ws:first"
         ) == "ws:feed-scope")
-
-        // Unfolded portrait Duo -> nil.
-        #expect(!HCDuoAdaptiveLayoutPolicy.showsTrailingActionRail(
-            enabledInPreferences: true, posture: .tallRegular, toolbarVerticalEdge: nil, isMac: false
-        ))
-        // Folded outer Duo / compact iPhone -> nil even if vertical edge is present.
-        #expect(!HCDuoAdaptiveLayoutPolicy.showsTrailingActionRail(
-            enabledInPreferences: true, posture: .compact, toolbarVerticalEdge: .trailing, isMac: false
-        ))
-        // iPad (no vertical toolbar edge) -> nil.
-        #expect(!HCDuoAdaptiveLayoutPolicy.showsTrailingActionRail(
-            enabledInPreferences: true, posture: .wideRegular, toolbarVerticalEdge: nil, isMac: false
-        ))
-        // macOS -> nil.
-        #expect(!HCDuoAdaptiveLayoutPolicy.showsTrailingActionRail(
-            enabledInPreferences: true, posture: .wideRegular, toolbarVerticalEdge: .trailing, isMac: true
-        ))
     }
 
     // MARK: - 5. Single-Slot Pinned <-> Custom Group Transitions & Delete Protection
