@@ -86,9 +86,35 @@ public enum HCAnswerParts {
     /// The parts of `text`, or `[]` when it stays whole (short, or no place to cut).
     public static func split(_ text: String, lines target: Int = targetLines, bytes targetSize: Int = targetBytes) -> [HCAnswerPart] {
         guard text.utf8.count >= minimumBytes else { return [] }
-        let lines = Self.lines(text)
+        let effective = preprocessDocumentExtrasIfNeeded(text)
+        let lines = Self.lines(effective)
         guard let layout = Self.layout(lines, target: target, targetSize: targetSize) else { return [] }
         return layout.map { $0.part(lines) }
+    }
+
+    /// Resolves document-wide footnotes and active reference-link definitions before splitting long
+    /// replies into independent `HCAnswerPart` rows so references in early parts stay linked to
+    /// definitions at the bottom of the reply. Leaves documents without footnotes or referenced
+    /// link definitions untouched.
+    private static func preprocessDocumentExtrasIfNeeded(_ text: String) -> String {
+        let hasFootnoteDef = text.contains("[^") && text.contains("]:")
+        let hasLinkDef = text.contains("]:")
+        guard hasFootnoteDef || hasLinkDef else { return text }
+
+        var working = text
+        if hasFootnoteDef {
+            let extracted = HCMarkdownFootnotes.extract(working)
+            if !extracted.footnotes.isEmpty {
+                let footer = extracted.footnotes.map { "\($0.number). \($0.body)" }.joined(separator: "\n")
+                working = extracted.text + "\n\n---\n\n" + footer
+            } else {
+                working = extracted.text
+            }
+        }
+        if hasLinkDef, HCMarkdownLinkDefinitions.hasActiveReferenceUsage(in: working) {
+            working = HCMarkdownLinkDefinitions.resolve(working)
+        }
+        return working
     }
 
     /// The lines of `text`, with Windows line ends (`\r\n`) read as `\n`. Every check here trims
@@ -297,17 +323,20 @@ public enum HCAnswerParts {
         var cuttable: Bool
     }
 
+    private static let detailsOpenTagRegex = try? NSRegularExpression(pattern: #"<details(?:\s[^>]*)?>"#, options: [.caseInsensitive])
+    private static let detailsCloseTagRegex = try? NSRegularExpression(pattern: #"</details\s*>"#, options: [.caseInsensitive])
+
     static func chunks(_ lines: [String]) -> [Chunk] {
         var out: [Chunk] = []
         var fence: Fence?
         var start: Int?
-        var inMath = false, inComment = false
-        var mathAtStart = false, commentAtStart = false
+        var inMath = false, inComment = false, detailsDepth = 0
+        var mathAtStart = false, commentAtStart = false, detailsAtStart = false
         func close(_ end: Int) {
             guard let s = start else { return }
             let range = s..<end
             out.append(Chunk(range: range, bytes: lines[range].reduce(0) { $0 + $1.utf8.count + 1 },
-                             kind: kind(lines[range]), cuttable: !mathAtStart && !commentAtStart))
+                             kind: kind(lines[range]), cuttable: !mathAtStart && !commentAtStart && !detailsAtStart))
             start = nil
         }
         for (i, line) in lines.enumerated() {
@@ -324,6 +353,7 @@ public enum HCAnswerParts {
                 start = i
                 mathAtStart = inMath
                 commentAtStart = inComment
+                detailsAtStart = detailsDepth > 0
             }
             if let f = Fence.opening(t) {
                 fence = f
@@ -336,6 +366,14 @@ public enum HCAnswerParts {
                 inComment = line.range(of: "-->", range: open.upperBound..<line.endIndex) == nil
             } else if inComment, line.contains("-->") {
                 inComment = false
+            }
+            if !inComment, withoutInlineCode.utf8.contains(UInt8(ascii: "<")) {
+                let nsRange = NSRange(location: 0, length: (withoutInlineCode as NSString).length)
+                let opens = detailsOpenTagRegex?.numberOfMatches(in: withoutInlineCode, range: nsRange) ?? 0
+                let closes = detailsCloseTagRegex?.numberOfMatches(in: withoutInlineCode, range: nsRange) ?? 0
+                if opens > 0 || closes > 0 {
+                    detailsDepth = max(0, detailsDepth + opens - closes)
+                }
             }
         }
         close(lines.count)

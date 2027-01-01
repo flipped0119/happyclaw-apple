@@ -177,6 +177,136 @@ public enum HCMarkdownLinkDefinitions {
         #"(?<![\\\]A-Za-z0-9_])(!?)\[([^\]\^\n][^\]\n]*)\](?![(\[:])"#
     )
 
+    private static let codeSpanSentinelStart: Character = "\u{10FF20}"
+    private static let codeSpanSentinelEnd: Character = "\u{10FF21}"
+
+    /// Returns true when `text` contains at least one `[label]: url` definition AND at least one
+    /// reference usage outside fenced code blocks matching a defined label.
+    public static func hasActiveReferenceUsage(in text: String) -> Bool {
+        guard text.contains("]:") else { return false }
+        let normalized = HCMarkdownRegex.normalizeLineEndings(text)
+        let lines = normalized.components(separatedBy: "\n")
+        var definitions: Set<String> = []
+        var bodyLines: [String] = []
+        var activeFence: (char: Character, count: Int)?
+
+        for line in lines {
+            if let fence = activeFence {
+                if HCMarkdownRegex.isClosingFence(line, char: fence.char, minCount: fence.count) {
+                    activeFence = nil
+                }
+                continue
+            }
+            if let opened = HCMarkdownRegex.openingFence(line) {
+                activeFence = opened
+                continue
+            }
+            if let def = parseDefinition(line) {
+                definitions.insert(normalizeLabel(def.label))
+                continue
+            }
+            if line.utf8.contains(UInt8(ascii: "[")) {
+                bodyLines.append(line)
+            }
+        }
+        guard !definitions.isEmpty, !bodyLines.isEmpty else { return false }
+
+        for line in bodyLines {
+            let (shielded, held) = shieldInlineCodeSpans(line)
+            if let fullRegex = fullRefLinkRegex {
+                let ns = shielded as NSString
+                for match in fullRegex.matches(in: shielded, range: NSRange(location: 0, length: ns.length)) where match.numberOfRanges >= 4 {
+                    let display = ns.substring(with: match.range(at: 2))
+                    let rawLabel = ns.substring(with: match.range(at: 3))
+                    let effective = rawLabel.isEmpty ? restoreShieldedCodeSpans(display, held: held) : rawLabel
+                    if definitions.contains(normalizeLabel(effective)) { return true }
+                }
+            }
+            if let shortRegex = shortcutRefLinkRegex {
+                let ns = shielded as NSString
+                for match in shortRegex.matches(in: shielded, range: NSRange(location: 0, length: ns.length)) where match.numberOfRanges >= 3 {
+                    let label = restoreShieldedCodeSpans(ns.substring(with: match.range(at: 2)), held: held)
+                    if definitions.contains(normalizeLabel(label)) { return true }
+                }
+            }
+        }
+        return false
+    }
+
+    private static func shieldInlineCodeSpans(_ line: String) -> (shielded: String, held: [String]) {
+        guard line.utf8.contains(UInt8(ascii: "`")) else { return (line, []) }
+        let chars = Array(line)
+        let n = chars.count
+        var out = ""
+        out.reserveCapacity(line.count)
+        var held: [String] = []
+        var i = 0
+        while i < n {
+            if chars[i] == "\\" && i + 1 < n {
+                out.append(chars[i])
+                out.append(chars[i + 1])
+                i += 2
+                continue
+            }
+            if chars[i] == "`" {
+                var runEnd = i
+                while runEnd < n, chars[runEnd] == "`" { runEnd += 1 }
+                let len = runEnd - i
+                var scan = runEnd
+                var closeEnd: Int?
+                while scan < n {
+                    if chars[scan] == "`" {
+                        var end = scan
+                        while end < n, chars[end] == "`" { end += 1 }
+                        if end - scan == len { closeEnd = end; break }
+                        scan = end
+                    } else {
+                        scan += 1
+                    }
+                }
+                if let closeEnd {
+                    let idx = held.count
+                    held.append(String(chars[i ..< closeEnd]))
+                    out.append("\(codeSpanSentinelStart)\(idx)\(codeSpanSentinelEnd)")
+                    i = closeEnd
+                    continue
+                }
+                out.append(contentsOf: chars[i ..< runEnd])
+                i = runEnd
+                continue
+            }
+            out.append(chars[i])
+            i += 1
+        }
+        return (out, held)
+    }
+
+    private static func restoreShieldedCodeSpans(_ text: String, held: [String]) -> String {
+        guard !held.isEmpty, text.contains(codeSpanSentinelStart) else { return text }
+        var out = ""
+        out.reserveCapacity(text.count)
+        var i = text.startIndex
+        while i < text.endIndex {
+            if text[i] == codeSpanSentinelStart {
+                let digitsStart = text.index(after: i)
+                var scan = digitsStart
+                while scan < text.endIndex, text[scan].isASCII, text[scan].isNumber {
+                    scan = text.index(after: scan)
+                }
+                if scan > digitsStart, scan < text.endIndex, text[scan] == codeSpanSentinelEnd,
+                   let idx = Int(text[digitsStart ..< scan]),
+                   held.indices.contains(idx) {
+                    out.append(held[idx])
+                    i = text.index(after: scan)
+                    continue
+                }
+            }
+            out.append(text[i])
+            i = text.index(after: i)
+        }
+        return out
+    }
+
     /// Hard ceiling on cumulative byte growth added by expanding reference links so pathological
     /// many-references-to-one-long-URL inputs cannot amplify memory before parsing.
     public static let maxExpansionGrowthBytes = 262_144
@@ -256,29 +386,28 @@ public enum HCMarkdownLinkDefinitions {
                 outLines.append(line)
                 continue
             }
-            let expanded = HCMarkdownInlineHTML.outsideCode(line) { seg in
-                guard !budgetExhausted else { return seg }
-                var step = HCMarkdownRegex.replace(fullRefLinkRegex, in: seg) { groups in
-                    let bang = groups[1]
-                    let display = groups[2]
-                    let rawLabel = groups[3].isEmpty ? display : groups[3]
-                    guard let def = definitions[normalizeLabel(rawLabel)] else {
-                        return groups[0]
-                    }
-                    return boundedExpansion(original: groups[0], replacement: "\(bang)[\(display)](\(def.url))")
+            let (shielded, held) = shieldInlineCodeSpans(line)
+            var step = HCMarkdownRegex.replace(fullRefLinkRegex, in: shielded) { groups in
+                let bang = groups[1]
+                let display = groups[2]
+                let rawLabel = groups[3].isEmpty ? restoreShieldedCodeSpans(display, held: held) : groups[3]
+                guard let def = definitions[normalizeLabel(rawLabel)] else {
+                    return groups[0]
                 }
-                guard !budgetExhausted else { return step }
+                return boundedExpansion(original: groups[0], replacement: "\(bang)[\(display)](\(def.url))")
+            }
+            if !budgetExhausted {
                 step = HCMarkdownRegex.replace(shortcutRefLinkRegex, in: step) { groups in
                     let bang = groups[1]
                     let label = groups[2]
-                    guard let def = definitions[normalizeLabel(label)] else {
+                    let restoredLabel = restoreShieldedCodeSpans(label, held: held)
+                    guard let def = definitions[normalizeLabel(restoredLabel)] else {
                         return groups[0]
                     }
                     return boundedExpansion(original: groups[0], replacement: "\(bang)[\(label)](\(def.url))")
                 }
-                return step
             }
-            outLines.append(expanded)
+            outLines.append(restoreShieldedCodeSpans(step, held: held))
         }
 
         while let last = outLines.last, last.trimmingCharacters(in: .whitespaces).isEmpty {

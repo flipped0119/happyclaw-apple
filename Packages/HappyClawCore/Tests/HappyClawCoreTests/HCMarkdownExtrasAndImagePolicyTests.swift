@@ -336,4 +336,53 @@ struct HCMarkdownExtrasAndImagePolicyTests {
         #expect(!rewritten.contains("<u>"))
         #expect(!rewritten.contains("<span"))
     }
+
+    @Test("Resolves reference links whose display labels contain inline code spans")
+    func referenceLinkWithInlineCodeInDisplayLabel() {
+        let input = """
+        Call [use `foo()`][api] and keep `[api]` literal inside code.
+
+        [api]: https://example.com/api
+        """
+        let resolved = HCMarkdownLinkDefinitions.resolve(input)
+        #expect(resolved.contains("[use `foo()`](https://example.com/api)"))
+        #expect(resolved.contains("`[api]`"))
+        #expect(!resolved.contains("[api]: https://example.com/api"))
+    }
+
+    @Test("HCAnswerParts resolves cross-part reference links/footnotes and keeps long <details> intact")
+    func answerPartsPreservesCrossPartReferencesAndDetailsBlocks() {
+        let filler = (1 ... 40).map { "第 \($0) 段正文内容用于把消息拉长超过分段阈值，确保会拆分为多个部分。" }.joined(separator: "\n\n")
+        let refAndFootnoteDoc = """
+        开头引用 [文档入口][docs] 以及脚注[^1]。
+
+        \(filler)
+
+        [^1]: 文末脚注说明。
+        [docs]: https://example.com/docs
+        """
+        let refParts = HCAnswerParts.split(refAndFootnoteDoc)
+        #expect(refParts.count >= 2)
+        #expect(refParts.first?.markdown.contains("[文档入口](https://example.com/docs)") == true)
+        #expect(refParts.first?.markdown.contains("¹") == true)
+        #expect(refParts.last?.markdown.contains("文末脚注说明") == true)
+
+        let longDetailsBody = (1 ... 30).map { "折叠内部第 \($0) 段较长详细说明，中间有空行隔开，绝不能被切分到两个不同行里。" }.joined(separator: "\n\n")
+        let detailsDoc = """
+        前置导语段落。
+
+        <details>
+        <summary>长详情块</summary>
+
+        \(longDetailsBody)
+
+        </details>
+
+        \(filler)
+        """
+        let detailsParts = HCAnswerParts.split(detailsDoc)
+        #expect(detailsParts.count >= 2)
+        let partWithOpen = detailsParts.first { $0.markdown.contains("<details>") }
+        #expect(partWithOpen?.markdown.contains("</details>") == true)
+    }
 }

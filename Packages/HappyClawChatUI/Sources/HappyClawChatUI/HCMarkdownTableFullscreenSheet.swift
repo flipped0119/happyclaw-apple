@@ -288,12 +288,7 @@ public struct HCMarkdownTableFullscreenSheet: View {
         return HStack(alignment: .top, spacing: 0) {
             ForEach(0 ..< widths.count, id: \.self) { col in
                 let raw = col < cells.count ? cells[col] : ""
-                let normalized = HCMarkdownInlineHTML.rewrite(raw, inTable: true)
-                Text(ChatPlainLinkDetector.linkedInlineMarkdown(normalized, cacheResult: true))
-                    .hcFont(isHeader ? .section : .meta, weight: isHeader ? .semibold : .regular)
-                    .foregroundStyle(palette.textPrimary)
-                    .lineSpacing(3)
-                    .textSelection(.enabled)
+                fullscreenCellView(raw: raw, isHeader: isHeader)
                     .padding(.horizontal, HCMarkdownTableFullscreenPolicy.cellHorizontalPadding)
                     .padding(.vertical, HCMarkdownTableFullscreenPolicy.cellVerticalPadding)
                     .frame(width: widths[col], alignment: .leading)
@@ -313,6 +308,32 @@ public struct HCMarkdownTableFullscreenSheet: View {
                 .fill(palette.border.opacity(isHeader ? 0.9 : 0.55))
                 .frame(height: isHeader ? 1 : 0.5)
         }
+    }
+
+    @ViewBuilder
+    private func fullscreenCellView(raw: String, isHeader: Bool) -> some View {
+        let extracted = MarkdownImageExtractor.extract(from: raw)
+        if extracted.images.isEmpty {
+            fullscreenCellText(raw, isHeader: isHeader)
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                if !extracted.cleanedText.isEmpty {
+                    fullscreenCellText(extracted.cleanedText, isHeader: isHeader)
+                }
+                ForEach(Array(extracted.images.enumerated()), id: \.offset) { _, img in
+                    MarkdownImageView(alt: img.alt, source: img.source, displayStyle: .tableCell)
+                }
+            }
+        }
+    }
+
+    private func fullscreenCellText(_ raw: String, isHeader: Bool) -> some View {
+        let normalized = HCMarkdownInlineHTML.rewrite(raw, inTable: true)
+        return Text(ChatPlainLinkDetector.linkedInlineMarkdown(normalized, cacheResult: true))
+            .hcFont(isHeader ? .section : .meta, weight: isHeader ? .semibold : .regular)
+            .foregroundStyle(palette.textPrimary)
+            .lineSpacing(3)
+            .textSelection(.enabled)
     }
 
     private func copy(kind: CopyKind) {
