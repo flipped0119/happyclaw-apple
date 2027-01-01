@@ -182,7 +182,7 @@ struct QuickWorkspaceSwitcherSheet: View {
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(ws.name)，\(sessionCount) 个会话")
             .accessibilityValue(isExpanded ? "已展开" : "已收起")
@@ -196,11 +196,11 @@ struct QuickWorkspaceSwitcherSheet: View {
                 } label: {
                     Image(systemName: ws.isPinned ? "pin.slash" : "pin")
                         .font(.caption)
-                        .foregroundStyle(ws.isPinned ? palette.warning : palette.textSecondary)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
+                .tint(ws.isPinned ? palette.warning : palette.textSecondary)
                 .accessibilityLabel(ws.isPinned ? "取消置顶工作区" : "置顶工作区")
             }
 
@@ -210,11 +210,11 @@ struct QuickWorkspaceSwitcherSheet: View {
             } label: {
                 Image(systemName: "plus")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.accent)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
+            .tint(palette.accent)
             .accessibilityLabel("在此工作区新建会话")
 
             if !isProtectedHome {
@@ -223,15 +223,33 @@ struct QuickWorkspaceSwitcherSheet: View {
                 } label: {
                     Image(systemName: "trash")
                         .font(.caption)
-                        .foregroundStyle(palette.danger)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
+                .tint(palette.danger)
                 .accessibilityLabel("删除工作区")
             }
         }
         .textCase(nil)
+        .contextMenu {
+            Button("在此工作区新建会话", systemImage: "plus.bubble") {
+                store.deferredSessionCreationWorkspaceJid = ws.jid
+                dismiss()
+            }
+            if !isProtectedHome {
+                Button(
+                    ws.isPinned ? "取消置顶工作区" : "置顶工作区",
+                    systemImage: ws.isPinned ? "pin.slash" : "pin"
+                ) {
+                    Task { await store.togglePinWorkspace(ws) }
+                }
+                Divider()
+                Button("删除工作区", systemImage: "trash", role: .destructive) {
+                    workspacePendingDelete = ws
+                }
+            }
+        }
     }
 
     private func switcherSessionRow(workspace ws: WorkspaceGroup, session sess: SessionInfo) -> some View {
