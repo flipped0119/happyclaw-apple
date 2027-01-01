@@ -12,6 +12,8 @@ extension View {
     func hcSidebarInteractiveSwipeCollapse(
         isEnabled: Bool,
         isCollapsed: Bool,
+        minSidebarWidth: CGFloat,
+        maxSidebarWidth: CGFloat,
         preferredSidebarWidth: CGFloat,
         railWidth: CGFloat,
         accentColor: Color,
@@ -25,6 +27,8 @@ extension View {
             SidebarSwipeCollapseBridge(
                 isEnabled: isEnabled,
                 isCollapsed: isCollapsed,
+                minSidebarWidth: minSidebarWidth,
+                maxSidebarWidth: maxSidebarWidth,
                 preferredSidebarWidth: preferredSidebarWidth,
                 railWidth: railWidth,
                 accentColor: accentColor,
@@ -50,6 +54,8 @@ extension View {
 private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
     let isEnabled: Bool
     let isCollapsed: Bool
+    let minSidebarWidth: CGFloat
+    let maxSidebarWidth: CGFloat
     let preferredSidebarWidth: CGFloat
     let railWidth: CGFloat
     let accentColor: Color
@@ -65,6 +71,8 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
     func updateUIViewController(_ control: Control, context: Context) {
         control.isInteractiveEnabled = isEnabled
         control.isCollapsed = isCollapsed
+        control.minSidebarWidth = minSidebarWidth
+        control.maxSidebarWidth = maxSidebarWidth
         control.preferredSidebarWidth = preferredSidebarWidth
         control.railWidth = railWidth
         control.accentUIColor = UIColor(accentColor)
@@ -79,6 +87,8 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
     final class Control: UIViewController, UIGestureRecognizerDelegate {
         var isInteractiveEnabled = false
         var isCollapsed = false
+        var minSidebarWidth: CGFloat = HCSidebarInteractiveDragPolicy.defaultMinWidth
+        var maxSidebarWidth: CGFloat = HCSidebarInteractiveDragPolicy.defaultMaxWidth
         var preferredSidebarWidth: CGFloat = HCSidebarInteractiveDragPolicy.defaultSidebarWidth
         var railWidth: CGFloat = HCSidebarInteractiveDragPolicy.defaultRailWidth
         var accentUIColor: UIColor = .tintColor
@@ -92,8 +102,12 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
         private var openPan: UIPanGestureRecognizer?
         private var closePan: UIPanGestureRecognizer?
         private var activeDrag: ActiveDrag?
-        private var savedPresentsWithGesture: Bool?
+        private var savedSplitGestureState: (
+            presentsWithGesture: Bool,
+            displayModeButtonVisibility: UISplitViewController.DisplayModeButtonVisibility
+        )?
         private var hasPendingAttachmentSync = false
+        private var attachmentGeneration: UInt64 = 0
 
         private struct SnapshotStrip {
             let container: UIView
@@ -104,6 +118,7 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
         private struct ActiveDrag {
             let opening: Bool
             let beside: Bool
+            let isRTL: Bool
             let startWidth: CGFloat
             let policy: HCSidebarInteractiveDragPolicy
             let overlay: UIView
@@ -173,25 +188,37 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
             }
 
             if isInteractiveEnabled {
-                if savedPresentsWithGesture == nil {
-                    savedPresentsWithGesture = split.presentsWithGesture
+                if savedSplitGestureState == nil {
+                    savedSplitGestureState = (split.presentsWithGesture, split.displayModeButtonVisibility)
+                }
+                // Preserve the native sidebar toggle button when replacing UIKit's default swipe gesture:
+                // UIKit hides the display-mode button whenever `presentsWithGesture == false` under `.automatic`.
+                if split.displayModeButtonVisibility == .automatic {
+                    split.displayModeButtonVisibility = .always
                 }
                 if split.presentsWithGesture {
                     split.presentsWithGesture = false
                 }
             } else {
                 tearDownDragOverlay()
-                if let saved = savedPresentsWithGesture {
-                    split.presentsWithGesture = saved
-                    savedPresentsWithGesture = nil
+                if let saved = savedSplitGestureState {
+                    split.presentsWithGesture = saved.presentsWithGesture
+                    split.displayModeButtonVisibility = saved.displayModeButtonVisibility
+                    savedSplitGestureState = nil
                 }
             }
         }
 
         private func installRecognizers(on hostView: UIView, split: UISplitViewController) {
-            uninstallRecognizers()
+            let sameSplit = attachedSplit === split
+            let preservedState = sameSplit ? savedSplitGestureState : nil
+            uninstallRecognizers(restoreSplitState: !sameSplit)
+            attachmentGeneration &+= 1
             attachedSplit = split
             gestureHostView = hostView
+            if sameSplit {
+                savedSplitGestureState = preservedState
+            }
 
             let open = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
             open.maximumNumberOfTouches = 1
@@ -207,19 +234,26 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
             closePan = close
         }
 
-        private func uninstallRecognizers() {
+        private func uninstallRecognizers(restoreSplitState: Bool = true) {
             if let openPan {
                 openPan.view?.removeGestureRecognizer(openPan)
             }
             if let closePan {
                 closePan.view?.removeGestureRecognizer(closePan)
             }
-            if let split = attachedSplit, let saved = savedPresentsWithGesture {
-                DispatchQueue.main.async { [weak split] in
-                    split?.presentsWithGesture = saved
+            attachmentGeneration &+= 1
+            let generation = attachmentGeneration
+            if restoreSplitState, let split = attachedSplit, let saved = savedSplitGestureState {
+                DispatchQueue.main.async { [weak self, weak split] in
+                    guard let split else { return }
+                    if let self, self.attachmentGeneration != generation && self.attachedSplit === split {
+                        return
+                    }
+                    split.presentsWithGesture = saved.presentsWithGesture
+                    split.displayModeButtonVisibility = saved.displayModeButtonVisibility
                 }
             }
-            savedPresentsWithGesture = nil
+            savedSplitGestureState = nil
             openPan = nil
             closePan = nil
             gestureHostView = nil
@@ -251,6 +285,9 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
             let location = pan.location(in: hostView)
             let startX = location.x - translation.x
             let startY = location.y - translation.y
+            let isRTL = hostView.effectiveUserInterfaceLayoutDirection == .rightToLeft
+            let logicalStartX = isRTL ? (hostView.bounds.width - startX) : startX
+            let logicalVx = isRTL ? -velocity.x : velocity.x
 
             let policy = currentPolicy(containerWidth: hostView.bounds.width)
             let sidebarShown = !isCollapsed && split.displayMode != .secondaryOnly
@@ -259,8 +296,8 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
                 guard !sidebarShown else { return false }
                 let hostIncludesRail = hostView !== split.view
                 return policy.shouldBeginOpenDrag(
-                    startX: startX,
-                    vx: velocity.x,
+                    startX: logicalStartX,
+                    vx: logicalVx,
                     vy: velocity.y,
                     hasLeadingRail: isCollapsed && hostIncludesRail,
                     canGoBack: detailCanGoBack(in: split)
@@ -275,9 +312,9 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
                 in: hostView
             )
             return policy.shouldBeginCloseDrag(
-                startX: startX,
+                startX: logicalStartX,
                 currentSidebarWidth: currentWidth,
-                vx: velocity.x,
+                vx: logicalVx,
                 vy: velocity.y,
                 beside: beside,
                 isOverSwipeableRow: overSwipeableRow
@@ -316,12 +353,15 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
         }
 
         private func detailCanGoBack(in split: UISplitViewController) -> Bool {
-            guard let detail = split.viewController(for: .secondary) else { return false }
+            guard let detail = split.viewController(for: .secondary),
+                  let detailRootView = detail.viewIfLoaded else { return false }
             var stack: [UIViewController] = [detail]
             while let next = stack.popLast() {
                 if let nav = next as? UINavigationController,
                    nav.viewControllers.count > 1,
-                   nav.view.window != nil {
+                   let navView = nav.viewIfLoaded,
+                   navView.window != nil,
+                   Self.isViewVisibleInHierarchy(navView, upTo: detailRootView) {
                     return true
                 }
                 stack.append(contentsOf: next.children)
@@ -329,17 +369,37 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
             return false
         }
 
+        /// Rejects kept-alive inactive `HCSectionStack` tabs (which hide via `.opacity(0)` /
+        /// `.allowsHitTesting(false)` / `.disabled(true)`) so an inactive section's pushed route
+        /// never blocks leading-edge sidebar expansion in the active section.
+        private static func isViewVisibleInHierarchy(_ view: UIView, upTo root: UIView) -> Bool {
+            var current: UIView? = view
+            while let candidate = current {
+                if candidate.isHidden || candidate.alpha <= 0.01 || candidate.layer.opacity <= 0.01 || !candidate.isUserInteractionEnabled {
+                    return false
+                }
+                if candidate === root {
+                    return true
+                }
+                current = candidate.superview
+            }
+            return true
+        }
+
         // MARK: - Gesture Lifecycle
 
         @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
             guard let split = attachedSplit, let hostView = gestureHostView else { return }
+            let isRTL = hostView.effectiveUserInterfaceLayoutDirection == .rightToLeft
             switch pan.state {
             case .began:
                 beginDrag(split: split, hostView: hostView, opening: pan === openPan)
             case .changed:
-                followDrag(dx: pan.translation(in: hostView).x)
+                let rawDx = pan.translation(in: hostView).x
+                followDrag(dx: isRTL ? -rawDx : rawDx)
             case .ended:
-                finishDrag(velocity: pan.velocity(in: hostView).x, cancelled: false)
+                let rawVx = pan.velocity(in: hostView).x
+                finishDrag(velocity: isRTL ? -rawVx : rawVx, cancelled: false)
             case .cancelled, .failed:
                 finishDrag(velocity: 0, cancelled: true)
             default:
@@ -350,26 +410,38 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
         private func beginDrag(split: UISplitViewController, hostView: UIView, opening: Bool) {
             let bounds = hostView.bounds
             guard bounds.width > 0, bounds.height > 0 else { return }
-            guard let pageSnapshot = hostView.snapshotView(afterScreenUpdates: false) else { return }
 
+            let isRTL = hostView.effectiveUserInterfaceLayoutDirection == .rightToLeft
             let startWidth = resolvedSidebarWidth(split: split)
             let beside = Self.isBeside(split)
             let hostIncludesRail = hostView !== split.view
             let effectiveRail = (opening && !hostIncludesRail) ? 0 : railWidth
             let policy = currentPolicy(containerWidth: bounds.width, railWidth: effectiveRail)
 
+            // In overlay mode (`.oneOverSecondary`), capture the secondary detail column independently
+            // so closing the overlaid sidebar reveals the underlying detail instead of a second sidebar copy.
+            let pageSnapshot: UIView?
+            if !beside, !opening, let secondaryView = split.viewController(for: .secondary)?.view {
+                pageSnapshot = secondaryView.snapshotView(afterScreenUpdates: false)
+                    ?? hostView.snapshotView(afterScreenUpdates: false)
+            } else {
+                pageSnapshot = hostView.snapshotView(afterScreenUpdates: false)
+            }
+            guard let pageSnapshot else { return }
+
             let overlay = UIView(frame: bounds)
             overlay.isUserInteractionEnabled = false
             overlay.clipsToBounds = true
             hostView.addSubview(overlay)
 
+            let snapshotWidth = pageSnapshot.bounds.width > 0 ? pageSnapshot.bounds.width : bounds.width
             let pageRange: ClosedRange<CGFloat>
             if !beside {
-                pageRange = 0 ... bounds.width
+                pageRange = 0 ... snapshotWidth
             } else if opening {
-                pageRange = effectiveRail ... bounds.width
+                pageRange = Self.physicalRange(leading: effectiveRail, trailing: bounds.width, totalWidth: bounds.width, isRTL: isRTL)
             } else {
-                pageRange = min(startWidth, bounds.width) ... bounds.width
+                pageRange = Self.physicalRange(leading: min(startWidth, bounds.width), trailing: bounds.width, totalWidth: bounds.width, isRTL: isRTL)
             }
             let pageStrip = Self.makeStrip(snapshot: pageSnapshot, sourceRange: pageRange, in: overlay)
 
@@ -386,7 +458,7 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
             var sidebarStrip: SnapshotStrip?
             var openPreviewStrip: UIView?
             if opening {
-                let preview = UIView(frame: CGRect(x: 0, y: 0, width: policy.railWidth, height: bounds.height))
+                let preview = UIView(frame: Self.leadingRect(width: policy.railWidth, totalWidth: bounds.width, height: bounds.height, isRTL: isRTL))
                 preview.backgroundColor = sidebarSurfaceUIColor
                 preview.clipsToBounds = true
                 preview.isUserInteractionEnabled = false
@@ -395,7 +467,7 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
             } else if let sidebarSnapshot = hostView.snapshotView(afterScreenUpdates: false) {
                 sidebarStrip = Self.makeStrip(
                     snapshot: sidebarSnapshot,
-                    sourceRange: 0 ... min(startWidth, bounds.width),
+                    sourceRange: Self.physicalRange(leading: 0, trailing: min(startWidth, bounds.width), totalWidth: bounds.width, isRTL: isRTL),
                     in: overlay
                 )
             }
@@ -438,6 +510,7 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
             let drag = ActiveDrag(
                 opening: opening,
                 beside: beside,
+                isRTL: isRTL,
                 startWidth: startWidth,
                 policy: policy,
                 overlay: overlay,
@@ -493,35 +566,33 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
 
         private func finishDrag(velocity: CGFloat, cancelled: Bool) {
             guard let drag = activeDrag else { return }
-            let outcome: HCSidebarInteractiveDragPolicy.Outcome
+            let targetLine: CGFloat
+            let willShowSidebar: Bool
             if cancelled {
-                outcome = drag.opening
-                    ? .collapse(landingLine: drag.policy.railWidth)
-                    : .resize(width: drag.policy.clampedWidth(drag.startWidth))
+                // Cancellation snaps back to the original geometry without mutating shell width/visibility.
+                willShowSidebar = !drag.opening
+                targetLine = drag.opening ? drag.policy.railWidth : drag.startWidth
             } else {
-                outcome = drag.policy.outcome(
+                let outcome = drag.policy.outcome(
                     line: drag.line,
                     velocity: velocity,
                     opening: drag.opening,
                     beside: drag.beside
                 )
-            }
-
-            let targetLine: CGFloat
-            let willShowSidebar: Bool
-            switch outcome {
-            case .collapse(let landingLine):
-                willShowSidebar = false
-                targetLine = landingLine
-                if !drag.opening {
-                    onCollapse()
-                }
-            case .resize(let settledWidth):
-                willShowSidebar = true
-                targetLine = settledWidth
-                onCommitWidth(settledWidth)
-                if drag.opening {
-                    onExpand()
+                switch outcome {
+                case .collapse(let landingLine):
+                    willShowSidebar = false
+                    targetLine = landingLine
+                    if !drag.opening {
+                        onCollapse()
+                    }
+                case .resize(let settledWidth):
+                    willShowSidebar = true
+                    targetLine = settledWidth
+                    onCommitWidth(settledWidth)
+                    if drag.opening {
+                        onExpand()
+                    }
                 }
             }
 
@@ -576,39 +647,48 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
             let width = drag.overlay.bounds.width
             let height = drag.overlay.bounds.height
             let line = min(max(drag.line, 0), width)
+            let isRTL = drag.isRTL
 
             if drag.beside {
-                Self.placeStrip(drag.pageStrip, into: line ... max(line, width))
+                Self.placeStrip(
+                    drag.pageStrip,
+                    into: Self.physicalRange(leading: line, trailing: max(line, width), totalWidth: width, isRTL: isRTL)
+                )
             } else {
                 Self.placeStrip(drag.pageStrip, into: 0 ... width)
                 drag.dimView?.alpha = drag.startWidth > 0 ? 0.24 * min(1, line / drag.startWidth) : 0
             }
 
+            let leadingFrame = Self.leadingRect(width: line, totalWidth: width, height: height, isRTL: isRTL)
             if let sidebarStrip = drag.sidebarStrip {
-                Self.placeStrip(sidebarStrip, into: 0 ... line)
+                Self.placeStrip(
+                    sidebarStrip,
+                    into: Self.physicalRange(leading: 0, trailing: line, totalWidth: width, isRTL: isRTL)
+                )
             }
             if let openPreviewStrip = drag.openPreviewStrip {
-                openPreviewStrip.frame = CGRect(x: 0, y: 0, width: line, height: height)
+                openPreviewStrip.frame = leadingFrame
             }
 
             if let blurView = drag.blurView {
-                blurView.frame = CGRect(x: 0, y: 0, width: line, height: height)
+                blurView.frame = leadingFrame
                 let normalized = drag.policy.maxBlurRadius > 0
                     ? min(max(blurRadius / drag.policy.maxBlurRadius, 0), 1)
                     : 0
                 blurView.alpha = normalized * 0.72
             }
 
-            drag.collapseScrim.frame = CGRect(x: 0, y: 0, width: line, height: height)
+            drag.collapseScrim.frame = leadingFrame
             drag.collapseIcon.center = CGPoint(x: line / 2, y: height / 2)
 
+            let physicalLineX = isRTL ? (width - line) : line
             let lineWidth: CGFloat = 2
-            let clampedLineX = min(max(line - lineWidth / 2, 0), max(0, width - lineWidth))
+            let clampedLineX = min(max(physicalLineX - lineWidth / 2, 0), max(0, width - lineWidth))
             drag.guideLine.frame = CGRect(x: clampedLineX, y: 0, width: lineWidth, height: height)
 
             let pillWidth: CGFloat = 4
             let pillHeight: CGFloat = 36
-            let pillX = min(max(line - pillWidth / 2, 0), max(0, width - pillWidth))
+            let pillX = min(max(physicalLineX - pillWidth / 2, 0), max(0, width - pillWidth))
             drag.guidePill.frame = CGRect(
                 x: pillX,
                 y: (height - pillHeight) / 2,
@@ -617,12 +697,40 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
             )
         }
 
+        private static func leadingRect(
+            width span: CGFloat,
+            totalWidth: CGFloat,
+            height: CGFloat,
+            isRTL: Bool
+        ) -> CGRect {
+            let x = isRTL ? max(0, totalWidth - span) : 0
+            return CGRect(x: x, y: 0, width: span, height: height)
+        }
+
+        private static func physicalRange(
+            leading: CGFloat,
+            trailing: CGFloat,
+            totalWidth: CGFloat,
+            isRTL: Bool
+        ) -> ClosedRange<CGFloat> {
+            let lo = min(max(leading, 0), totalWidth)
+            let hi = min(max(trailing, lo), totalWidth)
+            if isRTL {
+                let rtlLo = max(0, totalWidth - hi)
+                let rtlHi = max(rtlLo, totalWidth - lo)
+                return rtlLo ... rtlHi
+            }
+            return lo ... hi
+        }
+
         private func currentPolicy(
             containerWidth: CGFloat,
             railWidth customRailWidth: CGFloat? = nil
         ) -> HCSidebarInteractiveDragPolicy {
             HCSidebarInteractiveDragPolicy.forContainer(
                 width: containerWidth,
+                minWidth: minSidebarWidth,
+                maxWidth: maxSidebarWidth,
                 defaultWidth: preferredSidebarWidth,
                 railWidth: customRailWidth ?? railWidth
             )

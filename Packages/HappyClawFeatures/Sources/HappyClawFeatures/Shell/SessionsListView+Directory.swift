@@ -67,8 +67,9 @@ extension SessionsListContentView {
             .listRowBackground(directoryRowBackground)
         }
         if projection.showsFilter {
+            @Bindable var bindableUIState = uiState
             Section {
-                Picker("筛选工作区", selection: $directoryFilterMode) {
+                Picker("筛选工作区", selection: $bindableUIState.directoryFilterMode) {
                     ForEach(HCWorkspaceSidebarFilterMode.allCases, id: \.self) { mode in
                         Text(mode.label).tag(mode)
                     }
@@ -92,9 +93,10 @@ extension SessionsListContentView {
             directoryAgentSection(group, projection: projection)
         }
         if let workspaceSidebarPrefs, !projection.archived.isEmpty {
+            @Bindable var bindableUIState = uiState
             WorkspaceArchivedSectionView(
                 workspaces: projection.archived, avatarJids: projection.avatarJids, isSearching: !trimmedQuery.isEmpty,
-                expanded: $archivedSectionExpanded, prefs: workspaceSidebarPrefs,
+                expanded: $bindableUIState.archivedSectionExpanded, prefs: workspaceSidebarPrefs,
                 isWorkspaceExpanded: { scene.isWorkspaceExpanded($0) },
                 toggleWorkspace: { scene.toggleWorkspaceExpanded($0) },
                 onSetIcon: { workspaceForIconPicker = $0 }

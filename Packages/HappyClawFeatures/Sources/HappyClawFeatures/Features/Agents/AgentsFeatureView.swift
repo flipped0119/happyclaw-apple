@@ -22,8 +22,27 @@ struct AgentsFeatureView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var searchText = ""
+    @Environment(\.hcSidebarTransientState) private var shellTransientState
+    @State private var fallbackSearchText = ""
     var embeddedInUnifiedSplit: Bool = false
+
+    private var searchText: String {
+        get { shellTransientState?.agentsSearchText ?? fallbackSearchText }
+        nonmutating set {
+            if let shellTransientState {
+                shellTransientState.agentsSearchText = newValue
+            } else {
+                fallbackSearchText = newValue
+            }
+        }
+    }
+
+    private var searchTextBinding: Binding<String> {
+        Binding(
+            get: { searchText },
+            set: { searchText = $0 }
+        )
+    }
 
     /// Kept in `SceneSession` so switching sections or resizing keeps the selection.
     private var selectedProfileId: String? {
@@ -140,7 +159,7 @@ struct AgentsFeatureView: View {
                 agentListSections(isSplitView: true)
             }
             .hcSidebarListStyle()
-            .searchable(text: $searchText, prompt: "搜索智能体名称或职责")
+            .searchable(text: searchTextBinding, prompt: "搜索智能体名称或职责")
             .navigationTitle("智能体")
             .toolbar { creationToolbar }
             .refreshable {
@@ -151,7 +170,7 @@ struct AgentsFeatureView: View {
                 agentListSections(isSplitView: false)
             }
             .hcGroupedListStyle()
-            .searchable(text: $searchText, prompt: "搜索智能体名称或职责")
+            .searchable(text: searchTextBinding, prompt: "搜索智能体名称或职责")
             .navigationTitle("智能体")
             .toolbar { creationToolbar }
             .refreshable {

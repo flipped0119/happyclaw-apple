@@ -3,6 +3,7 @@ import HappyClawChatUI
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
+import HappyClawKit
 #if canImport(UIKit)
 import QuartzCore
 import UIKit
@@ -11,6 +12,36 @@ import UIKit
 extension EnvironmentValues {
     /// Live hinge status & opening angle (radians) reported by iOS 27.1+ `UIHingeInteraction`.
     @Entry var hcDuoHingeState: HCDuoHingeState = .unavailable
+    /// Lifted sidebar transient UI state (rename drafts, filters, expanded work-item groups, sheets)
+    /// owned by `UnifiedRegularSplitShell` so switching into/out of Duo Book Posture preserves edits.
+    @Entry var hcSidebarTransientState: HCSidebarTransientState? = nil
+}
+
+/// Lifted transient UI state for `SessionsListContentView` so folding between flat `NavigationSplitView`
+/// and Duo Book Posture (`UIArrangementViewController`) never discards in-progress rename drafts,
+/// workspace directory filters, or disclosure states.
+@MainActor
+@Observable
+final class HCSidebarTransientState {
+    var workspacePendingDelete: WorkspaceGroup?
+    var workspacePendingRename: WorkspaceGroup?
+    var workspaceRenameDraft = ""
+    var workspaceForFiles: WorkspaceGroup?
+    var settingsWorkspace: WorkspaceGroup?
+    var directoryFilterMode: HCWorkspaceSidebarFilterMode = .all
+    var workItemGroupExpandedByWorkspace: [String: Bool] = [:]
+    var workItemGroupLimitByWorkspace: [String: Int] = [:]
+    var directoryFilterBarManualOpen = false
+    var archivedSectionExpanded = false
+    var workspaceForIconPicker: WorkspaceGroup?
+    var sessionPendingDelete: (workspaceJid: String, session: SessionInfo)?
+    var sessionProtectedFromDelete: (workspaceJid: String, session: SessionInfo, groupName: String)?
+    var sessionPendingCreateGroup: (workspaceJid: String, session: SessionInfo)?
+    var newCustomGroupNameDraft = ""
+    var sessionPendingRename: (workspaceJid: String, session: SessionInfo)?
+    var sessionRenameDraft = ""
+    var agentsSearchText = ""
+    var automationsSearchText = ""
 }
 
 #if canImport(UIKit)
@@ -154,6 +185,7 @@ struct HCDuoBookArrangementHost<Primary: View, Secondary: View>: UIViewControlle
     @Environment(\.hcScenePhase) private var scenePhase
     @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
     @Environment(\.hcDuoHingeState) private var duoHingeState
+    @Environment(\.hcSidebarTransientState) private var sidebarTransientState
 
     private func hosted<V: View>(_ content: V) -> AnyView {
         let base = content
@@ -165,6 +197,7 @@ struct HCDuoBookArrangementHost<Primary: View, Secondary: View>: UIViewControlle
             .environment(\.hcScenePhase, scenePhase)
             .environment(\.hcToolbarVerticalEdge, toolbarVerticalEdge)
             .environment(\.hcDuoHingeState, duoHingeState)
+            .environment(\.hcSidebarTransientState, sidebarTransientState)
             .tint(palette.accent)
         if let appEnvironment {
             return AnyView(base.environment(appEnvironment))

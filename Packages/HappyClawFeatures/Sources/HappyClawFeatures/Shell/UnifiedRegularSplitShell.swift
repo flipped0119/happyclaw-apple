@@ -88,6 +88,7 @@ struct UnifiedRegularSplitShell: View {
     @State private var activeFoldBlurRadius: CGFloat = 0
     @State private var foldBlurSettleTask: Task<Void, Never>?
     @State private var interactiveSidebarWidth: CGFloat?
+    @State private var sidebarTransientState = HCSidebarTransientState()
     /// Launch arguments apply once per process.
     @MainActor private static var didApplyLaunchArgs = false
 
@@ -162,6 +163,7 @@ struct UnifiedRegularSplitShell: View {
             .accessibilityHidden(true)
         }
         .environment(\.hcDuoHingeState, duoHingeState)
+        .environment(\.hcSidebarTransientState, sidebarTransientState)
         .trackSectionHistory(policy, history: $sectionHistory)
         .sheet(isPresented: $bindableScene.settingsSheetPresented) {
             PlatformHubView(
@@ -281,6 +283,8 @@ struct UnifiedRegularSplitShell: View {
                     .hcSidebarInteractiveSwipeCollapse(
                         isEnabled: !isBookPosture,
                         isCollapsed: showsCollapsedRail,
+                        minSidebarWidth: layoutMetrics.sidebarWidth.min,
+                        maxSidebarWidth: layoutMetrics.sidebarWidth.max,
                         preferredSidebarWidth: effectiveSidebarIdealWidth,
                         railWidth: HCShellChromePolicy.collapsedLeadingRailWidth,
                         accentColor: palette.accent,
@@ -288,7 +292,11 @@ struct UnifiedRegularSplitShell: View {
                         onCollapse: { collapseSidebar() },
                         onExpand: { expandSidebar() },
                         onCommitWidth: { width in
-                            interactiveSidebarWidth = HCDuoAdaptiveLayoutPolicy.clampedDraggableSidebarWidth(width)
+                            guard width.isFinite else { return }
+                            interactiveSidebarWidth = min(
+                                max(width.rounded(), layoutMetrics.sidebarWidth.min),
+                                layoutMetrics.sidebarWidth.max
+                            )
                         }
                     )
             }
