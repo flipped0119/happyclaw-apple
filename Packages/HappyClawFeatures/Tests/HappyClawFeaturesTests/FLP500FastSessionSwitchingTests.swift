@@ -328,5 +328,130 @@ struct FLP500FastSessionSwitchingTests {
         #expect(scene.selectedWorkspaceJid == wsBeta.jid)
         #expect(scene.selectedSessionId == b1.id)
     }
+
+    // MARK: - Review Hardening: Cross-platform Environment Observation, Workspace Removal, Lifecycle & Dedup
+
+    @Test func environmentObservationTracksPlainSceneSelectionAndEvictsOnDisconnectWithoutManualCalls() async throws {
+        let (env, scene, store, cleanup) = try makeSceneFixture()
+        defer { cleanup() }
+
+        let a1 = makeSession("a1", name: "Alpha 1")
+        let b1 = makeSession("b1", name: "Beta 1")
+        store.workspaces = [wsAlpha, wsBeta]
+        store.sessionsByWorkspace = [
+            wsAlpha.jid: [a1],
+            wsBeta.jid: [b1],
+        ]
+
+        let historyStore = HCSessionSwitchHistoryStore()
+        historyStore.attach(to: env)
+
+        // Simulate ordinary macOS sidebar selection (selectSession only, no ChatTitleCapsule / no manual record call).
+        await scene.selectSession(workspaceJid: wsAlpha.jid, sessionId: a1.id, switchToChat: true, loadContent: false)
+        await Task.yield()
+        await scene.selectSession(workspaceJid: wsBeta.jid, sessionId: b1.id, switchToChat: true, loadContent: false)
+        await Task.yield()
+
+        // ⌘\ immediately toggles back to Alpha/a1 without any UIKit capsule mounted.
+        let toggled = await HappyClawWindowCommands.performSwitchToPreviousSession(
+            scene: scene,
+            store: store,
+            historyStore: historyStore
+        )
+        #expect(toggled == HCSessionReference(workspaceJid: wsAlpha.jid, sessionId: a1.id))
+        #expect(scene.selectedWorkspaceJid == wsAlpha.jid)
+        #expect(scene.selectedSessionId == a1.id)
+
+        // Disconnecting the scene automatically evicts its MRU history via SceneRegistry observation.
+        scene.disconnect()
+        await Task.yield()
+        #expect(historyStore.scopeCount == 0)
+        #expect(historyStore.trackedSceneBindingCount == 0)
+    }
+
+    @Test func previousSessionRejectsRemovedWorkspaceWithStaleSessionBucketAndBoundsEmptySceneBindings() async throws {
+        let (env, scene, store, cleanup) = try makeSceneFixture()
+        defer { cleanup() }
+
+        let a1 = makeSession("a1", name: "Alpha 1")
+        let b1 = makeSession("b1", name: "Beta 1")
+        let g1 = makeSession("g1", name: "Gamma 1")
+        store.workspaces = [wsAlpha, wsBeta, wsGamma]
+        store.sessionsByWorkspace = [
+            wsAlpha.jid: [a1],
+            wsBeta.jid: [b1],
+            wsGamma.jid: [g1],
+        ]
+
+        let historyStore = HCSessionSwitchHistoryStore(maxScopes: 2, maxEntriesPerScope: 20)
+        historyStore.attach(to: env)
+
+        // Empty-selection scenes must never grow lastAccountByScene bookkeeping beyond maxScopes.
+        for _ in 0..<5 {
+            let emptyScene = env.makeSceneSession(isMainWindow: false)
+            historyStore.recordActiveSession(for: emptyScene)
+            emptyScene.disconnect()
+        }
+        #expect(historyStore.scopeCount == 0)
+        #expect(historyStore.trackedSceneBindingCount == 0)
+
+        // Visit Gamma -> Beta -> Alpha.
+        await scene.selectSession(workspaceJid: wsGamma.jid, sessionId: g1.id, switchToChat: true, loadContent: false)
+        await Task.yield()
+        await scene.selectSession(workspaceJid: wsBeta.jid, sessionId: b1.id, switchToChat: true, loadContent: false)
+        await Task.yield()
+        await scene.selectSession(workspaceJid: wsAlpha.jid, sessionId: a1.id, switchToChat: true, loadContent: false)
+        await Task.yield()
+
+        // Remove Beta from store.workspaces while leaving its cached sessionsByWorkspace[wsBeta.jid] bucket intact.
+        store.workspaces = [wsAlpha, wsGamma]
+        #expect(!HCSessionQuickSwitchSignals.isValidSession(HCSessionReference(workspaceJid: wsBeta.jid, sessionId: b1.id), in: store))
+        #expect(HCSessionQuickSwitchSignals.isValidSession(HCSessionReference(workspaceJid: wsGamma.jid, sessionId: g1.id), in: store))
+
+        // ⌘\ must skip removed workspace Beta and land on Gamma/g1.
+        let jumped = await HappyClawWindowCommands.performSwitchToPreviousSession(
+            scene: scene,
+            store: store,
+            historyStore: historyStore
+        )
+        #expect(jumped == HCSessionReference(workspaceJid: wsGamma.jid, sessionId: g1.id))
+        #expect(scene.selectedWorkspaceJid == wsGamma.jid)
+        #expect(scene.selectedSessionId == g1.id)
+    }
+
+    @Test func chatTitleCapsuleMenuExcludesActivePreviousSessionBeforeApplyingFiveSlotCap() {
+        let currentSess = makeSession("a0", name: "当前会话")
+        let prevPendingSess = makeSession("b0", name: "上一会话且待处理")
+        let otherActive = (1...6).map { makeSession("b\($0)", name: "活跃 \($0)") }
+
+        let sessionsByWs: [String: [SessionInfo]] = [
+            wsAlpha.jid: [currentSess],
+            wsBeta.jid: [prevPendingSess] + otherActive,
+        ]
+        var mru = HCSessionMRUHistory()
+        mru.record(workspaceJid: wsBeta.jid, sessionId: prevPendingSess.id)
+        mru.record(workspaceJid: wsAlpha.jid, sessionId: currentSess.id)
+
+        let prevKey = SessionAddress.runtimeJid(workspaceJid: wsBeta.jid, sessionId: prevPendingSess.id)
+        let runningKeys = Set(otherActive.map { SessionAddress.runtimeJid(workspaceJid: wsBeta.jid, sessionId: $0.id) })
+
+        let model = ChatTitleCapsuleMenuPolicy.build(
+            workspaces: [wsAlpha, wsBeta],
+            sessionsByWorkspace: sessionsByWs,
+            currentWorkspaceJid: wsAlpha.jid,
+            currentSessionId: currentSess.id,
+            mru: mru,
+            runningKeys: runningKeys,
+            pendingKeys: [prevKey]
+        )
+
+        // Previous session appears once at the top with combined cross-workspace + status subtitle.
+        #expect(model.previousSession?.sessionId == prevPendingSess.id)
+        #expect(model.previousSession?.subtitle == "Beta 运维 · 待处理")
+        // Active section must NOT duplicate prevPendingSess and must keep all 5 slots for other active sessions.
+        #expect(model.activeSessions.count == 5)
+        #expect(!model.activeSessions.contains { $0.sessionId == prevPendingSess.id })
+        #expect(model.activeSessions.map(\.sessionId) == ["b1", "b2", "b3", "b4", "b5"])
+    }
 }
 #endif

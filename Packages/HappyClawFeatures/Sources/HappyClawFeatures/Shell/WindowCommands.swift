@@ -132,6 +132,7 @@ public struct HappyClawWindowCommands: Commands {
     @Environment(\.openWindow) private var openWindow
     public init() {}
     public var body: some Commands {
+        let _ = HCSessionSwitchHistoryStore.shared.ensureObserving(scene?.environment ?? AppEnvironment.active)
         CommandGroup(replacing: .newItem) {
             #if canImport(AppKit) && !targetEnvironment(macCatalyst)
             Button("新建窗口") { openWindow(id: "main") }.keyboardShortcut("n", modifiers: [.command, .option])
@@ -319,7 +320,7 @@ public struct HappyClawWindowCommands: Commands {
         historyStore: HCSessionSwitchHistoryStore = .shared
     ) -> HCSessionReference? {
         historyStore.previousSession(for: scene) { ref in
-            store.sessionsByWorkspace[ref.workspaceJid]?.contains(where: { $0.id == ref.sessionId }) == true
+            HCSessionQuickSwitchSignals.isValidSession(ref, in: store)
         }
     }
 
@@ -332,6 +333,7 @@ public struct HappyClawWindowCommands: Commands {
         store: AppStore,
         historyStore: HCSessionSwitchHistoryStore = .shared
     ) async -> HCSessionReference? {
+        historyStore.sync(with: scene.environment)
         guard let target = resolvePreviousSessionTarget(scene: scene, store: store, historyStore: historyStore),
               HCWindowCommandPolicy.canSwitchToPreviousSession(
                   hasPreviousSession: true,

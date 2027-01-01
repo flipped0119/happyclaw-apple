@@ -147,12 +147,27 @@ enum ChatTitleCapsuleMenuPolicy {
         let previousRef = mru.previousSession(excludingCurrent: currentRef) { sessionsByRef[$0] != nil }
         let previousItem: MenuItem? = previousRef.flatMap { ref in
             guard let (ws, sess) = sessionsByRef[ref] else { return nil }
+            let key = ref.runtimeKey
+            let statusLabel: String? = if pendingKeys.contains(key) {
+                "待处理"
+            } else if runningKeys.contains(key) {
+                "运行中"
+            } else {
+                nil
+            }
+            let workspaceLabel = ws.jid != currentWorkspaceJid ? ws.name : nil
+            let subtitle: String? = switch (workspaceLabel, statusLabel) {
+            case let (wsName?, status?): "\(wsName) · \(status)"
+            case let (wsName?, nil): wsName
+            case let (nil, status?): status
+            case (nil, nil): nil
+            }
             return MenuItem(
                 id: "prev::\(ws.jid)::\(sess.id)",
                 workspaceJid: ws.jid,
                 sessionId: sess.id,
                 title: "切回上一会话：\(sess.name)",
-                subtitle: ws.jid != currentWorkspaceJid ? ws.name : nil,
+                subtitle: subtitle,
                 systemImage: "arrow.uturn.backward",
                 kind: .previous
             )
@@ -167,7 +182,8 @@ enum ChatTitleCapsuleMenuPolicy {
             pendingKeys: pendingKeys,
             activeLimit: maxActiveItems,
             recentLimit: 0,
-            excludeCurrentFromActive: true
+            excludeCurrentFromActive: true,
+            additionalExcludedActiveRefs: previousRef.map { [$0] } ?? []
         )
 
         let activeItems: [MenuItem] = sections.activeEntries.map { entry in
@@ -369,6 +385,11 @@ struct ChatTitleCapsule: View {
     }
 
     private func switchToSession(workspaceJid: String, sessionId: String) {
+        let target = HCSessionReference(workspaceJid: workspaceJid, sessionId: sessionId)
+        guard HCSessionQuickSwitchSignals.isValidSession(target, in: store) else {
+            store.showToast("该会话已不存在")
+            return
+        }
         HCHaptics.selection()
         HCSessionSwitchHistoryStore.shared.recordTransition(
             in: scene,

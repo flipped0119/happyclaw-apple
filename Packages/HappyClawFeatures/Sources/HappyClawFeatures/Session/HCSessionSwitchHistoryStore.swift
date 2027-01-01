@@ -28,6 +28,10 @@ public final class HCSessionSwitchHistoryStore {
     private var historiesByScope: [ScopeKey: HCSessionMRUHistory] = [:]
     @ObservationIgnored private var scopeAccessOrder: [ScopeKey] = []
     @ObservationIgnored private var lastAccountByScene: [String: String] = [:]
+    @ObservationIgnored private var observedEnvironmentIDs: Set<ObjectIdentifier> = []
+    @ObservationIgnored private var observationTasksByEnv: [ObjectIdentifier: Task<Void, Never>] = [:]
+    @ObservationIgnored private var lastAccountByEnv: [ObjectIdentifier: String] = [:]
+    @ObservationIgnored private var lastScenesByEnv: [ObjectIdentifier: Set<SceneID>] = [:]
     @ObservationIgnored private let maxScopes: Int
     @ObservationIgnored private let maxEntriesPerScope: Int
 
@@ -40,6 +44,126 @@ public final class HCSessionSwitchHistoryStore {
     }
 
     public var scopeCount: Int { historiesByScope.count }
+    var trackedSceneBindingCount: Int { lastAccountByScene.count }
+
+    /// Schedules idempotent `@Observable` observation on `environment` (never mutating `@Observable`
+    /// properties synchronously so it is safe to call from `Commands.body` or `View.onAppear`).
+    /// Tracks every scene's selection across macOS/iPadOS/iOS, evicts histories immediately on
+    /// `SceneSession.disconnect()`, and clears stale account histories on sign-out / account switch.
+    public func ensureObserving(_ environment: AppEnvironment?) {
+        guard let environment else { return }
+        let envID = ObjectIdentifier(environment)
+        guard observedEnvironmentIDs.insert(envID).inserted else { return }
+        observationTasksByEnv[envID] = Task { @MainActor [weak self, weak environment] in
+            guard let self else { return }
+            self.observationTasksByEnv.removeValue(forKey: envID)
+            guard let environment else {
+                self.cleanupEnvironmentBookkeeping(envID: envID)
+                return
+            }
+            self.observeEnvironment(environment, envID: envID)
+        }
+    }
+
+    /// Synchronously attaches observation to `environment` and reconciles its current scenes/account.
+    /// Safe outside SwiftUI `body` evaluation (for example in unit tests or imperative actions).
+    public func attach(to environment: AppEnvironment) {
+        let envID = ObjectIdentifier(environment)
+        observationTasksByEnv.removeValue(forKey: envID)?.cancel()
+        observedEnvironmentIDs.insert(envID)
+        observeEnvironment(environment, envID: envID)
+    }
+
+    /// Reconciles MRU histories against `environment`'s current account session and `SceneRegistry`.
+    public func sync(with environment: AppEnvironment) {
+        let envID = ObjectIdentifier(environment)
+        let currentSession = environment.currentSession
+        let activeAccountId: String? = {
+            guard let currentSession, !currentSession.isClosed else { return nil }
+            return "acct:\(currentSession.id.rawValue.uuidString)"
+        }()
+
+        // Evict prior account's histories immediately upon sign-out or account switch,
+        // even before the new account selects a session.
+        if let previousAccountId = lastAccountByEnv[envID], previousAccountId != activeAccountId {
+            clearAccount(previousAccountId)
+        }
+        if let activeAccountId {
+            lastAccountByEnv[envID] = activeAccountId
+        } else {
+            lastAccountByEnv.removeValue(forKey: envID)
+        }
+
+        // Evict histories for any scenes unregistered by `SceneSession.disconnect()`.
+        let registeredScenes = environment.sceneRegistry.scenes
+        let currentSceneIDs = Set(registeredScenes.keys)
+        if let previousSceneIDs = lastScenesByEnv[envID] {
+            for disconnectedID in previousSceneIDs.subtracting(currentSceneIDs) {
+                clearScene(disconnectedID.rawValue.uuidString)
+            }
+        }
+        lastScenesByEnv[envID] = currentSceneIDs
+
+        // Record each live scene's visible session (covers macOS sidebar clicks, iOS taps,
+        // deep links, push routes, and keyboard cycling uniformly without touching SceneSession).
+        let liveByID = Dictionary(
+            environment.liveSceneSessions.map { ($0.id, $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+        for (sceneID, registration) in registeredScenes {
+            let sceneAccountId: String? = {
+                if let activeAccountId { return activeAccountId }
+                if let scene = liveByID[sceneID] {
+                    return Self.scopeKey(for: scene)?.accountId
+                }
+                return nil
+            }()
+            guard let sceneAccountId,
+                  let visibleKey = registration.visibleSessionKey else { continue }
+            let (wsJid, sid) = SessionAddress.split(visibleKey)
+            guard let sid, !wsJid.isEmpty, !sid.isEmpty else { continue }
+            record(
+                workspaceJid: wsJid,
+                sessionId: sid,
+                accountId: sceneAccountId,
+                sceneId: sceneID.rawValue.uuidString
+            )
+        }
+    }
+
+    private func observeEnvironment(_ environment: AppEnvironment, envID: ObjectIdentifier) {
+        guard observedEnvironmentIDs.contains(envID) else { return }
+        sync(with: environment)
+        withObservationTracking {
+            _ = environment.currentSession?.id
+            _ = environment.currentSession?.isClosed
+            _ = environment.signedOutSubtreeID
+            _ = environment.sceneRegistry.scenes
+        } onChange: { [weak self, weak environment] in
+            Task { @MainActor [weak self, weak environment] in
+                guard let self else { return }
+                guard let environment else {
+                    self.cleanupEnvironmentBookkeeping(envID: envID)
+                    return
+                }
+                guard self.observedEnvironmentIDs.contains(envID) else { return }
+                self.observeEnvironment(environment, envID: envID)
+            }
+        }
+    }
+
+    private func cleanupEnvironmentBookkeeping(envID: ObjectIdentifier) {
+        observedEnvironmentIDs.remove(envID)
+        observationTasksByEnv.removeValue(forKey: envID)?.cancel()
+        if let accountId = lastAccountByEnv.removeValue(forKey: envID) {
+            clearAccount(accountId)
+        }
+        if let sceneIDs = lastScenesByEnv.removeValue(forKey: envID) {
+            for sceneID in sceneIDs {
+                clearScene(sceneID.rawValue.uuidString)
+            }
+        }
+    }
 
     /// Derives the isolation key for a live scene. Returns `nil` once the scene is disconnected
     /// or its bound `AccountSession` has been closed (sign-out / account switch).
@@ -59,13 +183,14 @@ public final class HCSessionSwitchHistoryStore {
     }
 
     public func recordActiveSession(for scene: SceneSession) {
+        ensureObserving(scene.environment)
         guard let scope = Self.scopeKey(for: scene) else {
             clearScene(scene.id.rawValue.uuidString)
             return
         }
         guard let workspaceJid = scene.selectedWorkspaceJid,
               let sessionId = scene.selectedSessionId else {
-            evictPreviousAccountIfRebound(scope)
+            evictPreviousAccountIfRebound(scope, retainBinding: false)
             return
         }
         record(
@@ -83,6 +208,7 @@ public final class HCSessionSwitchHistoryStore {
         toWorkspaceJid targetWorkspaceJid: String,
         sessionId targetSessionId: String
     ) {
+        ensureObserving(scene.environment)
         guard let scope = Self.scopeKey(for: scene) else {
             clearScene(scene.id.rawValue.uuidString)
             return
@@ -113,11 +239,12 @@ public final class HCSessionSwitchHistoryStore {
     ) {
         guard !accountId.isEmpty, !sceneId.isEmpty else { return }
         let scope = ScopeKey(accountId: accountId, sceneId: sceneId)
-        evictPreviousAccountIfRebound(scope)
         guard !workspaceJid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !sessionId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            evictPreviousAccountIfRebound(scope, retainBinding: false)
             return
         }
+        evictPreviousAccountIfRebound(scope, retainBinding: true)
 
         var history = historiesByScope[scope] ?? HCSessionMRUHistory(maxEntries: maxEntriesPerScope)
         let didChange = history.record(workspaceJid: workspaceJid, sessionId: sessionId)
@@ -186,6 +313,13 @@ public final class HCSessionSwitchHistoryStore {
     }
 
     public func reset() {
+        for task in observationTasksByEnv.values {
+            task.cancel()
+        }
+        observationTasksByEnv.removeAll()
+        observedEnvironmentIDs.removeAll()
+        lastAccountByEnv.removeAll()
+        lastScenesByEnv.removeAll()
         historiesByScope.removeAll()
         scopeAccessOrder.removeAll()
         lastAccountByScene.removeAll()
@@ -197,14 +331,19 @@ public final class HCSessionSwitchHistoryStore {
         return HCSessionReference(workspaceJid: wsJid, sessionId: sid)
     }
 
-    private func evictPreviousAccountIfRebound(_ scope: ScopeKey) {
+    private func evictPreviousAccountIfRebound(_ scope: ScopeKey, retainBinding: Bool) {
         if let previousAccount = lastAccountByScene[scope.sceneId],
            previousAccount != scope.accountId {
             let staleScope = ScopeKey(accountId: previousAccount, sceneId: scope.sceneId)
             historiesByScope.removeValue(forKey: staleScope)
             scopeAccessOrder.removeAll { $0 == staleScope }
+            if !retainBinding {
+                lastAccountByScene.removeValue(forKey: scope.sceneId)
+            }
         }
-        lastAccountByScene[scope.sceneId] = scope.accountId
+        if retainBinding {
+            lastAccountByScene[scope.sceneId] = scope.accountId
+        }
     }
 
     private func touchScope(_ scope: ScopeKey) {
@@ -229,6 +368,15 @@ public final class HCSessionSwitchHistoryStore {
 struct HCSessionQuickSwitchSignals: Equatable, Sendable {
     let runningKeys: Set<String>
     let pendingKeys: Set<String>
+
+    /// Returns `true` only when BOTH the workspace still exists in `store.workspaces` AND the
+    /// session still exists in `store.sessionsByWorkspace[workspaceJid]`. Rejects sessions whose
+    /// workspace was removed even if a cached session bucket remains.
+    @MainActor
+    static func isValidSession(_ ref: HCSessionReference, in store: AppStore) -> Bool {
+        store.workspaces.contains(where: { $0.jid == ref.workspaceJid })
+            && store.sessionsByWorkspace[ref.workspaceJid]?.contains(where: { $0.id == ref.sessionId }) == true
+    }
 
     @MainActor
     static func collect(from store: AppStore) -> HCSessionQuickSwitchSignals {
@@ -320,7 +468,8 @@ enum QuickWorkspaceSwitcherQuickSectionsPolicy {
         pendingKeys: Set<String>,
         activeLimit: Int = maxActiveInSheet,
         recentLimit: Int = maxRecentInSheet,
-        excludeCurrentFromActive: Bool = false
+        excludeCurrentFromActive: Bool = false,
+        additionalExcludedActiveRefs: Set<HCSessionReference> = []
     ) -> Sections {
         var sessionsByRef: [HCSessionReference: (WorkspaceGroup, SessionInfo)] = [:]
         var mruRankByRef: [HCSessionReference: Int] = [:]
@@ -359,7 +508,9 @@ enum QuickWorkspaceSwitcherQuickSectionsPolicy {
                 }
                 if let status {
                     let isCurrent = (ref == current)
-                    if !excludeCurrentFromActive || !isCurrent {
+                    let isExcluded = (excludeCurrentFromActive && isCurrent)
+                        || additionalExcludedActiveRefs.contains(ref)
+                    if !isExcluded {
                         let entry = ActiveEntry(
                             workspace: ws,
                             session: sess,

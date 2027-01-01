@@ -257,6 +257,12 @@ struct QuickWorkspaceSwitcherSheet: View {
     }
 
     private func selectSessionAndDismiss(workspaceJid: String, sessionId: String) {
+        let target = HCSessionReference(workspaceJid: workspaceJid, sessionId: sessionId)
+        guard HCSessionQuickSwitchSignals.isValidSession(target, in: store) else {
+            dismiss()
+            store.showToast("该会话已不存在")
+            return
+        }
         HCHaptics.selection()
         HCSessionSwitchHistoryStore.shared.recordTransition(
             in: scene,
