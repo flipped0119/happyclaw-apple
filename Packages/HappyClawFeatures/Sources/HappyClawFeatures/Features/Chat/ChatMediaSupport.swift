@@ -531,6 +531,7 @@ struct AttachmentBitmapView: View {
     var maxWidth: CGFloat? = nil
     var maxHeight: CGFloat? = nil
     @State private var bitmap: ChatBitmap?
+    @State private var animatedData: Data?
 
     @MainActor
     static func loadRefOnlyThumbnailBytes(
@@ -557,17 +558,26 @@ struct AttachmentBitmapView: View {
         Group {
             if let shown {
                 if contentMode == .fit {
-                    // Preserve exact natural aspect ratio inside (maxWidth, maxHeight) without expanding
-                    // empty padding inside the rounded border.
+                    // Preserve exact natural aspect ratio inside (maxWidth, maxHeight), and top-crop
+                    // ultra-tall screenshots (`aspect < 0.4`) so they stay legible in chat.
                     let w = CGFloat(shown.cgImage.width)
                     let h = CGFloat(shown.cgImage.height)
-                    let fitSize = Self.fittedSize(pixelWidth: w, pixelHeight: h, maxWidth: maxWidth ?? 240, maxHeight: maxHeight ?? 260)
-                    shown.image
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: fitSize.width, height: fitSize.height)
+                    let layout = Self.fittedLayout(pixelWidth: w, pixelHeight: h, maxWidth: maxWidth ?? 240, maxHeight: maxHeight ?? 260)
+                    if layout.cropsToTop {
+                        let naturalAspect = w / max(1, h)
+                        Color.clear
+                            .frame(width: layout.size.width, height: layout.size.height)
+                            .overlay(alignment: .top) {
+                                HCPlayingImageView(bitmap: shown, animatedData: animatedData, contentMode: .fit)
+                                    .aspectRatio(naturalAspect, contentMode: .fill)
+                            }
+                            .clipped()
+                    } else {
+                        HCPlayingImageView(bitmap: shown, animatedData: animatedData, contentMode: .fit)
+                            .frame(width: layout.size.width, height: layout.size.height)
+                    }
                 } else {
-                    shown.image.resizable().scaledToFill()
+                    HCPlayingImageView(bitmap: shown, animatedData: animatedData, contentMode: .fill)
                 }
             } else {
                 Color.secondary.opacity(0.12)
@@ -579,37 +589,77 @@ struct AttachmentBitmapView: View {
             let scope = store?.taskScope
             if attachment.data.isEmpty, attachment.ref != nil {
                 bitmap = nil
+                animatedData = nil
                 guard let data = await Self.loadRefOnlyThumbnailBytes(
                     attachment: attachment, account: account, store: store,
                     chatJid: chatJid, messageId: messageId, attachmentIndex: attachmentIndex
                 ) else { return }
-                let image = await OffMainWork.run(priority: .userInitiated) {
-                    ChatImageCodec.bitmap(from: data, cacheKey: nil, maxDimension: 1600)
+                let decoded = await OffMainWork.run(priority: .userInitiated) { () -> (ChatBitmap?, Data?) in
+                    let image = ChatImageCodec.bitmap(from: data, cacheKey: nil, maxDimension: 1600)
+                    let moving = HCAnimatedImageDetector.isAnimated(data) ? data : nil
+                    return (image, moving)
                 }
                 guard !Task.isCancelled, scope?.isActive ?? true,
                       (store?.sharedData.messageCacheUserEpoch ?? 0) == ownerEpoch else { return }
-                bitmap = image
+                bitmap = decoded.0
+                animatedData = decoded.1
                 return
             }
-            if bitmap == nil, let hit = ChatImageCodec.cachedAttachmentBitmap(attachment) { bitmap = hit; return }
-            let value = await OffMainWork.run(priority: .userInitiated) { ChatImageCodec.attachmentBitmap(attachment) }
+            if bitmap == nil, let hit = ChatImageCodec.cachedAttachmentBitmap(attachment) {
+                bitmap = hit
+                if Self.mayBeAnimatedMime(attachment.mimeType) {
+                    let moving = await OffMainWork.run(priority: .utility) { () -> Data? in
+                        guard let raw = attachment.decodedData, HCAnimatedImageDetector.isAnimated(raw) else { return nil }
+                        return raw
+                    }
+                    guard !Task.isCancelled, scope?.isActive ?? true,
+                          (store?.sharedData.messageCacheUserEpoch ?? 0) == ownerEpoch else { return }
+                    animatedData = moving
+                } else {
+                    animatedData = nil
+                }
+                return
+            }
+            animatedData = nil
+            let decoded = await OffMainWork.run(priority: .userInitiated) { () -> (ChatBitmap?, Data?) in
+                let value = ChatImageCodec.attachmentBitmap(attachment)
+                guard Self.mayBeAnimatedMime(attachment.mimeType),
+                      let raw = attachment.decodedData,
+                      HCAnimatedImageDetector.isAnimated(raw) else {
+                    return (value, nil)
+                }
+                return (value, raw)
+            }
             guard !Task.isCancelled, scope?.isActive ?? true,
                   (store?.sharedData.messageCacheUserEpoch ?? 0) == ownerEpoch else { return }
-            bitmap = value
+            bitmap = decoded.0
+            animatedData = decoded.1
         }
     }
 
-    static func fittedSize(pixelWidth: CGFloat, pixelHeight: CGFloat, maxWidth: CGFloat, maxHeight: CGFloat) -> CGSize {
-        guard pixelWidth > 0, pixelHeight > 0, pixelWidth.isFinite, pixelHeight.isFinite else {
-            return CGSize(width: min(140, maxWidth), height: min(100, maxHeight))
-        }
-        let fitScale = min(maxWidth / pixelWidth, maxHeight / pixelHeight)
-        // Downscale large images to fit; never upscale normal images, only gently boost tiny icons (<120px).
-        let scale = max(pixelWidth, pixelHeight) < 120 ? min(fitScale, 1.5) : min(fitScale, 1.0)
-        return CGSize(
-            width: max(1, (pixelWidth * scale).rounded()),
-            height: max(1, (pixelHeight * scale).rounded())
+    private nonisolated static func mayBeAnimatedMime(_ mimeType: String?) -> Bool {
+        guard let lower = mimeType?.lowercased(), !lower.isEmpty else { return true }
+        return lower.contains("gif") || lower.contains("webp") || lower.contains("png")
+    }
+
+    static func fittedLayout(
+        pixelWidth: CGFloat,
+        pixelHeight: CGFloat,
+        maxWidth: CGFloat,
+        maxHeight: CGFloat
+    ) -> HCImageDisplayPolicy.ChatThumbnailLayout {
+        HCImageDisplayPolicy.chatThumbnailLayout(
+            pixelWidth: pixelWidth,
+            pixelHeight: pixelHeight,
+            maxWidth: maxWidth,
+            maxHeight: maxHeight,
+            fallbackWidth: 140,
+            fallbackHeight: 100
         )
+    }
+
+    static func fittedSize(pixelWidth: CGFloat, pixelHeight: CGFloat, maxWidth: CGFloat, maxHeight: CGFloat) -> CGSize {
+        fittedLayout(pixelWidth: pixelWidth, pixelHeight: pixelHeight, maxWidth: maxWidth, maxHeight: maxHeight).size
     }
 }
 

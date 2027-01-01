@@ -130,21 +130,30 @@ public struct MarkdownImageView: View {
                             Color.clear
                                 .aspectRatio(1, contentMode: .fit)
                                 .overlay {
-                                    bitmap.image
-                                        .resizable()
-                                        .scaledToFill()
+                                    HCPlayingImageView(bitmap: bitmap, animatedData: data, contentMode: .fill)
                                 }
                                 .clipped()
                         } else {
-                            let size = Self.fittedDisplaySize(
-                                pixelWidth: CGFloat(bitmap.cgImage.width),
-                                pixelHeight: CGFloat(bitmap.cgImage.height),
+                            let pixelWidth = CGFloat(bitmap.cgImage.width)
+                            let pixelHeight = CGFloat(bitmap.cgImage.height)
+                            let layout = Self.fittedDisplayLayout(
+                                pixelWidth: pixelWidth,
+                                pixelHeight: pixelHeight,
                                 style: displayStyle
                             )
-                            bitmap.image
-                                .resizable()
-                                .scaledToFit()
-                                .frame(width: size.width, height: size.height)
+                            if layout.cropsToTop {
+                                let naturalAspect = pixelWidth / max(1, pixelHeight)
+                                Color.clear
+                                    .frame(width: layout.size.width, height: layout.size.height)
+                                    .overlay(alignment: .top) {
+                                        HCPlayingImageView(bitmap: bitmap, animatedData: data, contentMode: .fit)
+                                            .aspectRatio(naturalAspect, contentMode: .fill)
+                                    }
+                                    .clipped()
+                            } else {
+                                HCPlayingImageView(bitmap: bitmap, animatedData: data, contentMode: .fit)
+                                    .frame(width: layout.size.width, height: layout.size.height)
+                            }
                         }
                     }
                     .background(palette.surface.opacity(0.45))
@@ -292,28 +301,38 @@ public struct MarkdownImageView: View {
 
     public nonisolated static let gridTileSide: CGFloat = 136
 
-    /// Aspect-aware display size so square/tall images stay compact (~200x220) while wide charts
-    /// keep up to 260pt width without dominating the chat screen.
-    public nonisolated static func fittedDisplaySize(pixelWidth: CGFloat, pixelHeight: CGFloat, style: DisplayStyle) -> CGSize {
+    /// Aspect-aware display layout so square/tall images stay compact (~200x220), wide charts
+    /// keep up to 260pt width, and ultra-tall screenshots (`aspect < 0.4`) crop cleanly to the top.
+    public nonisolated static func fittedDisplayLayout(
+        pixelWidth: CGFloat,
+        pixelHeight: CGFloat,
+        style: DisplayStyle
+    ) -> HCImageDisplayPolicy.ChatThumbnailLayout {
         let bounds: (maxW: CGFloat, maxH: CGFloat)
         switch style {
         case .gridTile:
-            return CGSize(width: gridTileSide, height: gridTileSide)
+            return HCImageDisplayPolicy.ChatThumbnailLayout(
+                size: CGSize(width: gridTileSide, height: gridTileSide),
+                cropsToTop: false
+            )
         case .tableCell:
             bounds = (128, 96)
         case .standard:
             let isWide = pixelWidth > 0 && pixelHeight > 0 && (pixelWidth / pixelHeight) > 1.25
             bounds = isWide ? (260, 180) : (200, 220)
         }
-        guard pixelWidth > 0, pixelHeight > 0, pixelWidth.isFinite, pixelHeight.isFinite else {
-            return CGSize(width: min(160, bounds.maxW), height: min(110, bounds.maxH))
-        }
-        let fitScale = min(bounds.maxW / pixelWidth, bounds.maxH / pixelHeight)
-        let scale = max(pixelWidth, pixelHeight) < 120 ? min(fitScale, 1.5) : min(fitScale, 1.0)
-        return CGSize(
-            width: max(1, (pixelWidth * scale).rounded()),
-            height: max(1, (pixelHeight * scale).rounded())
+        return HCImageDisplayPolicy.chatThumbnailLayout(
+            pixelWidth: pixelWidth,
+            pixelHeight: pixelHeight,
+            maxWidth: bounds.maxW,
+            maxHeight: bounds.maxH,
+            fallbackWidth: 160,
+            fallbackHeight: 110
         )
+    }
+
+    public nonisolated static func fittedDisplaySize(pixelWidth: CGFloat, pixelHeight: CGFloat, style: DisplayStyle) -> CGSize {
+        fittedDisplayLayout(pixelWidth: pixelWidth, pixelHeight: pixelHeight, style: style).size
     }
 
     public nonisolated static func cleanCaption(_ alt: String) -> String? {
