@@ -4,18 +4,19 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
 
-/// The split column already provides the outer boundary. Keep the touch row's own
-/// 12/16pt insets, including room for the workspace badge and trailing status.
+/// The split column lets iOS 26/27 render its native floating Liquid Glass `.sidebar` list,
+/// while the compact single-column phone stack keeps `.insetGrouped` cards untouched.
 struct SessionsSidebarStylePolicy: Equatable, Sendable {
-    enum ListStyle: Equatable, Sendable { case plain, insetGrouped }
-    enum RowBackground: Equatable, Sendable { case groupedBackground, groupedCard }
+    enum ListStyle: Equatable, Sendable { case sidebar, insetGrouped }
+    enum RowBackground: Equatable, Sendable { case clear, groupedCard }
 
     let isSidebarColumn: Bool
-    var listStyle: ListStyle { isSidebarColumn ? .plain : .insetGrouped }
-    var rowBackground: RowBackground { isSidebarColumn ? .groupedBackground : .groupedCard }
+    var listStyle: ListStyle { isSidebarColumn ? .sidebar : .insetGrouped }
+    var rowBackground: RowBackground { isSidebarColumn ? .clear : .groupedCard }
+    var hidesRowSeparators: Bool { isSidebarColumn }
     var sectionSpacing: CGFloat { isSidebarColumn ? 0 : SessionCardMetrics.sectionSpacing }
-    var leadingInset: CGFloat { isSidebarColumn ? 12 : 16 }
-    var filterBarHorizontalInset: CGFloat { isSidebarColumn ? leadingInset : 0 }
+    var leadingInset: CGFloat { 16 }
+    var filterBarHorizontalInset: CGFloat { isSidebarColumn ? 8 : 0 }
     var directoryInsets: EdgeInsets? {
         isSidebarColumn ? EdgeInsets(top: 6, leading: leadingInset, bottom: 6, trailing: 16) : nil
     }
@@ -255,7 +256,7 @@ struct SessionsListContentView: View {
     var directoryRowBackground: Color? { feedRowBackground }
     var directoryChildIndent: CGFloat { 0 }
     var feedRowBackground: Color {
-        sidebarStyle.rowBackground == .groupedCard ? palette.groupedCard : palette.groupedBackground
+        sidebarStyle.rowBackground == .groupedCard ? palette.groupedCard : Color.clear
     }
     // The touch row, directory folding and toolbar actions are independent of the outer list style.
     var usesCardFeed: Bool { true }
@@ -283,7 +284,6 @@ struct SessionsListContentView: View {
                 }
             }
             .accessibilityIdentifier("sidebar-list")
-            .scrollContentBackground(.hidden)
             .tint(palette.accent)
         )
     }
@@ -312,13 +312,21 @@ struct SessionsListContentView: View {
                 listWidth = width
             }
             .hcSoftScrollEdge()
-            .background(palette.groupedBackground)
         switch style.listStyle {
-        case .plain: styled.listStyle(.plain)
-        case .insetGrouped: styled.listStyle(.insetGrouped)
+        case .sidebar:
+            // Preserve iOS 26/27 native floating Liquid Glass sidebar material without an opaque backdrop.
+            styled.listStyle(.sidebar)
+        case .insetGrouped:
+            styled
+                .scrollContentBackground(.hidden)
+                .background(palette.groupedBackground)
+                .listStyle(.insetGrouped)
         }
         #else
-        list.listStyle(.plain).background(palette.canvas)
+        list
+            .scrollContentBackground(.hidden)
+            .listStyle(.plain)
+            .background(palette.canvas)
         #endif
     }
 
@@ -446,23 +454,23 @@ struct SessionsListContentView: View {
             if isSidebarColumn {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
-                        SessionListModeToggleBar(grouped: showWorkspaceDirectoryMode, palette: palette) {
+                        SessionListModeToggleBar(grouped: showWorkspaceDirectoryMode, palette: palette, leadingInset: sidebarStyle.leadingInset) {
                             showWorkspaceDirectoryMode = $0
                         }
                         scopeTitleMenu(toolbarLayout, style: .compactPill)
-                            .hcNativeChipButtonStyle(selected: false)
+                            .buttonStyle(.borderless)
                             .frame(maxWidth: 124, alignment: .trailing)
                             .layoutPriority(1)
-                            .padding(.trailing, 12)
+                            .padding(.trailing, 10)
                     }
                     VStack(alignment: .leading, spacing: 2) {
-                        SessionListModeToggleBar(grouped: showWorkspaceDirectoryMode, palette: palette) {
+                        SessionListModeToggleBar(grouped: showWorkspaceDirectoryMode, palette: palette, leadingInset: sidebarStyle.leadingInset) {
                             showWorkspaceDirectoryMode = $0
                         }
                         scopeTitleMenu(toolbarLayout, style: .compactPill)
-                            .hcNativeChipButtonStyle(selected: false)
+                            .buttonStyle(.borderless)
                             .frame(maxWidth: 160, alignment: .leading)
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, 10)
                             .padding(.bottom, 4)
                     }
                 }
@@ -667,6 +675,7 @@ struct SessionsListContentView: View {
                 palette: palette,
                 feedRowBackground: feedRowBackground,
                 isCompactDesktop: !usesCardFeed,
+                isSidebarColumn: isSidebarColumn,
                 hasDetailColumn: hasDetailColumn,
                 callbacks: callbacks,
                 foldCallbacks: foldCallbacks,

@@ -15,8 +15,8 @@ extension GlassChatComposer {
         let compactModelLabel = HCModelDisplayNamePolicy.compactCandidate(for: fullModelLabel)
         let modelInkColor = palette.isDark ? palette.textPrimary.opacity(0.92) : palette.textPrimary
         let modelFont = (isCompactModel ? Font.caption : Font.footnote).weight(.medium)
-        // Native bordered capsule model selector; adaptively switches to compact display names on narrow
-        // screens via single-pass `HCFirstFittingLabel` while VoiceOver always announces the full name.
+        // Borderless high-contrast model selector; adaptively switches to compact display names on
+        // narrow screens via single-pass `HCFirstFittingLabel` while VoiceOver announces the full name.
         Button {
             HCHaptics.light()
             // Mark modal presented synchronously BEFORE resigning focus so keyboard hide
@@ -37,10 +37,11 @@ extension GlassChatComposer {
                     .foregroundStyle(palette.isDark ? palette.textSecondary : palette.textMuted)
                     .fixedSize()
             }
-            .frame(maxWidth: isCompactModel ? 112 : nil, alignment: .leading)
+            .padding(.horizontal, 6)
+            .frame(maxWidth: isCompactModel ? 112 : nil, minHeight: HCComposerHitTarget.minimum, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        .hcNativeChipButtonStyle(selected: false)
-        .frame(minHeight: HCComposerHitTarget.minimum)
+        .buttonStyle(.borderless)
         .layoutPriority(0)
         .accessibilityLabel("选择模型：\(fullModelLabel)")
         .accessibilityIdentifier("chat-model-selector")

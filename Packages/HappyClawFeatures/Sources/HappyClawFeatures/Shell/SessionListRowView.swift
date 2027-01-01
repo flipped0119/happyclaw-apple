@@ -220,23 +220,29 @@ struct SessionListRowContentView: View {
 
     private func statusPill(_ status: SessionRowTrailingStatus) -> some View {
         Text(status.label)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(statusColor(status))
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(statusColor(status).opacity(0.86))
             .lineLimit(1)
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(Capsule().fill(palette.statusSoft(SessionStatusDot.Kind.runStatus(for: status))))
+            .background(
+                Capsule().fill(
+                    palette.isDark
+                        ? Color.white.opacity(0.06)
+                        : Color.black.opacity(0.04)
+                )
+            )
     }
 
-    /// `工作区 · 预览` as one Text so the separator hugs the tag: the tag keeps its hashed workspace
-    /// colour and is capped by characters (see `SessionRowSecondLine.tag`); the preview takes the rest.
+    /// `工作区 · 预览` as one Text so the separator hugs the tag: workspace names stay quiet
+    /// neutral graphite (`textSecondary`) to eliminate rainbow noise across rows.
     private var secondLine: some View {
         Text(SessionRowSecondLine.attributed(
             tag: state.workspaceTag,
             preview: secondLinePreview,
-            tagColor: palette.workspaceColor(for: state.workspaceJid),
+            tagColor: palette.textSecondary,
             separatorColor: palette.textMuted,
-            previewColor: palette.textSecondary
+            previewColor: palette.textMuted
         ))
         .font(.subheadline)
         .lineLimit(SessionRowTypography.titleLineLimit(dynamicTypeSize))
@@ -527,17 +533,17 @@ struct SessionStatusDot: View {
 
     let kind: Kind
     let palette: HappyClawPalette
-    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 8
+    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 6
 
     var body: some View {
         Circle()
-            .fill(color)
+            .fill(color.opacity(0.85))
             .frame(width: size, height: size)
             .overlay {
                 if kind == .running {
                     Circle()
-                        .strokeBorder(color.opacity(0.35), lineWidth: 1.5)
-                        .frame(width: size + 3, height: size + 3)
+                        .strokeBorder(color.opacity(0.28), lineWidth: 1.25)
+                        .frame(width: size + 2.5, height: size + 2.5)
                 }
             }
             .frame(width: size + 3, height: size + 3)

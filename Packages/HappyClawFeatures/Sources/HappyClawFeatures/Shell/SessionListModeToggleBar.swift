@@ -5,6 +5,7 @@ struct SessionListModeToggleBar: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let grouped: Bool
     let palette: HappyClawPalette
+    var leadingInset: CGFloat = 12
     let onSelect: (Bool) -> Void
 
     var body: some View {
@@ -13,7 +14,7 @@ struct SessionListModeToggleBar: View {
             mode("按工作区", directory: true)
             Spacer(minLength: 0)
         }
-        .padding(.leading, 12)
+        .padding(.leading, leadingInset)
         .padding(.trailing, 4)
     }
 

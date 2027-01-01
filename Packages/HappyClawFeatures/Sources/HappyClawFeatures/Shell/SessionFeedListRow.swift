@@ -11,18 +11,32 @@ import HappyClawKit
 /// `ForEach(section.entries)` to emit a single concrete `SessionFeedListRow` view type with zero
 /// outer `if` / `switch` branches or `.id(...)` modifiers, restoring true UIKit cell laziness.
 enum SessionFeedListRowStyle {
+    static let sidebarSelectionCornerRadius: CGFloat = 10
+    static let sidebarSelectionHorizontalInset: CGFloat = 8
+
+    static func sidebarSelectionFill(isDark: Bool) -> Color {
+        isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06)
+    }
+
     static func insets(
         for entry: SessionFeedRenderedEntry,
         isCompactDesktop: Bool,
-        cardVerticalInset: CGFloat
+        cardVerticalInset: CGFloat,
+        isSidebarColumn: Bool = false
     ) -> EdgeInsets {
         switch entry {
         case .row:
-            return isCompactDesktop
-                ? EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16)
-                : EdgeInsets(top: cardVerticalInset, leading: 12, bottom: cardVerticalInset, trailing: 16)
+            if isCompactDesktop {
+                return EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16)
+            }
+            if isSidebarColumn {
+                return EdgeInsets(top: cardVerticalInset, leading: 16, bottom: cardVerticalInset, trailing: 16)
+            }
+            return EdgeInsets(top: cardVerticalInset, leading: 12, bottom: cardVerticalInset, trailing: 16)
         case .workItem:
-            return WorkItemFoldMetrics.cardInsets
+            return isSidebarColumn
+                ? EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16)
+                : WorkItemFoldMetrics.cardInsets
         case .automationGroup:
             return isCompactDesktop
                 ? EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16)
@@ -30,7 +44,11 @@ enum SessionFeedListRowStyle {
         }
     }
 
-    static func topSeparator(for entry: SessionFeedRenderedEntry) -> Visibility {
+    static func topSeparator(
+        for entry: SessionFeedRenderedEntry,
+        isSidebarColumn: Bool = false
+    ) -> Visibility {
+        if isSidebarColumn { return .hidden }
         switch entry {
         case .row, .automationGroup:
             return .automatic
@@ -39,7 +57,11 @@ enum SessionFeedListRowStyle {
         }
     }
 
-    static func bottomSeparator(for entry: SessionFeedRenderedEntry) -> Visibility {
+    static func bottomSeparator(
+        for entry: SessionFeedRenderedEntry,
+        isSidebarColumn: Bool = false
+    ) -> Visibility {
+        if isSidebarColumn { return .hidden }
         switch entry {
         case .row(let rowState):
             return rowState.hasWorkItemFold ? .hidden : .automatic
@@ -101,6 +123,7 @@ struct SessionFeedListRow: View {
     let palette: HappyClawPalette
     let feedRowBackground: Color
     let isCompactDesktop: Bool
+    var isSidebarColumn: Bool = false
     let hasDetailColumn: Bool
     let callbacks: SessionListRowCallbacks
     let foldCallbacks: WorkItemFoldCallbacks
@@ -115,6 +138,10 @@ struct SessionFeedListRow: View {
     }
 
     var body: some View {
+        let isSelected = SessionFeedListRowStyle.showsSelectedBackground(
+            for: entry,
+            hasDetailColumn: hasDetailColumn
+        )
         SessionFeedRowCell(
             entry: entry,
             palette: palette,
@@ -129,20 +156,20 @@ struct SessionFeedListRow: View {
             SessionFeedListRowStyle.insets(
                 for: entry,
                 isCompactDesktop: isCompactDesktop,
-                cardVerticalInset: cardVerticalInset
+                cardVerticalInset: cardVerticalInset,
+                isSidebarColumn: isSidebarColumn
             )
         )
-        .listRowSeparator(SessionFeedListRowStyle.topSeparator(for: entry), edges: .top)
-        .listRowSeparator(SessionFeedListRowStyle.bottomSeparator(for: entry), edges: .bottom)
-        .listRowSeparatorTint(palette.border.opacity(0.6))
-        .listRowBackground(
-            ZStack {
-                feedRowBackground
-                if SessionFeedListRowStyle.showsSelectedBackground(for: entry, hasDetailColumn: hasDetailColumn) {
-                    palette.accentSoft.opacity(0.45)
-                }
-            }
+        .listRowSeparator(
+            SessionFeedListRowStyle.topSeparator(for: entry, isSidebarColumn: isSidebarColumn),
+            edges: .top
         )
+        .listRowSeparator(
+            SessionFeedListRowStyle.bottomSeparator(for: entry, isSidebarColumn: isSidebarColumn),
+            edges: .bottom
+        )
+        .listRowSeparatorTint(palette.border.opacity(0.6))
+        .listRowBackground(rowBackgroundView(isSelected: isSelected))
         .modifier(
             SessionFeedEntryActions(
                 entry: entry,
@@ -154,6 +181,30 @@ struct SessionFeedListRow: View {
         .onAppear {
             if case .row(let rowState) = entry, rowState.id == prefetchTriggerId {
                 onTriggerRowAppear(rowState.id)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func rowBackgroundView(isSelected: Bool) -> some View {
+        if isSidebarColumn {
+            if isSelected {
+                RoundedRectangle(
+                    cornerRadius: SessionFeedListRowStyle.sidebarSelectionCornerRadius,
+                    style: .continuous
+                )
+                .fill(SessionFeedListRowStyle.sidebarSelectionFill(isDark: palette.isDark))
+                .padding(.horizontal, SessionFeedListRowStyle.sidebarSelectionHorizontalInset)
+                .padding(.vertical, 1)
+            } else {
+                Color.clear
+            }
+        } else {
+            ZStack {
+                feedRowBackground
+                if isSelected {
+                    palette.accentSoft.opacity(0.45)
+                }
             }
         }
     }

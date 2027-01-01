@@ -159,13 +159,20 @@ struct BackgroundWorkDockView: View {
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .padding(.vertical, isExpanded ? 8 : 4)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(palette.surface)
+                .fill(
+                    isExpanded
+                        ? palette.elevated.opacity(palette.isDark ? 0.92 : 0.96)
+                        : (palette.isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.03))
+                )
                 .overlay(
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(palette.border.opacity(0.65), lineWidth: 0.7)
+                        .strokeBorder(
+                            palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.06),
+                            lineWidth: 0.5
+                        )
                 )
         )
     }
@@ -228,11 +235,11 @@ struct BackgroundWorkDockView: View {
                 HCHaptics.light()
                 scene.openBackgroundTasksSheet()
             }
-            .font(.caption2.weight(.semibold))
-            .buttonStyle(.bordered)
-            .buttonBorderShape(.capsule)
-            .controlSize(.mini)
-            .tint(palette.accent)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(palette.textSecondary)
+            .buttonStyle(.borderless)
+            .padding(.horizontal, 4)
+            .frame(minHeight: 32)
             .fixedSize()
             .accessibilityLabel("打开全部后台任务面板")
         }
