@@ -49,11 +49,11 @@ struct SessionStatusFilterBar: View {
     let counts: SessionStatusCounts
     let palette: HappyClawPalette
     let onSelect: (SessionStatusFilter) -> Void
-    @ScaledMetric(relativeTo: .footnote) private var dotSize: CGFloat = 7
+    @ScaledMetric(relativeTo: .footnote) private var dotSize: CGFloat = 6
 
     var body: some View {
         ScrollView(.horizontal) {
-            HStack(spacing: 6) {
+            HStack(spacing: 4) {
                 ForEach(chips) { filter in
                     chip(filter)
                 }
@@ -75,11 +75,11 @@ struct SessionStatusFilterBar: View {
         }
     }
 
-    private func dotColor(_ filter: SessionStatusFilter) -> Color {
-        Self.dotStatus(filter).map { palette.status($0) } ?? palette.accent
+    static func selectedChipFill(isDark: Bool) -> Color {
+        isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.07)
     }
 
-    private func chipTint(_ filter: SessionStatusFilter) -> Color {
+    private func dotColor(_ filter: SessionStatusFilter) -> Color {
         Self.dotStatus(filter).map { palette.status($0) } ?? palette.accent
     }
 
@@ -93,18 +93,28 @@ struct SessionStatusFilterBar: View {
             HStack(spacing: 5) {
                 if filter != .all {
                     Circle()
-                        .fill(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(dotColor(filter)))
+                        .fill(dotColor(filter).opacity(0.85))
                         .frame(width: dotSize, height: dotSize)
                 }
                 Text(filter.title)
-                    .font(.footnote.weight(isSelected ? .semibold : .medium))
+                    .font(.footnote.weight(isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
                 Text("\(count)")
                     .font(.footnote.monospacedDigit())
-                    .opacity(isSelected ? 0.85 : 0.72)
+                    .foregroundStyle(isSelected ? palette.textSecondary : palette.textMuted)
             }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background {
+                if isSelected {
+                    Capsule()
+                        .fill(Self.selectedChipFill(isDark: palette.isDark))
+                }
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
-        .hcNativeChipButtonStyle(selected: isSelected, tint: isSelected ? chipTint(filter) : nil)
-        .frame(minHeight: 44)
+        .buttonStyle(.borderless)
         .accessibilityIdentifier(filter.accessibilityId)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }

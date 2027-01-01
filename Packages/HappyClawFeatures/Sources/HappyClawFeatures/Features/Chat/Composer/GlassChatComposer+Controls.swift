@@ -45,16 +45,18 @@ extension GlassChatComposer {
                 HStack(spacing: 3) {
                     Text(ModelEffortLabels.display(for: currentEffort))
                         .font(.footnote.weight(.medium))
-                        .foregroundStyle(palette.textSecondary)
+                        .foregroundStyle(palette.isDark ? palette.textPrimary.opacity(0.84) : palette.textSecondary)
                         .fixedSize(horizontal: true, vertical: false)
                     Image(systemName: "chevron.down")
                         .hcScaledFont(size: 9, weight: .semibold)
-                        .foregroundStyle(palette.textMuted)
+                        .foregroundStyle(palette.isDark ? palette.textSecondary : palette.textMuted)
                 }
+                .padding(.horizontal, 6)
+                .frame(minHeight: HCComposerHitTarget.minimum)
+                .contentShape(Rectangle())
             }
             .menuIndicator(.hidden)
-            .hcNativeChipButtonStyle(selected: false)
-            .frame(minHeight: HCComposerHitTarget.minimum)
+            .buttonStyle(.borderless)
             .accessibilityLabel("切换思考强度：\(ModelEffortLabels.display(for: currentEffort))")
         } else {
             Text("· \(ModelEffortLabels.display(for: currentEffort))")

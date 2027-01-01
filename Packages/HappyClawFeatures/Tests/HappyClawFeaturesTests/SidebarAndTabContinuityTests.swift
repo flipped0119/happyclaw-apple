@@ -32,15 +32,16 @@ struct SidebarAndTabContinuityTests {
         #expect(layout.scrollContentHorizontalMargin(isiPadOnMac: true, listWidth: 384, hasVerticalToolbar: true) == nil)
     }
 
-    @Test("Regular split sidebar uses the whole column (iPad, unfolded Duo, Designed for iPad on Mac)", arguments: [false, true])
+    @Test("Regular split sidebar uses native Liquid Glass .sidebar list with clear rows and hidden separators (iPad, unfolded Duo, Designed for iPad on Mac)", arguments: [false, true])
     func flatSidebar(isiPadOnMac: Bool) {
         let layout = style(inCompactStack: false)
         let width = HCShellChromePolicy.sidebarColumnWidth(isiPadOnMac: isiPadOnMac).ideal
-        #expect(layout.listStyle == .plain)
-        #expect(layout.rowBackground == .groupedBackground)
-        #expect(layout.leadingInset == 12)
-        #expect(layout.filterBarHorizontalInset == 12)
-        #expect(layout.directoryInsets == EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 16))
+        #expect(layout.listStyle == .sidebar)
+        #expect(layout.rowBackground == .clear)
+        #expect(layout.hidesRowSeparators == true)
+        #expect(layout.leadingInset == 16)
+        #expect(layout.filterBarHorizontalInset == 8)
+        #expect(layout.directoryInsets == EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
         #expect(layout.sectionSpacing == 0)
         #expect(layout.sideMargin(isiPadOnMac: isiPadOnMac, listWidth: width) == 0)
         #expect(layout.sideMargin(isiPadOnMac: isiPadOnMac, listWidth: 1024) == 0)

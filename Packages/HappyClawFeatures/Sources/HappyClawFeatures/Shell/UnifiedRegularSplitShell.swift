@@ -112,6 +112,7 @@ struct UnifiedRegularSplitShell: View {
                     onSearch: { expandSidebarAndSearch() },
                     onOpenSettings: { scene.settingsSheetPresented = true }
                 )
+                .ignoresSafeArea(.keyboard, edges: .bottom)
                 .transition(.move(edge: .leading).combined(with: .opacity))
             }
 
@@ -132,6 +133,7 @@ struct UnifiedRegularSplitShell: View {
                         onOpenSettings: { scene.settingsSheetPresented = true }
                     )
                 }
+                .ignoresSafeArea(.keyboard, edges: .bottom)
                 .navigationSplitViewColumnWidth(
                     min: layoutMetrics.sidebarWidth.min,
                     ideal: layoutMetrics.sidebarWidth.ideal,

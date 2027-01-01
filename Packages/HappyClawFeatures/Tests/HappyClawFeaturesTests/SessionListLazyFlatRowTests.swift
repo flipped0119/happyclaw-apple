@@ -224,7 +224,7 @@ struct SessionListLazyFlatRowTests {
         )
         let group = AutomationGroupViewState(bucket: .today, count: 3, failedCount: 0, runningCount: 0, isExpanded: false)
 
-        // Separators
+        // Separators (compact card feed)
         #expect(SessionFeedListRowStyle.topSeparator(for: .row(baseRow)) == .automatic)
         #expect(SessionFeedListRowStyle.bottomSeparator(for: .row(baseRow)) == .automatic)
         #expect(SessionFeedListRowStyle.bottomSeparator(for: .row(foldedParent)) == .hidden)
@@ -235,16 +235,26 @@ struct SessionListLazyFlatRowTests {
         #expect(SessionFeedListRowStyle.topSeparator(for: .automationGroup(group)) == .automatic)
         #expect(SessionFeedListRowStyle.bottomSeparator(for: .automationGroup(group)) == .automatic)
 
+        // Separators (sidebar column hides every horizontal separator across all entry kinds)
+        for entry: SessionFeedRenderedEntry in [.row(baseRow), .row(foldedParent), .workItem(disclosure), .workItem(endedLast), .automationGroup(group)] {
+            #expect(SessionFeedListRowStyle.topSeparator(for: entry, isSidebarColumn: true) == .hidden)
+            #expect(SessionFeedListRowStyle.bottomSeparator(for: entry, isSidebarColumn: true) == .hidden)
+        }
+        #expect(SessionFeedListRowStyle.sidebarSelectionCornerRadius == 10)
+        #expect(SessionFeedListRowStyle.sidebarSelectionHorizontalInset == 8)
+
         // Selection tint only on selected conversation rows beside a detail column.
         #expect(SessionFeedListRowStyle.showsSelectedBackground(for: .row(baseRow), hasDetailColumn: true) == true)
         #expect(SessionFeedListRowStyle.showsSelectedBackground(for: .row(baseRow), hasDetailColumn: false) == false)
         #expect(SessionFeedListRowStyle.showsSelectedBackground(for: .workItem(disclosure), hasDetailColumn: true) == false)
         #expect(SessionFeedListRowStyle.showsSelectedBackground(for: .automationGroup(group), hasDetailColumn: true) == false)
 
-        // Insets match card feed vs compact desktop expectations across all entry kinds.
+        // Insets match card feed vs sidebar column vs compact desktop expectations across all entry kinds.
         #expect(SessionFeedListRowStyle.insets(for: .row(baseRow), isCompactDesktop: false, cardVerticalInset: 9) == EdgeInsets(top: 9, leading: 12, bottom: 9, trailing: 16))
+        #expect(SessionFeedListRowStyle.insets(for: .row(baseRow), isCompactDesktop: false, cardVerticalInset: 9, isSidebarColumn: true) == EdgeInsets(top: 9, leading: 16, bottom: 9, trailing: 16))
         #expect(SessionFeedListRowStyle.insets(for: .row(baseRow), isCompactDesktop: true, cardVerticalInset: 9) == EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
         #expect(SessionFeedListRowStyle.insets(for: .workItem(disclosure), isCompactDesktop: false, cardVerticalInset: 9) == WorkItemFoldMetrics.cardInsets)
+        #expect(SessionFeedListRowStyle.insets(for: .workItem(disclosure), isCompactDesktop: false, cardVerticalInset: 9, isSidebarColumn: true) == EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
         #expect(SessionFeedListRowStyle.insets(for: .automationGroup(group), isCompactDesktop: false, cardVerticalInset: 9) == EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
         #expect(SessionFeedListRowStyle.insets(for: .automationGroup(group), isCompactDesktop: true, cardVerticalInset: 9) == EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
     }

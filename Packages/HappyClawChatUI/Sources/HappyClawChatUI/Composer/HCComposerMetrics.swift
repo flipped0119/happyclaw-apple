@@ -27,12 +27,20 @@ public struct HCComposerSurface: ViewModifier {
         self.flat = flat
     }
 
+    public static func flatHairlineStroke(isDark: Bool) -> Color {
+        isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.08)
+    }
+
     public func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: HCComposerMetrics.radius, style: .continuous)
         let solid = flat || reduceTransparency || palette.reduceGlassEffects
         let glassy = content
             .background { shape.fill(palette.elevated).opacity(solid ? 1 : 0) }
-            .overlay { shape.strokeBorder(palette.border.opacity(0.8), lineWidth: 0.5).opacity(solid ? 1 : 0) }
+            .overlay {
+                shape
+                    .strokeBorder(Self.flatHairlineStroke(isDark: palette.isDark), lineWidth: 0.5)
+                    .opacity(solid ? 1 : 0)
+            }
         #if compiler(>=6.2)
         if #available(iOS 26.0, macOS 26.0, *) {
             glassy.glassEffect(solid ? .identity : .regular, in: shape)

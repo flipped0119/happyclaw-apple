@@ -194,7 +194,7 @@ extension SessionsListContentView {
             .padding(.top, 2)
             .padding(.bottom, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(palette.groupedBackground)
+            .background(isSidebarColumn ? Color.clear : palette.groupedBackground)
     }
 
     /// Leading account avatar (iPhone / iPad card feed): opens 设置, where the account lives.
@@ -314,8 +314,8 @@ extension SessionsListContentView {
             case .compactPill:
                 HStack(spacing: 4) {
                     Text(title)
-                        .hcFont(.caption, weight: .semibold)
-                        .foregroundStyle(palette.textPrimary)
+                        .hcFont(.caption, weight: .medium)
+                        .foregroundStyle(palette.isDark ? palette.textPrimary.opacity(0.88) : palette.textSecondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     if hasAttention {
@@ -326,6 +326,9 @@ extension SessionsListContentView {
                         .foregroundStyle(palette.textMuted)
                         .fixedSize()
                 }
+                .padding(.horizontal, 6)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
         }
     }

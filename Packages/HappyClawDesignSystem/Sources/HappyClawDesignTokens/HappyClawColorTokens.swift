@@ -115,19 +115,22 @@ public struct HappyClawColorTokens: Sendable, Equatable {
     public static func resolve(palette: HappyClawTokenPalette, isDark: Bool) -> HappyClawColorTokens {
         switch (palette, isDark) {
         // MARK: Default — Claude Warm Terracotta (HappyClaw Official Default)
+        // Calibrated to luminous near-neutral alabaster / graphite surfaces so iOS 26/27 native
+        // Liquid Glass sidebars, toolbars, and scroll edge blurs blend seamlessly without warm/cool
+        // seams while keeping the signature warm terracotta `#C96442` accent.
         case (.orange, false):
             return HappyClawColorTokens(
-                canvas: RGBColorToken(hex: "#FAF9F5"),
-                surface: RGBColorToken(hex: "#F0EEE6"),
-                elevated: RGBColorToken(hex: "#FDFCFA"),
-                codeBackground: RGBColorToken(hex: "#EDEAE0"),
-                userBubble: RGBColorToken(hex: "#EFECE3"),
+                canvas: RGBColorToken(hex: "#FCFCFB"),
+                surface: RGBColorToken(hex: "#F4F4F5"),
+                elevated: RGBColorToken(hex: "#FFFFFF"),
+                codeBackground: RGBColorToken(hex: "#F3F4F6"),
+                userBubble: RGBColorToken(hex: "#F3F2F0"),
                 accent: RGBColorToken(hex: "#C96442"),
                 accentSoft: RGBColorToken(hex: "#C96442", alpha: 0.13),
-                textPrimary: RGBColorToken(hex: "#141413"),
-                textSecondary: RGBColorToken(hex: "#4B4843"),
-                textMuted: RGBColorToken(hex: "#6E6962"),
-                border: RGBColorToken(hex: "#E1DFD8"),
+                textPrimary: RGBColorToken(hex: "#141416"),
+                textSecondary: RGBColorToken(hex: "#4A4B50"),
+                textMuted: RGBColorToken(hex: "#686970"),
+                border: RGBColorToken(hex: "#E6E6E8"),
                 success: RGBColorToken(hex: "#2E7D5B"),
                 warning: RGBColorToken(hex: "#B45309"),
                 danger: RGBColorToken(hex: "#C53B3B"),
@@ -135,17 +138,17 @@ public struct HappyClawColorTokens: Sendable, Equatable {
             )
         case (.orange, true):
             return HappyClawColorTokens(
-                canvas: RGBColorToken(hex: "#1A1918"),
-                surface: RGBColorToken(hex: "#222120"),
-                elevated: RGBColorToken(hex: "#2A2927"),
-                codeBackground: RGBColorToken(hex: "#161514"),
-                userBubble: RGBColorToken(hex: "#352C28"),
+                canvas: RGBColorToken(hex: "#19191B"),
+                surface: RGBColorToken(hex: "#222225"),
+                elevated: RGBColorToken(hex: "#2A2A2E"),
+                codeBackground: RGBColorToken(hex: "#151517"),
+                userBubble: RGBColorToken(hex: "#2F2927"),
                 accent: RGBColorToken(hex: "#D97E58"),
                 accentSoft: RGBColorToken(hex: "#D97E58", alpha: 0.15),
-                textPrimary: RGBColorToken(hex: "#ECE9E6"),
-                textSecondary: RGBColorToken(hex: "#BEB9B4"),
-                textMuted: RGBColorToken(hex: "#9F9891"),
-                border: RGBColorToken(hex: "#353330"),
+                textPrimary: RGBColorToken(hex: "#EBEBEF"),
+                textSecondary: RGBColorToken(hex: "#BABAC2"),
+                textMuted: RGBColorToken(hex: "#9999A3"),
+                border: RGBColorToken(hex: "#343439"),
                 success: RGBColorToken(hex: "#7BA791"),
                 warning: RGBColorToken(hex: "#CBA887"),
                 danger: RGBColorToken(hex: "#CD8C86"),

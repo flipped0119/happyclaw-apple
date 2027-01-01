@@ -311,9 +311,9 @@ struct WorkItemChildRowContent: View {
     private var statusColor: Color { state.isEnded || state.isBusy ? palette.textMuted : toneColor }
 
     private var selectionBackground: some View {
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
+        RoundedRectangle(cornerRadius: SessionFeedListRowStyle.sidebarSelectionCornerRadius, style: .continuous)
             .fill(showsSelection
-                  ? (HCPlatform.isMac ? palette.textPrimary.opacity(palette.isDark ? 0.12 : 0.08) : palette.accentSoft.opacity(0.65))
+                  ? SessionFeedListRowStyle.sidebarSelectionFill(isDark: palette.isDark)
                   : Color.clear)
     }
 

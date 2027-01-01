@@ -63,6 +63,8 @@ extension SessionsListContentView {
                     if !scene.isWorkspaceExpanded(item.id) { scene.toggleWorkspaceExpanded(item.id) }
                 }
             }
+            .listRowSeparator(isSidebarColumn ? .hidden : .automatic)
+            .listRowBackground(directoryRowBackground)
         }
         if projection.showsFilter {
             Section {
@@ -80,6 +82,7 @@ extension SessionsListContentView {
                     bottom: 4,
                     trailing: sidebarStyle.isSidebarColumn ? 16 : 0
                 ))
+                .listRowSeparator(isSidebarColumn ? .hidden : .automatic)
             }
         }
         if projection.groups.isEmpty && projection.archived.isEmpty {
@@ -100,6 +103,8 @@ extension SessionsListContentView {
                     workspaceDirectoryRowView(row, avatarJids: projection.avatarJids)
                 }
             }
+            .listRowSeparator(isSidebarColumn ? .hidden : .automatic)
+            .listRowBackground(directoryRowBackground)
         }
     }
 
@@ -108,7 +113,7 @@ extension SessionsListContentView {
         let expanded = workspaceSidebarPrefs?.isAgentExpandedAll(group.id) ?? true
         let slice = projection.slice(group, selected: scene.selectedWorkspaceJid, showAll: expanded)
         let rows = workspaceDirectoryFlatRows(slice.visible, projection: projection)
-        if usesCardFeed {
+        if usesCardFeed && !isSidebarColumn {
             // Keep the workspace header and session rows separate so swipe actions stay scoped.
             ForEach(HCWorkspaceDirectoryLayout.groups(rows)) { card in
                 Section {
@@ -122,6 +127,15 @@ extension SessionsListContentView {
                     }
                     .textCase(nil)
                 }
+            }
+        } else if usesCardFeed {
+            // Sidebar `.listStyle(.sidebar)`: avoid `Section(..., header:)` so iOS never injects
+            // duplicate system disclosure chevrons beside our custom workspace fold rows.
+            Section {
+                directoryAgentHeading(group, projection: projection)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                ForEach(rows) { row in workspaceDirectoryRowView(row, avatarJids: projection.avatarJids) }
             }
         } else {
             Section {
@@ -141,6 +155,7 @@ extension SessionsListContentView {
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             }
             .listRowBackground(directoryRowBackground)
+            .listRowSeparator(isSidebarColumn ? .hidden : .automatic)
         }
     }
 
@@ -265,15 +280,31 @@ extension SessionsListContentView {
         return HStack(spacing: 0) {
             workspaceDirectoryRowContent(row, avatarJids: avatarJids)
         }
-        .listRowBackground(
-            directoryRowBackground == nil && !isSelectedSession
-                ? nil
-                : ZStack {
-                    directoryRowBackground
-                    if isSelectedSession { palette.accentSoft.opacity(0.45) }
-                }
-        )
+        .listRowSeparator(isSidebarColumn ? .hidden : .automatic)
+        .listRowBackground(directoryRowBackgroundView(isSelected: isSelectedSession))
         .hcDirectoryRowActions(for: row.swipeScope, handlers: directoryActionHandlers)
+    }
+
+    @ViewBuilder
+    private func directoryRowBackgroundView(isSelected: Bool) -> some View {
+        if isSidebarColumn {
+            if isSelected {
+                RoundedRectangle(
+                    cornerRadius: SessionFeedListRowStyle.sidebarSelectionCornerRadius,
+                    style: .continuous
+                )
+                .fill(SessionFeedListRowStyle.sidebarSelectionFill(isDark: palette.isDark))
+                .padding(.horizontal, SessionFeedListRowStyle.sidebarSelectionHorizontalInset)
+                .padding(.vertical, 1)
+            } else {
+                Color.clear
+            }
+        } else if directoryRowBackground != nil || isSelected {
+            ZStack {
+                directoryRowBackground
+                if isSelected { palette.accentSoft.opacity(0.45) }
+            }
+        }
     }
 
     @ViewBuilder

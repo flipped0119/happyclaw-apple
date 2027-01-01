@@ -87,7 +87,7 @@ extension GlassChatComposer {
         )
     }
 
-    // MARK: Hide keyboard (VoiceOver custom action; standalone toolbar button removed in FLP-463)
+    // MARK: Hide keyboard (software-keyboard-only toolbar button, swipe-down gesture & VoiceOver action)
 
     func dismissKeyboardViaAccessibility() {
         HCHaptics.light()

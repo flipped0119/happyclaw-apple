@@ -261,7 +261,11 @@ struct CompactChromeAndComposerIsolationTests {
         #expect(dictation.state == .idle)
     }
 
-    @Test func backgroundWorkDockPreservesCardWhileInlineFollowupEditorIsActive() {
+    @Test func backgroundWorkDockRendersSingleFloatingCapsuleSummaryAndVisibility() {
+        // Empty snapshot renders nothing regardless of keyboard state.
+        #expect(!BackgroundWorkDockView.shouldShowStatusCapsule(snapshot: .empty, isKeyboardActive: false))
+        #expect(BackgroundWorkDockView.capsulePresentation(for: .empty) == nil)
+
         let runningWorker = WorkItem(
             id: "worker-run-1",
             title: "Run targeted tests",
@@ -272,7 +276,7 @@ struct CompactChromeAndComposerIsolationTests {
             origin: "delegated",
             originAgentId: "main"
         )
-        let runningEntry = UnifiedBackgroundItem(
+        let runningEntry1 = UnifiedBackgroundItem(
             key: "work:\(runningWorker.id)",
             kind: .delegated,
             status: .running,
@@ -286,95 +290,35 @@ struct CompactChromeAndComposerIsolationTests {
             workItem: runningWorker,
             sdkTask: nil
         )
-        let runningSnapshot = BackgroundWorkDockSnapshot(
-            sessionKey: "ws:main",
-            items: [runningEntry],
-            summary: UnifiedBackgroundWorkPolicy.summarize([runningEntry]),
-            workspaceError: nil
-        )
-
-        // Typing in the main composer with no active inline follow-up still hides the non-blocking summary dock.
-        #expect(!BackgroundWorkDockView.shouldShowDockCard(
-            snapshot: runningSnapshot,
-            isExpanded: true,
-            expandedDelegatedIDs: [runningWorker.id],
-            isKeyboardActive: true,
-            activeFollowupItemID: nil
-        ))
-
-        // Focusing the inline WorkerFollowupFormView raises the soft keyboard (`isKeyboardActive == true`),
-        // and the dock card MUST remain mounted so the first responder is not unmounted mid-input.
-        #expect(BackgroundWorkDockView.shouldShowDockCard(
-            snapshot: runningSnapshot,
-            isExpanded: true,
-            expandedDelegatedIDs: [runningWorker.id],
-            isKeyboardActive: true,
-            activeFollowupItemID: runningWorker.id
-        ))
-
-        // Collapsing the dock or worker row removes the inline form, so keyboard hides the summary again.
-        #expect(!BackgroundWorkDockView.shouldShowDockCard(
-            snapshot: runningSnapshot,
-            isExpanded: false,
-            expandedDelegatedIDs: [runningWorker.id],
-            isKeyboardActive: true,
-            activeFollowupItemID: runningWorker.id
-        ))
-        #expect(!BackgroundWorkDockView.shouldShowDockCard(
-            snapshot: runningSnapshot,
-            isExpanded: true,
-            expandedDelegatedIDs: [],
-            isKeyboardActive: true,
-            activeFollowupItemID: runningWorker.id
-        ))
-        #expect(!BackgroundWorkDockView.shouldShowDockCard(
-            snapshot: runningSnapshot,
-            isExpanded: true,
-            expandedDelegatedIDs: [runningWorker.id],
-            isKeyboardActive: true,
-            activeFollowupItemID: "other-worker"
-        ))
-
-        // Once the worker ends (`canFollowup == false`), stale `activeFollowupItemID` must not keep the dock pinned.
-        let endedWorker = WorkItem(
-            id: runningWorker.id,
-            title: runningWorker.title,
-            status: "completed",
-            workspaceName: "Workspace",
-            summary: nil,
-            updatedAt: "2026-12-31T10:05:00Z",
-            origin: "delegated",
-            originAgentId: "main"
-        )
-        let endedEntry = UnifiedBackgroundItem(
-            key: "work:\(endedWorker.id)",
-            kind: .delegated,
-            status: .completed,
-            priority: UnifiedBackgroundStatus.completed.priority,
-            title: endedWorker.title,
+        let runningEntry2 = UnifiedBackgroundItem(
+            key: "sdk:bash-1",
+            kind: .sdk,
+            status: .running,
+            priority: UnifiedBackgroundStatus.running.priority,
+            title: "swift test",
             subtitle: nil,
-            statusLabel: "已完成",
-            startedAtMs: 1_000,
-            endedAtMs: 2_000,
-            seq: 1,
-            workItem: endedWorker,
+            statusLabel: "运行中",
+            startedAtMs: 2_000,
+            endedAtMs: nil,
+            seq: nil,
+            workItem: nil,
             sdkTask: nil
         )
-        let endedSnapshot = BackgroundWorkDockSnapshot(
+        let runningSnapshot = BackgroundWorkDockSnapshot(
             sessionKey: "ws:main",
-            items: [endedEntry],
-            summary: UnifiedBackgroundWorkPolicy.summarize([endedEntry]),
+            items: [runningEntry1, runningEntry2],
+            summary: UnifiedBackgroundWorkPolicy.summarize([runningEntry1, runningEntry2]),
             workspaceError: nil
         )
-        #expect(!BackgroundWorkDockView.shouldShowDockCard(
-            snapshot: endedSnapshot,
-            isExpanded: true,
-            expandedDelegatedIDs: [endedWorker.id],
-            isKeyboardActive: true,
-            activeFollowupItemID: endedWorker.id
-        ))
 
-        // Attention-required workers stay visible even with keyboard active and no active follow-up form.
+        #expect(BackgroundWorkDockView.shouldShowStatusCapsule(snapshot: runningSnapshot, isKeyboardActive: false))
+        #expect(!BackgroundWorkDockView.shouldShowStatusCapsule(snapshot: runningSnapshot, isKeyboardActive: true))
+        let runningCapsule = BackgroundWorkDockView.capsulePresentation(for: runningSnapshot)
+        #expect(runningCapsule?.title == "2 个后台任务")
+        #expect(runningCapsule?.tone == .running)
+        #expect(runningCapsule?.isErrorOnly == false)
+
+        // Attention-required tasks stay visible even with keyboard active and surface concise amber prompt.
         let attentionEntry = UnifiedBackgroundItem(
             key: "work:att-1",
             kind: .delegated,
@@ -389,18 +333,27 @@ struct CompactChromeAndComposerIsolationTests {
             workItem: runningWorker,
             sdkTask: nil
         )
-        let attentionSnapshot = BackgroundWorkDockSnapshot(
+        let mixedSnapshot = BackgroundWorkDockSnapshot(
             sessionKey: "ws:main",
-            items: [attentionEntry],
-            summary: UnifiedBackgroundWorkPolicy.summarize([attentionEntry]),
+            items: [attentionEntry, runningEntry2],
+            summary: UnifiedBackgroundWorkPolicy.summarize([attentionEntry, runningEntry2]),
             workspaceError: nil
         )
-        #expect(BackgroundWorkDockView.shouldShowDockCard(
-            snapshot: attentionSnapshot,
-            isExpanded: false,
-            expandedDelegatedIDs: [],
-            isKeyboardActive: true,
-            activeFollowupItemID: nil
-        ))
+        #expect(BackgroundWorkDockView.shouldShowStatusCapsule(snapshot: mixedSnapshot, isKeyboardActive: true))
+        let attentionCapsule = BackgroundWorkDockView.capsulePresentation(for: mixedSnapshot)
+        #expect(attentionCapsule?.title == "2 个后台任务 · 1 待你处理")
+        #expect(attentionCapsule?.tone == .attention)
+
+        // Error-only snapshot surfaces a compact retryable capsule.
+        let errorSnapshot = BackgroundWorkDockSnapshot(
+            sessionKey: "ws:main",
+            items: [],
+            summary: .empty,
+            workspaceError: "network timeout"
+        )
+        #expect(BackgroundWorkDockView.shouldShowStatusCapsule(snapshot: errorSnapshot, isKeyboardActive: true))
+        let errorCapsule = BackgroundWorkDockView.capsulePresentation(for: errorSnapshot)
+        #expect(errorCapsule?.isErrorOnly == true)
+        #expect(errorCapsule?.tone == .attention)
     }
 }
