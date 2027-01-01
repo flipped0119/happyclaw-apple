@@ -74,7 +74,7 @@ struct MessageTurnTraceDisclosure: View {
         )
         let isCompactCollapsed = summary.isCompactPill && !isExpanded
 
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 6) {
             Button {
                 let willExpand = !isExpanded
                 withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
@@ -90,73 +90,69 @@ struct MessageTurnTraceDisclosure: View {
                             .controlSize(.mini)
                     } else {
                         Image(systemName: summary.isCompactPill ? "wrench.and.screwdriver" : "sparkles")
-                            .font(ChatTraceStyle.caption2.weight(.semibold))
-                            .foregroundStyle(palette.accent)
+                            .font(ChatTraceStyle.caption2.weight(.medium))
+                            .foregroundStyle(palette.textMuted)
                             .frame(width: 14, height: 14)
                     }
                     Text(showProgress ? "正在加载思考过程…" : summary.label)
                         .font(ChatTraceStyle.caption.weight(.medium).monospacedDigit())
                         .foregroundStyle(palette.textSecondary)
                         .lineLimit(1)
-                    if !isCompactCollapsed {
-                        Spacer(minLength: 4)
-                    }
                     Image(systemName: "chevron.right")
                         .hcFont(.micro, weight: .semibold)
                         .foregroundStyle(palette.textMuted)
                         .rotationEffect(.degrees(isExpanded ? 90 : 0))
                 }
-                // The card padding belongs to the header's hit area: the label alone was 14 pt tall.
-                .padding(.vertical, 8)
                 .frame(maxWidth: isCompactCollapsed ? nil : .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .padding(.vertical, -8)
 
             if isExpanded {
-                if showProgress && resolvedSteps.isEmpty {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text("正在读取历史推理与工具轨迹…")
+                VStack(alignment: .leading, spacing: 8) {
+                    if showProgress && resolvedSteps.isEmpty {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("正在读取历史推理与工具轨迹…")
+                                .font(ChatTraceStyle.caption2)
+                                .foregroundStyle(palette.textMuted)
+                        }
+                    } else if didFail {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle")
+                                .font(ChatTraceStyle.caption2)
+                                .foregroundStyle(palette.warning)
+                            Text("思考记录加载失败")
+                                .font(ChatTraceStyle.caption2)
+                                .foregroundStyle(palette.textMuted)
+                            Spacer()
+                            Button("重试") {
+                                Task { await store.loadTurnTrace(for: message, sessionKey: traceSessionKey, force: true) }
+                            }
+                            .font(ChatTraceStyle.caption2.weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                            .buttonStyle(.plain)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                    } else if resolvedSteps.isEmpty {
+                        Text("该轮对话未记录可展示的推理步骤")
                             .font(ChatTraceStyle.caption2)
                             .foregroundStyle(palette.textMuted)
                     }
-                    .padding(.top, 2)
-                } else if didFail {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle")
-                            .font(ChatTraceStyle.caption2)
-                            .foregroundStyle(palette.warning)
-                        Text("思考记录加载失败")
-                            .font(ChatTraceStyle.caption2)
-                            .foregroundStyle(palette.textMuted)
-                        Spacer()
-                        Button("重试") {
-                            Task { await store.loadTurnTrace(for: message, sessionKey: traceSessionKey, force: true) }
-                        }
-                        .font(ChatTraceStyle.caption2.weight(.semibold))
-                        .foregroundStyle(palette.accent)
-                        .buttonStyle(.plain)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .padding(.top, 2)
-                } else if resolvedSteps.isEmpty {
-                    Text("该轮对话未记录可展示的推理步骤")
-                        .font(ChatTraceStyle.caption2)
-                        .foregroundStyle(palette.textMuted)
-                        .padding(.top, 2)
-                }
-                if !resolvedSteps.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(resolvedSteps) { step in
-                            Button { detailStep = step } label: { stepRow(step) }
-                                .buttonStyle(HCTactileButtonStyle(.capsule))
-                                .accessibilityLabel("查看步骤完整详情")
+                    if !resolvedSteps.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(resolvedSteps) { step in
+                                Button { detailStep = step } label: { stepRow(step) }
+                                    .buttonStyle(HCTactileButtonStyle(.capsule))
+                                    .accessibilityLabel("查看步骤完整详情")
+                            }
                         }
                     }
-                    .padding(.top, 2)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .chatTraceQuoteBar()
             }
         }
         .sheet(item: $detailStep) { ToolStepDetail(step: $0) }
@@ -167,7 +163,6 @@ struct MessageTurnTraceDisclosure: View {
             }
         }
         .frame(maxWidth: isCompactCollapsed ? nil : .infinity, alignment: .leading)
-        .chatTraceContainer(top: 0, bottom: isExpanded ? 11 : 0)
     }
 
     @ViewBuilder
@@ -300,8 +295,10 @@ struct StepsTraceDisclosure: View {
         )
         let showsRegularBody = isExpanded && !slice.visibleSteps.isEmpty
 
+        let hasRunningStep = steps.contains { $0.status == .running }
+
         VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
                 Button {
                     HCHaptics.selection()
                     rowPin?.hold()
@@ -311,23 +308,22 @@ struct StepsTraceDisclosure: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "sparkles")
-                            .font(ChatTraceStyle.caption2.weight(.semibold))
-                            .foregroundStyle(palette.accent)
+                            .font(ChatTraceStyle.caption2.weight(.medium))
+                            .foregroundStyle(hasRunningStep ? palette.accent : palette.textMuted)
                         Text(title ?? HCToolActivityDescriber.describe(steps) ?? "已执行 \(steps.count) 步推理与工具调用")
                             .font(ChatTraceStyle.caption.weight(.medium))
                             .foregroundStyle(palette.textSecondary)
                             .lineLimit(1)
-                        Spacer()
                         Image(systemName: "chevron.down")
                             .font(ChatTraceStyle.caption2.weight(.semibold))
                             .foregroundStyle(palette.textMuted)
                             .rotationEffect(.degrees(isExpanded ? 180 : 0))
                     }
-                    .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .padding(.vertical, -8)
 
                 if showsRegularBody {
                     VStack(alignment: .leading, spacing: 6) {
@@ -411,12 +407,12 @@ struct StepsTraceDisclosure: View {
                             }
                         }
                     }
-                    .padding(.top, 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .chatTraceQuoteBar(highlighted: hasRunningStep)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .sheet(item: $detailStep) { ToolStepDetail(step: $0) }
-            .chatTraceContainer(top: 0, bottom: showsRegularBody ? 11 : 0)
 
             // Persona-adapted Subagent / Task progress list (collapses with the trace disclosure)
             if isExpanded && !slice.visibleTasks.isEmpty {

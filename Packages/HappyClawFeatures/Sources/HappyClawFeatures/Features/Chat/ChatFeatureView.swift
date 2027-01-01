@@ -68,6 +68,9 @@ struct ChatFeatureView: View {
     var compactFloating: HCCompactFloatingController { coordinators.compactFloating }
 
     @State var isContentUnderTopBar = false
+    /// Top safe-area clearance captured outside `ChatCollectionList`'s `.ignoresSafeArea(.container, edges: .top)`
+    /// so SwiftUI `.safeAreaBar(edge: .top)` insets never collapse to 0 inside `UICollectionView`.
+    @State var collectionTopSafeAreaInset: CGFloat = 0
     // macOS only (`macOnlyHeight`): iOS keeps these at 0 and must not read them.
     @State var chatColumnHeight: CGFloat = 0
     @State var composerHeight: CGFloat = 0

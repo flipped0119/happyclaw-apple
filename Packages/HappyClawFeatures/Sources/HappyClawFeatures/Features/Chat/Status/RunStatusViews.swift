@@ -129,8 +129,8 @@ struct HCElapsedTimerLabel: View {
     private func timerContent(_ timer: Text, prefixed: Bool = true) -> some View {
         if let prefix {
             Group { prefixed ? Text("\(prefix) · \(timer)") : timer }
-                .font(ChatTraceStyle.caption.weight(.semibold).monospacedDigit())
-                .foregroundStyle(palette.textPrimary)
+                .font(ChatTraceStyle.caption.weight(.medium).monospacedDigit())
+                .foregroundStyle(palette.textSecondary)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
         } else {

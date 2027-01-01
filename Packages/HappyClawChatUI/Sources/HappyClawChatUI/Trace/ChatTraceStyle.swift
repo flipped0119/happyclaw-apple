@@ -4,10 +4,8 @@ import HappyClawDesignSystem
 
 /// Type and container of the reply's process views (thinking, steps, turn trace).
 ///
-/// On the Mac the system text styles are 2–4pt smaller than on iOS (caption is 10pt) while the
-/// reply prose stays 16pt, so the process text read as fine print next to it; and each block was a
-/// bordered card nested in the reply. The Mac keeps the iOS proportions (caption ≈ ¾ of prose) and
-/// draws a process block as text behind a thin leading rule, so the reply reads as one column.
+/// Both iOS and macOS draw process disclosures as frameless muted rows with a subtle 2pt leading
+/// vertical quote bar for expanded detail, keeping the reply unified as a single calm reading column.
 public enum ChatTraceStyle {
     /// Process text and headers (iOS caption, 12pt; Mac callout, 12pt).
     public static var caption: Font { HCPlatform.isMac ? .callout : .caption }
@@ -18,7 +16,23 @@ public enum ChatTraceStyle {
     /// Character ceiling for the collapsed live thinking preview so later deltas stay byte-identical.
     public static var collapsedThinkingMaxCharacters: Int { HCPlatform.isMac ? 360 : 600 }
 
-    public static func usesFlatContainer(isMac: Bool) -> Bool { isMac }
+    public static func usesFlatContainer(isMac: Bool) -> Bool { true }
+}
+
+private struct ChatTraceQuoteBar: ViewModifier {
+    @Environment(\.hcPalette) private var palette
+    let highlighted: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.leading, 12)
+            .padding(.vertical, 2)
+            .overlay(alignment: .leading) {
+                Capsule()
+                    .fill(highlighted ? palette.accent.opacity(0.55) : palette.border.opacity(0.75))
+                    .frame(width: 2)
+            }
+    }
 }
 
 private struct ChatTraceContainer: ViewModifier {
@@ -30,39 +44,25 @@ private struct ChatTraceContainer: ViewModifier {
     let bottom: CGFloat
 
     func body(content: Content) -> some View {
-        if ChatTraceStyle.usesFlatContainer(isMac: HCPlatform.isMac) {
-            // Mac: only the leading inset and the space under an expanded block apply (no card edges).
-            content
-                .padding(.leading, 12)
-                .padding(.vertical, 2)
-                .padding(.bottom, bottom > 0 ? 4 : 0)
-                .overlay(alignment: .leading) {
-                    Capsule()
-                        .fill(highlighted ? palette.accent.opacity(0.6) : palette.border)
-                        .frame(width: 2)
-                }
-        } else {
-            content
-                .padding(.horizontal, horizontal)
-                .padding(.top, top)
-                .padding(.bottom, bottom)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(translucent ? palette.surface.opacity(palette.isDark ? 0.9 : 0.96) : palette.surface)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(
-                                    highlighted ? palette.accent.opacity(0.45) : palette.border.opacity(0.75),
-                                    lineWidth: highlighted ? 1.0 : 0.7
-                                )
-                        )
-                )
-        }
+        content
+            .padding(.leading, 12)
+            .padding(.vertical, 2)
+            .padding(.bottom, bottom > 0 ? 4 : 0)
+            .overlay(alignment: .leading) {
+                Capsule()
+                    .fill(highlighted ? palette.accent.opacity(0.55) : palette.border.opacity(0.75))
+                    .frame(width: 2)
+            }
     }
 }
 
 extension View {
-    /// Card on iOS, a leading rule on the Mac (see `ChatTraceStyle`).
+    /// Subtle 2pt leading vertical quote bar for expanded thinking and execution trace details.
+    public func chatTraceQuoteBar(highlighted: Bool = false) -> some View {
+        modifier(ChatTraceQuoteBar(highlighted: highlighted))
+    }
+
+    /// Frameless leading-rule container for process trace content (see `ChatTraceStyle`).
     public func chatTraceContainer(highlighted: Bool = false, translucent: Bool = false, horizontal: CGFloat = 11, top: CGFloat = 11, bottom: CGFloat = 11) -> some View {
         modifier(ChatTraceContainer(highlighted: highlighted, translucent: translucent, horizontal: horizontal, top: top, bottom: bottom))
     }

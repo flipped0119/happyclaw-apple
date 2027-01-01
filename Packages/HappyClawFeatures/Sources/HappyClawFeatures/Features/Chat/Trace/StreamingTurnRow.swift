@@ -203,15 +203,13 @@ struct StreamingTurnRow: View {
                         .frame(minHeight: 22)
                     }
                 } else {
-                    HStack(alignment: .top, spacing: 8) {
+                    HStack(alignment: .center, spacing: 8) {
                         streamingIdentityHeader
                         streamingSparkleIcon
-                            .padding(.top, 5)
                         HCStatusBadge(statusBadgeText, tone: statusBadgeTone, showDot: !reducer.isInterrupted, maxLines: .max)
                             .layoutPriority(-1)
                         Spacer(minLength: 6)
                         streamingElapsedTimer
-                            .padding(.top, 2)
                     }
                 }
             }
@@ -221,7 +219,7 @@ struct StreamingTurnRow: View {
                     // PhaseAnimator orb, no second pulsing symbol, and no second 1Hz TimelineView).
                     HStack(spacing: 8) {
                         HStack(spacing: 8) {
-                            Color.clear.frame(width: 30, height: 1)
+                            Color.clear.frame(width: 22, height: 1)
                             Text("HappyClaw")
                                 .font(ChatTraceStyle.caption.weight(.semibold))
                                 .lineLimit(1)
@@ -415,26 +413,26 @@ private struct StreamingThinkingCard: View, Equatable {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             Button {
                 rowPin?.hold()
                 withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
                     expandFullThinking.toggle()
                 }
             } label: {
-                HStack(spacing: 7) {
+                HStack(spacing: 6) {
                     Image(systemName: "brain.head.profile")
-                        .font(ChatTraceStyle.caption.weight(.semibold))
-                        .foregroundStyle(palette.accent)
+                        .font(ChatTraceStyle.caption2.weight(.medium))
+                        .foregroundStyle(isRunning ? palette.accent : palette.textMuted)
                     if isRunning {
                         HCElapsedTimerLabel(startedAt: activeThinkingStartedAt ?? Date(), prefix: "思考中")
                     } else if let ms = totalDurationMs, ms > 0 {
                         Text("已思考 \(formatDuration(ms))")
-                            .font(ChatTraceStyle.caption.weight(.semibold).monospacedDigit())
+                            .font(ChatTraceStyle.caption.weight(.medium).monospacedDigit())
                             .foregroundStyle(palette.textSecondary)
                     } else {
                         Text("思考过程")
-                            .font(ChatTraceStyle.caption.weight(.semibold))
+                            .font(ChatTraceStyle.caption.weight(.medium))
                             .foregroundStyle(palette.textSecondary)
                     }
 
@@ -445,37 +443,25 @@ private struct StreamingThinkingCard: View, Equatable {
                             .lineLimit(1)
                     }
 
-                    Spacer(minLength: 4)
-
                     if hasText {
-                        Text(expandFullThinking ? "收起" : "查看全部")
-                            .font(ChatTraceStyle.caption2.weight(.medium))
-                            .foregroundStyle(palette.accent)
+                        Image(systemName: "chevron.down")
+                            .hcScaledFont(size: 10, weight: .semibold)
+                            .foregroundStyle(palette.textMuted)
+                            .rotationEffect(.degrees(expandFullThinking ? 180 : 0))
                     }
-                    Image(systemName: expandFullThinking ? "chevron.up" : "chevron.down")
-                        .hcScaledFont(size: 10, weight: .semibold)
-                        .foregroundStyle(palette.textMuted)
                 }
-                .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .padding(.vertical, -8)
 
-            if hasText {
-                if expandFullThinking {
-                    StreamingThinkingExpandedText(sessionKey: sessionKey, fallbackText: collapsedText)
-                } else {
-                    Text(collapsedText)
-                        .font(ChatTraceStyle.caption)
-                        .foregroundStyle(palette.textSecondary)
-                        .lineSpacing(3.5)
-                        .lineLimit(ChatTraceStyle.collapsedThinkingLines)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .transaction { $0.animation = nil }
-                }
+            if expandFullThinking, hasText {
+                StreamingThinkingExpandedText(sessionKey: sessionKey, fallbackText: collapsedText)
+                    .chatTraceQuoteBar(highlighted: isRunning)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .chatTraceContainer(highlighted: isRunning, translucent: true)
     }
 
     private func formatDuration(_ ms: Int) -> String {

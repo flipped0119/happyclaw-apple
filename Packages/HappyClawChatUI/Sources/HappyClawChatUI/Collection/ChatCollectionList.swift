@@ -44,6 +44,28 @@ public final class ChatMessageCollectionView: UICollectionView, ChatCollectionSu
     /// Temporarily reserves collapsed streaming-header height at the bottom so ending a live turn
     /// does not drop the trailing text in a single frame (Alma `10525936` / PM-514).
     var tailRoom = ChatStreamTailRoom()
+    var targetExtraTopInset: CGFloat = 0
+    var targetMinimumTopSafeAreaInset: CGFloat = 0
+
+    public override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        syncTopContentInset()
+    }
+
+    func syncTopContentInset() {
+        let target = ChatCollectionTopInset.resolvedContentInsetTop(
+            extraTopInset: targetExtraTopInset,
+            minimumSafeAreaTop: targetMinimumTopSafeAreaInset,
+            uiKitSafeAreaTop: safeAreaInsets.top
+        )
+        guard abs(contentInset.top - target) > 0.5 else { return }
+        let wasAtTop = contentOffset.y <= -adjustedContentInset.top + 1
+        contentInset.top = target
+        if wasAtTop {
+            contentOffset.y = -adjustedContentInset.top
+        }
+        resetCorrectionBaseline()
+    }
 
     func noteCellSelfSized() {
         selfSizingGeneration &+= 1
@@ -403,6 +425,10 @@ public struct ChatCollectionListModel {
     public var messageIdByRowKey: [String: String] = [:]
     /// Extra top scroll room below the status bar when compact floating corner chrome replaces the nav bar.
     public var extraTopInset: CGFloat = 0
+    /// Minimum top safe-area clearance captured outside `.ignoresSafeArea(.container, edges: .top)`
+    /// (e.g. from SwiftUI `.safeAreaBar(edge: .top)`), applied via `contentInset.top` only for the
+    /// delta UIKit did not already receive in `safeAreaInsets.top`.
+    public var minimumTopSafeAreaInset: CGFloat = 0
 
     public init(
         itemIDs: [ChatCollectionItemID],
@@ -412,7 +438,8 @@ public struct ChatCollectionListModel {
         foldRequest: ChatCollectionFoldRequest? = nil,
         rowKeyByMessageId: [String: String] = [:],
         messageIdByRowKey: [String: String] = [:],
-        extraTopInset: CGFloat = 0
+        extraTopInset: CGFloat = 0,
+        minimumTopSafeAreaInset: CGFloat = 0
     ) {
         self.itemIDs = itemIDs
         self.content = content
@@ -422,6 +449,7 @@ public struct ChatCollectionListModel {
         self.rowKeyByMessageId = rowKeyByMessageId
         self.messageIdByRowKey = messageIdByRowKey
         self.extraTopInset = extraTopInset
+        self.minimumTopSafeAreaInset = minimumTopSafeAreaInset
     }
 }
 
@@ -528,13 +556,9 @@ public struct ChatCollectionList: UIViewRepresentable {
     }
 
     public func updateUIView(_ view: ChatMessageCollectionView, context: Context) {
-        if abs(view.contentInset.top - model.extraTopInset) > 0.5 {
-            let wasAtTop = view.contentOffset.y <= -view.adjustedContentInset.top + 1
-            view.contentInset.top = model.extraTopInset
-            if wasAtTop {
-                view.contentOffset.y = -view.adjustedContentInset.top
-            }
-        }
+        view.targetExtraTopInset = model.extraTopInset
+        view.targetMinimumTopSafeAreaInset = model.minimumTopSafeAreaInset
+        view.syncTopContentInset()
         context.coordinator.callbacks = callbacks
         context.coordinator.update(model: model, environment: context.environment)
     }

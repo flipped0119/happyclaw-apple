@@ -378,21 +378,24 @@ public struct HCLiveAgentOrb: View {
     }
 
     public var body: some View {
-        ZStack {
-            if HCAmbientAnimationGate.shouldAnimate(isActive: isActive, reduceMotion: reduceMotion, scenePhase: scenePhase) {
-                PhaseAnimator([false, true]) { expanded in
-                    Circle()
-                        .fill(palette.brandAccent.opacity(expanded ? 0.28 : 0.12))
-                        .frame(width: size + 8, height: size + 8)
-                        .scaleEffect(expanded ? 1.07 : 0.94)
-                } animation: { _ in
-                    HCMotion.ambientOrbPulse
+        let shape = RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+        HCBrandMark(size: size)
+            .overlay {
+                if HCAmbientAnimationGate.shouldAnimate(isActive: isActive, reduceMotion: reduceMotion, scenePhase: scenePhase) {
+                    PhaseAnimator([false, true]) { expanded in
+                        shape
+                            .strokeBorder(
+                                palette.brandAccent.opacity(expanded ? 0.55 : 0.16),
+                                lineWidth: 1.5
+                            )
+                    } animation: { _ in
+                        HCMotion.ambientOrbPulse
+                    }
                 }
             }
-            HCBrandMark(size: size)
-        }
-        .frame(width: size + 8, height: size + 8)
-        .transaction { $0.animation = nil }
+            .frame(width: size, height: size)
+            .clipShape(shape)
+            .transaction { $0.animation = nil }
     }
 }
 

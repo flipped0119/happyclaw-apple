@@ -11,6 +11,13 @@ extension ChatFeatureView {
     /// identifier (`chat-message-scroll`), edge effects and keyboard dismissal.
     var collectionScrollSurface: some View {
         collectionMessageList(timeline: scene.activeMessages)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.safeAreaInsets.top
+            } action: { topInset in
+                if abs(collectionTopSafeAreaInset - topInset) > 0.5 {
+                    collectionTopSafeAreaInset = topInset
+                }
+            }
             .hcBottomSoftScrollEdge()
             .hcTopScrollEdgeBlur(isContentUnderBar: isContentUnderTopBar)
             .overlay(alignment: .bottom) { HCFooterFog(color: palette.canvas) }
@@ -133,7 +140,8 @@ extension ChatFeatureView {
             foldRequest: ChatCollectionCodeFold.request(for: rowUI.lastFold, parts: partsByRowKey),
             rowKeyByMessageId: rowKeyByMessageId,
             messageIdByRowKey: messageIdByRowKey,
-            extraTopInset: 0
+            extraTopInset: 0,
+            minimumTopSafeAreaInset: collectionTopSafeAreaInset
         )
     }
 
