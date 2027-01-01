@@ -6,12 +6,21 @@ import HappyClawDesignSystem
 // Copyright (c) 2026 nwverse): its shell composer rests on one line and opens into a card,
 // and its timings follow Telegram's input panel (numbers only). No code was copied.
 
-/// The composer's shape on a phone-sized platform.
-/// - `capsule`: at rest. One row — `+`, the field, the mic and the round action button.
-/// - `card`: typing or holding something to send. The field over a toolbar row.
+/// The composer's resting vs editing shape across mobile form factors (iPhone, iPhone Duo folded
+/// and unfolded, iPad) and desktop (macOS).
+/// - `capsule`: at rest on all mobile form factors. One 48pt row (`+`, the field, and active
+///   run/send controls). Queued follow-ups float as a detached 32pt strip above it instead of
+///   inflating the empty composer into a two-tier card.
+/// - `card`: typing, holding a draft/attachments/reply, editing a queued item, or resting on macOS.
 public enum HCComposerPresentation: Equatable, Sendable {
     case capsule
     case card
+
+    /// Only true macOS desktop keeps the two-tier `.card` composer open at rest (FLP-506).
+    /// iPhone, iPhone Duo (outer & unfolded), and iPad all rest as a 48pt single-row `.capsule`.
+    public static func keepsCardAtRest(isMac: Bool) -> Bool {
+        isMac
+    }
 
     public static func resolve(
         isDesktop: Bool,
@@ -20,7 +29,8 @@ public enum HCComposerPresentation: Equatable, Sendable {
         hasAttachments: Bool,
         hasQueuedItems: Bool
     ) -> HCComposerPresentation {
-        if isDesktop || focused || hasDraft || hasAttachments || hasQueuedItems { return .card }
+        _ = hasQueuedItems
+        if isDesktop || focused || hasDraft || hasAttachments { return .card }
         return .capsule
     }
 
@@ -37,6 +47,37 @@ public enum HCComposerPresentation: Equatable, Sendable {
             isDesktop: isDesktop, focused: focused, hasDraft: hasDraft,
             hasAttachments: hasAttachments, hasQueuedItems: hasQueuedItems
         )
+    }
+
+    /// Determines whether the composer itself should be treated as focused for `.capsule` -> `.card`
+    /// expansion. While the user is editing an inline queued follow-up item (and has not focused
+    /// the composer field), keyboard visibility belongs to the queued editor rather than the composer.
+    public static func isComposerFocusedForPresentation(
+        isComposerFieldFocused: Bool,
+        isKeyboardActive: Bool,
+        isEditingQueuedItem: Bool
+    ) -> Bool {
+        if isComposerFieldFocused { return true }
+        return isKeyboardActive && !isEditingQueuedItem
+    }
+}
+
+/// Placement of the queued follow-ups strip relative to the composer container (FLP-506).
+public enum HCComposerQueuedTrayPlacement: Equatable, Sendable {
+    case hidden
+    /// Detached compact glass strip floating above the mobile composer (`capsule` and `card`),
+    /// preserving `QueuedFollowUpsPanel` structural identity, scroll position, and inline editor
+    /// focus across `.capsule <-> .card` transitions.
+    case detachedAboveComposer
+    /// Fused inside the top edge of the always-card macOS desktop composer.
+    case fusedInsideCard
+
+    public static func resolve(
+        keepsCardAtRest: Bool,
+        hasQueuedItems: Bool
+    ) -> HCComposerQueuedTrayPlacement {
+        guard hasQueuedItems else { return .hidden }
+        return keepsCardAtRest ? .fusedInsideCard : .detachedAboveComposer
     }
 }
 

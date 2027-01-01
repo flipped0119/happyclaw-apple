@@ -15,7 +15,50 @@ public enum HCComposerMetrics {
     public static let toolbarBottomInset: CGFloat = 2
     public static let capsuleInset: CGFloat = 4
     public static let capsuleVerticalInset: CGFloat = 2
-    public static let capsuleFieldHeight: CGFloat = 46
+    /// Single-row field height matching the 44pt minimum touch target (`44 + 2×2 = 48pt` total pill height).
+    public static let capsuleFieldHeight: CGFloat = 44
+    /// Total resting height of the single-row floating glass capsule (`48pt`).
+    public static var capsuleRestingHeight: CGFloat {
+        capsuleFieldHeight + 2 * capsuleVerticalInset
+    }
+    /// Gap between a detached 32pt queued-follow-ups strip and the 48pt capsule below it (FLP-506).
+    public static let queuedTrayCapsuleSpacing: CGFloat = 6
+    /// Continuous corner radius for the detached queued-follow-ups glass strip (`16pt` = true pill at 32pt).
+    public static let detachedQueuedTrayRadius: CGFloat = 16
+    /// Bottom padding above a docked software keyboard or flush bottom window edge (aligned with Alma).
+    public static let keyboardDockBottomPadding: CGFloat = 8
+    /// Bottom padding when floating over a Home Indicator safe area (aligned with Alma: `bottomGap = 0`).
+    public static let homeIndicatorDockBottomPadding: CGFloat = 0
+    /// Bottom padding for the macOS desktop composer dock.
+    public static let macDockBottomPadding: CGFloat = 8
+
+    /// Derives the container's bottom safe-area height (e.g. Home Indicator) by comparing the
+    /// safe-area-bounded dock's `maxY` against a sibling backing view expanded via
+    /// `.ignoresSafeArea(.container, edges: .bottom)` in the same coordinate space (FLP-506).
+    public static func resolvedBottomSafeAreaInset(
+        dockMaxY: CGFloat,
+        extendedBottomMaxY: CGFloat
+    ) -> CGFloat {
+        guard dockMaxY.isFinite, extendedBottomMaxY.isFinite else { return 0 }
+        return max(0, extendedBottomMaxY - dockMaxY)
+    }
+
+    /// Resolves the composer dock's bottom padding (FLP-506, aligned with Alma `ChatView`):
+    /// - macOS desktop: `8pt` bottom breathing room.
+    /// - Docked software keyboard: `8pt` clearance above the keyboard.
+    /// - Floating over a Home Indicator safe area (`bottomSafeAreaInset > 0.5`): `0pt` so the 48pt
+    ///   translucent glass capsule sits flush at the top of the Home Indicator safe area.
+    /// - Floating without a bottom safe area (Home-button iPhone / floating window): `8pt`.
+    public static func dockBottomPadding(
+        isMac: Bool,
+        isSoftwareKeyboardVisible: Bool,
+        bottomSafeAreaInset: CGFloat
+    ) -> CGFloat {
+        if isMac { return macDockBottomPadding }
+        if isSoftwareKeyboardVisible { return keyboardDockBottomPadding }
+        let hasBottomSafeArea = bottomSafeAreaInset.isFinite && bottomSafeAreaInset > 0.5
+        return hasBottomSafeArea ? homeIndicatorDockBottomPadding : keyboardDockBottomPadding
+    }
 }
 
 /// Clear native Liquid Glass while floating over full-bleed messages; switches to a readable flat
@@ -23,11 +66,13 @@ public enum HCComposerMetrics {
 /// Reduce Transparency. Keeps `.glassEffect` mounted via `.identity` so the text view preserves focus.
 public struct HCComposerSurface: ViewModifier {
     public var flat: Bool
+    public var cornerRadius: CGFloat
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    public init(flat: Bool) {
+    public init(flat: Bool, cornerRadius: CGFloat = HCComposerMetrics.radius) {
         self.flat = flat
+        self.cornerRadius = cornerRadius
     }
 
     public nonisolated static func usesSolidBacking(
@@ -43,7 +88,7 @@ public struct HCComposerSurface: ViewModifier {
     }
 
     public func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: HCComposerMetrics.radius, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let solid = Self.usesSolidBacking(
             flat: flat,
             reduceTransparency: reduceTransparency,

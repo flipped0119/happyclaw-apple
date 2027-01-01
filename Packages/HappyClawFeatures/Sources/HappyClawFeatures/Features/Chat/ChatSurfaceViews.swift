@@ -135,6 +135,36 @@ struct ChatBottomInsetDockView: View {
     @Binding var isComposerFocused: Bool
     @Binding var composerHeight: CGFloat
     @State private var hasBackgroundWorkCapsule = false
+    #if canImport(UIKit)
+    @State private var bottomSafeAreaInset: CGFloat = 0
+    @State private var bottomSafeAreaTracker = BottomSafeAreaTracker()
+
+    @MainActor
+    private final class BottomSafeAreaTracker {
+        var dockMaxY: CGFloat?
+        var extendedBottomMaxY: CGFloat?
+
+        func resolvedInset() -> CGFloat? {
+            guard let dockMaxY, let extendedBottomMaxY else { return nil }
+            return HCComposerMetrics.resolvedBottomSafeAreaInset(
+                dockMaxY: dockMaxY,
+                extendedBottomMaxY: extendedBottomMaxY
+            )
+        }
+    }
+
+    private struct DockGeometry: Equatable {
+        let minY: CGFloat
+        let maxY: CGFloat
+    }
+
+    private func syncMeasuredBottomSafeArea() {
+        guard let measured = bottomSafeAreaTracker.resolvedInset() else { return }
+        if abs(bottomSafeAreaInset - measured) > 0.5 {
+            bottomSafeAreaInset = measured
+        }
+    }
+    #endif
 
     var body: some View {
         VStack(spacing: 0) {
@@ -151,10 +181,13 @@ struct ChatBottomInsetDockView: View {
 
             steadyDockContent
                 #if canImport(UIKit)
-                .onGeometryChange(for: CGFloat.self) { proxy in
-                    proxy.frame(in: .named(ChatFeatureView.surfaceChromeSpace)).minY
-                } action: { minY in
-                    dockInsetBridge.updateDockMinY(minY)
+                .onGeometryChange(for: DockGeometry.self) { proxy in
+                    let frame = proxy.frame(in: .named(ChatFeatureView.surfaceChromeSpace))
+                    return DockGeometry(minY: frame.minY, maxY: frame.maxY)
+                } action: { geo in
+                    dockInsetBridge.updateDockMinY(geo.minY)
+                    bottomSafeAreaTracker.dockMaxY = geo.maxY
+                    syncMeasuredBottomSafeArea()
                 }
                 #endif
         }
@@ -226,6 +259,19 @@ struct ChatBottomInsetDockView: View {
                     .accessibilityHidden(true)
                 #endif
             } else {
+                #if canImport(UIKit)
+                let composerBottomPadding = HCComposerMetrics.dockBottomPadding(
+                    isMac: false,
+                    isSoftwareKeyboardVisible: isSoftwareKeyboardCoveringComposer,
+                    bottomSafeAreaInset: bottomSafeAreaInset
+                )
+                #else
+                let composerBottomPadding = HCComposerMetrics.dockBottomPadding(
+                    isMac: true,
+                    isSoftwareKeyboardVisible: isSoftwareKeyboardCoveringComposer,
+                    bottomSafeAreaInset: 0
+                )
+                #endif
                 VStack(spacing: 0) {
                     GlassChatComposer(
                         isComposerFocused: $isComposerFocused,
@@ -237,7 +283,7 @@ struct ChatBottomInsetDockView: View {
                     .frame(maxWidth: HCReadingColumnPolicy.composerMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
                     .padding(.horizontal, composerHorizontalPadding)
                     .padding(.top, 0)
-                    .padding(.bottom, isSoftwareKeyboardCoveringComposer ? 4 : 4)
+                    .padding(.bottom, composerBottomPadding)
                     // Only the macOS centred composer reads these heights; on iOS they changed every
                     // keyboard frame and re-rendered the page for nothing, so iOS reports a constant.
                     .onGeometryChange(for: CGFloat.self) { ChatFeatureView.macOnlyHeight($0) } action: { composerHeight = $0 }
@@ -247,7 +293,17 @@ struct ChatBottomInsetDockView: View {
                     .animation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion), value: scene.activeFollowUps.count)
                 }
                 .background {
+                    #if canImport(UIKit)
+                    ChatComposerDockBacking(
+                        isSoftwareKeyboardVisible: isSoftwareKeyboardCoveringComposer,
+                        onExtendedBottomMaxYChange: { extendedMaxY in
+                            bottomSafeAreaTracker.extendedBottomMaxY = extendedMaxY
+                            syncMeasuredBottomSafeArea()
+                        }
+                    )
+                    #else
                     ChatComposerDockBacking(isSoftwareKeyboardVisible: isSoftwareKeyboardCoveringComposer)
+                    #endif
                 }
             }
         }
@@ -258,12 +314,27 @@ private struct ChatComposerDockBacking: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let isSoftwareKeyboardVisible: Bool
+    #if canImport(UIKit)
+    let onExtendedBottomMaxYChange: (CGFloat) -> Void
+    #endif
 
     var body: some View {
         let opaque = isSoftwareKeyboardVisible || reduceTransparency || palette.reduceGlassEffects
         palette.canvas
             .opacity(opaque ? 1 : 0)
+            #if canImport(UIKit)
+            // Measure INSIDE `.ignoresSafeArea(.container, edges: .bottom)` so the expanded bottom
+            // edge captures the real Home Indicator height even when the parent overlay sits inside
+            // the safe area (FLP-506).
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.frame(in: .named(ChatFeatureView.surfaceChromeSpace)).maxY
+            } action: { maxY in
+                onExtendedBottomMaxYChange(maxY)
+            }
+            .ignoresSafeArea(.container, edges: .bottom)
+            #else
             .ignoresSafeArea(edges: .bottom)
+            #endif
             .allowsHitTesting(false)
     }
 }

@@ -271,7 +271,10 @@ struct ComposerAlmaUXPolicyTests {
         #expect(HCComposerPresentation.resolve(
             isDesktop: false, focused: false, hasDraft: false, hasAttachments: false,
             hasQueuedItems: true, holdingCardAfterSend: false
-        ) == .card)
+        ) == .capsule)
+        #expect(HCComposerPresentation.isComposerFocusedForPresentation(
+            isComposerFieldFocused: false, isKeyboardActive: true, isEditingQueuedItem: true
+        ) == false)
         for (desktop, keyboard, focus, expected) in [
             (false, false, false, false), (false, true, false, true),
             (false, false, true, true), (true, true, true, false)
