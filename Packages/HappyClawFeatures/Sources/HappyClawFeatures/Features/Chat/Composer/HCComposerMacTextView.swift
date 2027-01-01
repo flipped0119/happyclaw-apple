@@ -265,12 +265,14 @@ struct HCComposerMacTextView: NSViewRepresentable {
                 textView.insertionPointColor = nsColor
                 appliedTextColor = parent.textColor
             }
-            if scrollView.placeholderField.stringValue != parent.placeholder {
-                scrollView.placeholderField.stringValue = parent.placeholder
+            if textView.placeholderString != parent.placeholder {
+                textView.placeholderString = parent.placeholder
+                textView.needsDisplay = true
             }
             if appliedPlaceholderColor != parent.placeholderColor {
-                scrollView.placeholderField.textColor = NSColor(parent.placeholderColor)
+                textView.placeholderColor = NSColor(parent.placeholderColor)
                 appliedPlaceholderColor = parent.placeholderColor
+                textView.needsDisplay = true
             }
             if abs(appliedTrailingInset - parent.trailingInset) >= 0.5 {
                 appliedTrailingInset = parent.trailingInset
@@ -287,8 +289,9 @@ struct HCComposerMacTextView: NSViewRepresentable {
                 boundText: parent.text,
                 fieldText: scrollView.composerTextView.string
             )
-            if scrollView.placeholderField.isHidden != hidden {
-                scrollView.placeholderField.isHidden = hidden
+            if scrollView.composerTextView.hidesPlaceholder != hidden {
+                scrollView.composerTextView.hidesPlaceholder = hidden
+                scrollView.composerTextView.needsDisplay = true
             }
         }
 
@@ -407,27 +410,12 @@ struct HCComposerMacTextView: NSViewRepresentable {
 }
 
 /// Scroll container for `HCComposerNSTextView` with non-scrolling pass-through while the draft
-/// fits within `lineLimit` lines and an aligned placeholder label.
+/// fits within `lineLimit` lines.
 final class HCComposerMacScrollView: NSScrollView {
     let composerTextView = HCComposerNSTextView()
-    let placeholderField: NSTextField = {
-        let field = NSTextField(labelWithString: "")
-        field.font = NSFont.preferredFont(forTextStyle: .body)
-        field.drawsBackground = false
-        field.isBezeled = false
-        field.isBordered = false
-        field.isEditable = false
-        field.isSelectable = false
-        field.maximumNumberOfLines = 1
-        field.lineBreakMode = .byTruncatingTail
-        field.translatesAutoresizingMaskIntoConstraints = false
-        field.setAccessibilityElement(false)
-        return field
-    }()
 
     private(set) var scrollsVertically = false
     private var trailingInset: CGFloat = 0
-    private var placeholderTrailingConstraint: NSLayoutConstraint?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -457,15 +445,6 @@ final class HCComposerMacScrollView: NSScrollView {
         composerTextView.setAccessibilityIdentifier("chat-composer-input")
 
         documentView = composerTextView
-
-        addSubview(placeholderField)
-        let trailing = placeholderField.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor)
-        placeholderTrailingConstraint = trailing
-        NSLayoutConstraint.activate([
-            placeholderField.leadingAnchor.constraint(equalTo: leadingAnchor),
-            placeholderField.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            trailing,
-        ])
     }
 
     @available(*, unavailable)
@@ -473,8 +452,8 @@ final class HCComposerMacScrollView: NSScrollView {
 
     func updateTrailingInset(_ inset: CGFloat) {
         trailingInset = max(0, inset)
-        placeholderTrailingConstraint?.constant = -trailingInset
         syncTextContainerWidth()
+        composerTextView.needsDisplay = true
     }
 
     func setVerticalScrollingEnabled(_ enabled: Bool) {
@@ -498,8 +477,11 @@ final class HCComposerMacScrollView: NSScrollView {
             container.containerSize = NSSize(width: contentWidth, height: .greatestFiniteMagnitude)
         }
         let targetTextWidth = max(24, contentView.bounds.width)
-        if abs(composerTextView.frame.width - targetTextWidth) >= 0.5 {
-            composerTextView.setFrameSize(NSSize(width: targetTextWidth, height: max(composerTextView.frame.height, contentView.bounds.height)))
+        let targetTextHeight = max(composerTextView.frame.height, contentView.bounds.height)
+        if abs(composerTextView.frame.width - targetTextWidth) >= 0.5
+            || abs(composerTextView.frame.height - targetTextHeight) >= 0.5 {
+            composerTextView.setFrameSize(NSSize(width: targetTextWidth, height: targetTextHeight))
+            composerTextView.needsDisplay = true
         }
     }
 
@@ -515,6 +497,31 @@ final class HCComposerMacScrollView: NSScrollView {
 /// Custom `NSTextView` backing `HCComposerMacTextView`.
 final class HCComposerNSTextView: NSTextView {
     weak var coordinator: HCComposerMacTextView.Coordinator?
+    var placeholderString: String = ""
+    var placeholderColor: NSColor = .secondaryLabelColor
+    var hidesPlaceholder: Bool = false
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard !hidesPlaceholder, string.isEmpty, !hasMarkedText(), !placeholderString.isEmpty else { return }
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font ?? NSFont.preferredFont(forTextStyle: .body),
+            .foregroundColor: placeholderColor,
+        ]
+        let inset = textContainerInset
+        let padding = textContainer?.lineFragmentPadding ?? 0
+        let origin = NSPoint(x: inset.width + padding, y: inset.height)
+        let containerWidth = textContainer?.containerSize.width ?? bounds.width
+        let maxWidth = max(0, min(bounds.width - origin.x, containerWidth - padding * 2))
+        let maxHeight = max(0, bounds.height - inset.height * 2)
+        guard maxWidth > 1, maxHeight > 1 else { return }
+        let rect = NSRect(x: origin.x, y: origin.y, width: maxWidth, height: maxHeight)
+        (placeholderString as NSString).draw(
+            with: rect,
+            options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+            attributes: attrs
+        )
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -537,6 +544,31 @@ final class HCComposerNSTextView: NSTextView {
             coordinator?.didEndEditing(self)
         }
         return resigned
+    }
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        let isPasteAction = item.action == #selector(paste(_:)) || item.action == #selector(pasteAsPlainText(_:))
+        return Self.validatesPasteAction(
+            isPasteSelector: isPasteAction,
+            isEditable: isEditable,
+            hasImageContent: isPasteAction && isEditable ? HCPasteboardImageReader.hasImageContent : false,
+            superResult: super.validateUserInterfaceItem(item)
+        )
+    }
+
+    /// Testable menu/shortcut validation helper: because `HCComposerNSTextView` disables rich text
+    /// and inline graphics (`isRichText = false`, `importsGraphics = false`), AppKit would disable
+    /// Edit → Paste (`⌘V`) on image-only pasteboards unless image content explicitly enables it.
+    static func validatesPasteAction(
+        isPasteSelector: Bool,
+        isEditable: Bool,
+        hasImageContent: Bool,
+        superResult: Bool
+    ) -> Bool {
+        if isPasteSelector, isEditable, hasImageContent {
+            return true
+        }
+        return superResult
     }
 
     override func paste(_ sender: Any?) {

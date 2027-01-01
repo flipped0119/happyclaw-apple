@@ -204,7 +204,13 @@ struct FLP496MacComposerAndSidebarTests {
         textView.delegate = coordinator
         textView.coordinator = coordinator
 
-        // 1. Image paste interception.
+        // 1. Image-only pasteboard enables Edit -> Paste / pasteAsPlainText even with isRichText = false.
+        #expect(HCComposerNSTextView.validatesPasteAction(isPasteSelector: true, isEditable: true, hasImageContent: true, superResult: false))
+        #expect(!HCComposerNSTextView.validatesPasteAction(isPasteSelector: true, isEditable: false, hasImageContent: true, superResult: false))
+        #expect(!HCComposerNSTextView.validatesPasteAction(isPasteSelector: true, isEditable: true, hasImageContent: false, superResult: false))
+        #expect(HCComposerNSTextView.validatesPasteAction(isPasteSelector: false, isEditable: true, hasImageContent: true, superResult: true))
+
+        // 2. Image paste interception.
         var plainFallbackCount = 0
         let imgDecision = textView.handlePaste(hasImageContent: true, plainString: "ignored") {
             plainFallbackCount += 1

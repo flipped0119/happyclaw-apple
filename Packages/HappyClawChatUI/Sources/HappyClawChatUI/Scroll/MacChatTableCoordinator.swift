@@ -56,9 +56,12 @@ public final class MacChatTableCoordinator: NSObject, NSTableViewDataSource, NST
     /// settling a live turn never drops the trailing line in a single frame.
     public var tailRoom = ChatStreamTailRoom()
     public var appliedTailRoomInset: CGFloat = 0
-    /// Pre-transition baseline kept across post-live-turn settling height reports so a settled
+    /// Bounded post-live-turn settle window (1.0s) for absorbing delayed hosted-cell height drops
+    /// without letting unrelated later row collapses reuse a stale streaming baseline.
+    public static let liveTurnEndSettleWindow: TimeInterval = 1.0
+    /// Pre-transition baseline kept briefly across post-live-turn settling height reports so a settled
     /// message that initially measured tall and later shrinks still has its contraction absorbed.
-    public var pendingLiveTurnEndBaseline: (tailRoom: ChatStreamTailRoom, contentHeightBefore: CGFloat)?
+    public var pendingLiveTurnEndBaseline: (tailRoom: ChatStreamTailRoom, contentHeightBefore: CGFloat, expiresAt: TimeInterval)?
     /// 1.5s resize stabilization window keeping the pre-resize anchor locked across multi-frame
     /// self-sizing and suppressing transient off-bottom bucket reports while settling.
     public var resizeAnchor = HCResizeAnchor()
@@ -300,7 +303,9 @@ public final class MacChatTableCoordinator: NSObject, NSTableViewDataSource, NST
 
         if !wasEmpty, !isFresh, let contentHeightBefore = geometryBefore?.contentHeight, let geometryAfter = tableGeometry {
             if liveTurnEnded {
-                pendingLiveTurnEndBaseline = followsBottom ? (tailRoomBefore, contentHeightBefore) : nil
+                pendingLiveTurnEndBaseline = followsBottom
+                    ? (tailRoomBefore, contentHeightBefore, now() + Self.liveTurnEndSettleWindow)
+                    : nil
                 tailRoom.reconcileLiveTurnEnd(
                     from: tailRoomBefore,
                     isFollowing: followsBottom,
@@ -449,6 +454,10 @@ public final class MacChatTableCoordinator: NSObject, NSTableViewDataSource, NST
         }
         let resized = Set(changed.map { rows[$0].id })
         let contentHeightBefore = tableGeometry?.contentHeight
+        let timestamp = now()
+        if let baseline = pendingLiveTurnEndBaseline, !timestamp.isFinite || timestamp >= baseline.expiresAt {
+            pendingLiveTurnEndBaseline = nil
+        }
         preservingViewport(resizedIds: resized) {
             tableView.noteHeightOfRows(withIndexesChanged: changed)
             if followsBottom, let baseline = pendingLiveTurnEndBaseline {

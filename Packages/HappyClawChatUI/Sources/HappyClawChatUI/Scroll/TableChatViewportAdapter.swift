@@ -103,11 +103,15 @@ public final class TableChatViewportAdapter: ChatListViewportAdapter {
             return
         }
         pending = nil
+        if case .part = command.target { focusedPart = nil }
     }
 
     private func flushPending() {
         guard let command = pending, let host else { return }
-        if host.scroll(to: command.target, animated: command.animated) { pending = nil }
+        if host.scroll(to: command.target, animated: command.animated) {
+            pending = nil
+            if case .part = command.target { focusedPart = nil }
+        }
     }
 
     // MARK: Geometry

@@ -489,11 +489,19 @@ struct FLP496MacChatTableCoordinatorTests {
         #expect(f.coordinator.tailRoom.reservedBottomInset == 0)
         #expect(f.coordinator.pendingLiveTurnEndBaseline != nil)
 
-        // Hosted cell reports its true settled height (70 + 16 = 86 vs liveTurn 100 + 16 = 116 -> 30pt shrink).
+        // Hosted cell reports its true settled height within the 1.0s settle window (70 + 16 = 86 vs 116 -> 30pt shrink).
+        f.timeBox.now += 0.2
         f.coordinator.cellReportedHeight("m12", 70 + ChatTableRow.rowSpacing)
         f.coordinator.flushReportedHeights()
         #expect(abs(f.coordinator.tailRoom.reservedBottomInset - 30) < 0.5)
         #expect(abs((try #require(f.coordinator.tableGeometry).originY) - originWhileStreaming) < 0.5)
+
+        // Once the 1.0s settle window expires, an unrelated later shrink does NOT inflate tailRoom further.
+        f.timeBox.now += MacChatTableCoordinator.liveTurnEndSettleWindow + 0.5
+        f.coordinator.cellReportedHeight("m12", 50 + ChatTableRow.rowSpacing)
+        f.coordinator.flushReportedHeights()
+        #expect(f.coordinator.pendingLiveTurnEndBaseline == nil)
+        #expect(abs(f.coordinator.tailRoom.reservedBottomInset - 30) < 0.5)
 
         // Switching to a small fresh session (< fullReloadThreshold) must invalidate AppKit's bottom spacer row height.
         let freshMessages = (0..<3).map { Self.makeMessage("fresh-\($0)") }
@@ -538,9 +546,11 @@ struct FLP496MacChatTableCoordinatorTests {
         f.adapter.scrollTo("long-search", anchor: .center, animated: false)
         #expect(f.adapter.pending == .init(target: .part("long-search", collapsedChunkPart, .center), animated: false))
 
-        // Applying the expanded rows flushes the pending jump directly onto the mounted code chunk row.
+        // Applying the expanded rows flushes the pending jump directly onto the mounted code chunk row
+        // and clears focusedPart once the search jump succeeds.
         f.update(expandedRows)
         #expect(f.adapter.pending == nil)
+        #expect(f.adapter.focusedPart == nil)
         let chunkIndex = try #require(f.coordinator.indexById[chunkRowId])
         let chunkRect = try #require(f.coordinator.tableView?.rect(ofRow: chunkIndex))
         let afterExpandGeometry = try #require(f.coordinator.tableGeometry)
@@ -550,11 +560,19 @@ struct FLP496MacChatTableCoordinatorTests {
         // 2. Part-0 search hit on a multi-viewport split reply must center part 0 (not the whole reply midpoint).
         f.adapter.focusPart(0, ofMessage: "long-search")
         f.adapter.scrollTo("long-search", anchor: .center, animated: false)
+        #expect(f.adapter.focusedPart == nil)
         let headIndex = try #require(f.coordinator.indexById["long-search"])
         let headRect = try #require(f.coordinator.tableView?.rect(ofRow: headIndex))
         let afterHeadGeometry = try #require(f.coordinator.tableGeometry)
         #expect(headRect.maxY > afterHeadGeometry.visibleTop)
         #expect(headRect.minY < afterHeadGeometry.visibleBottom)
+
+        // 3. Disambiguates colliding split part row IDs instead of silently dropping content.
+        let collider = Self.makeMessage("long-search#part-1", content: "existing message", isFromMe: false)
+        let combinedRows = Self.makeRows([collider, longMessage], splitLongAnswers: true) { _, _, _ in true }
+        let longMessageRows = combinedRows.filter { $0.messageId == "long-search" }
+        #expect(longMessageRows.count == expandedRows.filter { $0.messageId == "long-search" }.count)
+        #expect(Set(combinedRows.map(\.id)).count == combinedRows.count)
     }
 }
 #endif

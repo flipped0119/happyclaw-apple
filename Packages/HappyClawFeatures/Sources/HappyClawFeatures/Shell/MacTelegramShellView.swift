@@ -83,28 +83,9 @@ struct MacTelegramShellView: View {
                         if let wsJid = macActiveTargetWorkspace?.jid { scene.newSessionWorkspaceJid = wsJid }
                     }
                 )
-
-                HCSectionStack(policy: policy) { tab in
-                    switch tab {
-                    case .chat, .workspaces:
-                        macWorkspacesSidebarList
-                    case .agents:
-                        macAgentsSidebarList
-                    case .automations:
-                        macAutomationsSidebarList
-                    case .platform:
-                        MacSettingsSidebarView(searchText: queries[.platform] ?? "")
-                    }
-                }
-                .transition(.opacity)
-                .animation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion), value: activeTab)
+                sidebarContent(for: activeTab)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            // Native macOS sidebar search field (Tahoe vibrancy, focus ring & Esc clear).
-            .searchable(
-                text: searchText(for: activeTab),
-                placement: .sidebar,
-                prompt: MacSidebarHeaderView.searchPrompt(for: activeTab)
-            )
             // No tint: the split view's own sidebar material shows, as in Mail and NetNewsWire.
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 MacSidebarSectionBar(activeTab: activeTab, hasRunningSession: hasAnyRunningSession)
@@ -123,12 +104,14 @@ struct MacTelegramShellView: View {
                 max: HCMacSidebarWidthPolicy.max
             )
         } detail: {
-            // Keep-alive is scoped to the sidebar column above: in macOS NavigationSplitView,
-            // hidden views in a shared detail ZStack still propagate .toolbar, .navigationTitle,
-            // .navigationSubtitle, and .toolbarTitleMenu into the single window toolbar.
             // Detail state (session, scroll anchor, draft, selections, platformPath) lives on SceneSession / shell state.
             detailCanvas(for: activeTab)
         }
+        .searchable(
+            text: searchText(for: activeTab),
+            placement: .sidebar,
+            prompt: MacSidebarHeaderView.searchPrompt(for: activeTab)
+        )
         .navigationSplitViewStyle(.balanced)
         .trackSectionHistory(policy, history: $history)
         .sheet(item: $workspaceForIconPicker) { workspace in
@@ -281,8 +264,22 @@ struct MacTelegramShellView: View {
         return scene.selectedWorkspace ?? store.workspaces.first
     }
 
+    @ViewBuilder
+    private func sidebarContent(for tab: AppTab) -> some View {
+        switch tab {
+        case .chat, .workspaces:
+            macWorkspacesSidebarList
+        case .agents:
+            macAgentsSidebarList
+        case .automations:
+            macAutomationsSidebarList
+        case .platform:
+            MacSettingsSidebarView(searchText: queries[.platform] ?? "")
+        }
+    }
+
     private var macWorkspacesSidebarList: some View {
-        VStack(spacing: 0) {
+        Group {
             if showWorkspaceDirectoryMode {
                 MacWorkspaceDirectory(
                     query: trimmedQuery(for: .chat),

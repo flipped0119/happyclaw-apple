@@ -26,13 +26,13 @@ struct MacSidebarHeaderView: View {
     }
 
     var body: some View {
-        if activeTab == .chat || activeTab == .workspaces {
-            HStack(spacing: 6) {
-                Text(scopeTitle)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(isFiltered ? palette.accent : .secondary)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
+        HStack(spacing: 6) {
+            Text(headerTitle)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle((isChatTab && isFiltered) ? palette.accent : .secondary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if isChatTab {
                 filterMenu
                 Button(action: onNewSession) {
                     Image(systemName: "square.and.pencil")
@@ -43,9 +43,26 @@ struct MacSidebarHeaderView: View {
                 .help("新建会话（⌘N）")
                 .accessibilityLabel("新建会话")
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 4)
-            .padding(.bottom, 6)
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
+        .padding(.bottom, 6)
+    }
+
+    private var isChatTab: Bool {
+        activeTab == .chat || activeTab == .workspaces
+    }
+
+    private var headerTitle: String {
+        switch activeTab {
+        case .chat, .workspaces:
+            return scopeTitle
+        case .agents:
+            return "智能体"
+        case .automations:
+            return "自动化"
+        case .platform:
+            return "设置"
         }
     }
 

@@ -168,9 +168,13 @@ public struct ChatTableRow: Equatable, Identifiable {
                         } else {
                             spacing = Self.rowSpacing
                         }
-                        let id = Self.partRowId(rowKey: rowKey, partIndex: partIndex)
-                        if partIndex > 0 {
-                            guard seenRowKeys.insert(id).inserted else { continue }
+                        var id = Self.partRowId(rowKey: rowKey, partIndex: partIndex)
+                        if partIndex > 0, !seenRowKeys.insert(id).inserted {
+                            var suffix = 2
+                            while !seenRowKeys.insert("\(id)#\(suffix)").inserted {
+                                suffix += 1
+                            }
+                            id = "\(id)#\(suffix)"
                         }
                         rows.append(ChatTableRow(
                             id: id,
