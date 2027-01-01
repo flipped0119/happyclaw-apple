@@ -241,4 +241,9 @@ struct ChatCodeFoldReviewTests {
         for n in 0..<(ChatRowUIStateStore.flagLimit * 2) { store.setCode("m\(n)|code:c0", false) }
         #expect(store.count <= ChatRowUIStateStore.flagLimit)
     }
+
+    @Test("Code and Mermaid block borders use crisp 0.5pt hairline width")
+    func blockBorderHairlineMetric() {
+        #expect(HCCodeBlockMetrics.borderLineWidth == 0.5)
+    }
 }
