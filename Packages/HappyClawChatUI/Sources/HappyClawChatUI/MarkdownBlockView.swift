@@ -398,7 +398,7 @@ public struct MarkdownBlockView: View, Equatable {
                     .clipShape(RoundedRectangle(cornerRadius: max(8, palette.cardCornerRadius - 4), style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: max(8, palette.cardCornerRadius - 4), style: .continuous)
-                            .strokeBorder(palette.border.opacity(palette.borderOpacity), lineWidth: 0.7)
+                            .strokeBorder(palette.border.opacity(palette.borderOpacity), lineWidth: HCCodeBlockMetrics.borderLineWidth)
                     )
                 } else {
                     VStack(alignment: .leading, spacing: 6) {
@@ -621,7 +621,7 @@ public struct MarkdownCodeBlockView: View {
                 .fill(palette.codeBackground)
                 .overlay(
                     RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .strokeBorder(palette.border.opacity(palette.borderOpacity), lineWidth: 0.7)
+                        .strokeBorder(palette.border.opacity(palette.borderOpacity), lineWidth: HCCodeBlockMetrics.borderLineWidth)
                 )
         )
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))

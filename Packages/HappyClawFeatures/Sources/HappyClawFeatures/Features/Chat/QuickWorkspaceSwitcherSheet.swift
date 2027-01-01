@@ -39,7 +39,7 @@ struct QuickWorkspaceSwitcherSheet: View {
                 }
             }
             // 半屏（.medium）时系统把搜索框放在底部工具栏，会盖住列表最后一行；固定放在导航栏下方。
-            #if os(iOS)
+            #if canImport(UIKit)
             .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索工作区或会话")
             #else
             .searchable(text: $searchText, prompt: "搜索工作区或会话")
@@ -50,8 +50,8 @@ struct QuickWorkspaceSwitcherSheet: View {
                     await store.loadAllSessionPages()
                 }
             }
-            .navigationTitle("切换工作区与会话")
-            #if os(iOS)
+            .navigationTitle("切换会话")
+            #if canImport(UIKit)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
@@ -116,20 +116,32 @@ struct QuickWorkspaceSwitcherSheet: View {
                                 store.showMoreSessions(in: ws.jid)
                             }
                         } label: {
-                            Label("展开更多会话（剩余 \(remaining) 条）", systemImage: "chevron.down.circle")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(palette.accent)
+                            HStack(spacing: 6) {
+                                Text("还有 \(remaining) 条会话")
+                                    .font(.footnote.weight(.medium))
+                                Spacer()
+                                Image(systemName: "chevron.down")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .foregroundStyle(palette.textSecondary)
                         }
+                        .buttonStyle(.borderless)
                     } else if !isSearching && allSessions.count > AppStore.initialSessionsPerWorkspace {
                         Button {
                             withAnimation(HCMotion.resolve(HCMotion.snappy, reduceMotion: reduceMotion)) {
                                 store.collapseSessionsPage(in: ws.jid)
                             }
                         } label: {
-                            Label("收起至前 \(AppStore.initialSessionsPerWorkspace) 条", systemImage: "chevron.up.circle")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            HStack(spacing: 6) {
+                                Text("收起至前 \(AppStore.initialSessionsPerWorkspace) 条")
+                                    .font(.footnote.weight(.medium))
+                                Spacer()
+                                Image(systemName: "chevron.up")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .foregroundStyle(palette.textSecondary)
                         }
+                        .buttonStyle(.borderless)
                     }
                 }
             }
@@ -182,56 +194,69 @@ struct QuickWorkspaceSwitcherSheet: View {
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(ws.name)，\(sessionCount) 个会话")
             .accessibilityValue(isExpanded ? "已展开" : "已收起")
             .accessibilityAddTraits(.isHeader)
 
-            Spacer()
-
-            if !isProtectedHome {
-                Button {
-                    Task { await store.togglePinWorkspace(ws) }
-                } label: {
-                    Image(systemName: ws.isPinned ? "pin.slash" : "pin")
-                        .font(.caption)
-                        .foregroundStyle(ws.isPinned ? palette.warning : palette.textSecondary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(ws.isPinned ? "取消置顶工作区" : "置顶工作区")
-            }
+            Spacer(minLength: 8)
 
             Button {
                 store.deferredSessionCreationWorkspaceJid = ws.jid
                 dismiss()
             } label: {
                 Image(systemName: "plus")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.accent)
-                    .frame(width: 44, height: 44)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(palette.textSecondary)
+                    .frame(width: 36, height: 44)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
             .accessibilityLabel("在此工作区新建会话")
 
             if !isProtectedHome {
-                Button(role: .destructive) {
-                    workspacePendingDelete = ws
+                Menu {
+                    Button(
+                        ws.isPinned ? "取消置顶工作区" : "置顶工作区",
+                        systemImage: ws.isPinned ? "pin.slash" : "pin"
+                    ) {
+                        Task { await store.togglePinWorkspace(ws) }
+                    }
+                    Divider()
+                    Button("删除工作区", systemImage: "trash", role: .destructive) {
+                        workspacePendingDelete = ws
+                    }
                 } label: {
-                    Image(systemName: "trash")
-                        .font(.caption)
-                        .foregroundStyle(palette.danger)
-                        .frame(width: 44, height: 44)
+                    Image(systemName: "ellipsis")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(palette.textSecondary)
+                        .frame(width: 36, height: 44)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("删除工作区")
+                .hcQuietMenu()
+                .accessibilityLabel("工作区更多操作")
             }
         }
         .textCase(nil)
+        .contextMenu {
+            Button("在此工作区新建会话", systemImage: "plus.bubble") {
+                store.deferredSessionCreationWorkspaceJid = ws.jid
+                dismiss()
+            }
+            if !isProtectedHome {
+                Button(
+                    ws.isPinned ? "取消置顶工作区" : "置顶工作区",
+                    systemImage: ws.isPinned ? "pin.slash" : "pin"
+                ) {
+                    Task { await store.togglePinWorkspace(ws) }
+                }
+                Divider()
+                Button("删除工作区", systemImage: "trash", role: .destructive) {
+                    workspacePendingDelete = ws
+                }
+            }
+        }
     }
 
     private func switcherSessionRow(workspace ws: WorkspaceGroup, session sess: SessionInfo) -> some View {
@@ -241,12 +266,13 @@ struct QuickWorkspaceSwitcherSheet: View {
             dismiss()
             scene.openSessionFromUserAction(workspaceJid: ws.jid, sessionId: sess.id, switchToChat: true)
         } label: {
-            HStack(spacing: 10) {
-                Image(systemName: sess.isPinned ? "pin.fill" : "bubble.left")
-                    .font(.caption)
-                    .foregroundStyle(sess.isPinned ? palette.warning : (isSelected ? palette.accent : palette.textSecondary))
-                    .hcSymbolReplace()
-                    .hcSymbolBounce(value: sess.isPinned)
+            HStack(spacing: 8) {
+                if sess.isPinned {
+                    Image(systemName: "pin.fill")
+                        .hcScaledFont(size: 10, weight: .semibold)
+                        .foregroundStyle(palette.warning)
+                        .hcSymbolBounce(value: sess.isPinned)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(sess.name)
                         .font(.subheadline.weight(isSelected ? .semibold : .regular))
@@ -254,17 +280,17 @@ struct QuickWorkspaceSwitcherSheet: View {
                         .lineLimit(1)
                     if let draft {
                         Text("[草稿] \(draft)")
-                            .font(.caption2)
+                            .font(.caption)
                             .foregroundStyle(palette.accent)
                             .lineLimit(1)
                     } else if let preview = sess.lastMessagePreview, !preview.isEmpty {
                         Text(InlineMarkdown.plainPreview(preview))
-                            .font(.caption2)
-                            .foregroundStyle(palette.textSecondary)
+                            .font(.caption)
+                            .foregroundStyle(palette.textMuted)
                             .lineLimit(1)
                     }
                 }
-                Spacer()
+                Spacer(minLength: 8)
                 if store.isSessionRunning(workspaceJid: ws.jid, sessionId: sess.id) {
                     Circle()
                         .fill(palette.success)

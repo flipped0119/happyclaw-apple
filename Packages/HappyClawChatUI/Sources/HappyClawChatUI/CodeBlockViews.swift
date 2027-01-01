@@ -27,7 +27,7 @@ public struct HCCodeBlockHeader<Accessory: View>: View {
     public var body: some View {
         VStack(spacing: 0) {
             bar
-            Divider().overlay(palette.border.opacity(0.6))
+            Divider().overlay(palette.border.opacity(0.45))
         }
     }
 
@@ -54,12 +54,12 @@ public struct HCCodeBlockHeader<Accessory: View>: View {
                     Text(copied ? "已复制" : "复制")
                         .font(.caption2.weight(.medium))
                 }
-                .foregroundStyle(copied ? palette.success : palette.textSecondary)
                 .padding(.horizontal, 8)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(HCTactileButtonStyle(.capsule))
+            .buttonStyle(.borderless)
+            .tint(copied ? palette.success : palette.textSecondary)
             .accessibilityLabel(copied ? "代码已复制" : "复制代码块")
         }
         .padding(.horizontal, 12)
@@ -76,6 +76,7 @@ extension HCCodeBlockHeader where Accessory == EmptyView {
 
 public enum HCCodeBlockMetrics {
     public static func cornerRadius(_ palette: HappyClawPalette) -> CGFloat { max(10, palette.cardCornerRadius - 2) }
+    public static let borderLineWidth: CGFloat = 0.5
     public static let padding: CGFloat = 12
     public static let fadeHeight: CGFloat = 56
     /// Gap between a diff's runs (`HCDiffCodeText`), kept where a chunk edge cuts a block.
@@ -240,12 +241,12 @@ public struct HCCodeFoldButton: View {
                 Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                     .hcScaledFont(size: 10, weight: .bold)
             }
-            .foregroundStyle(compact ? palette.textSecondary : palette.accent)
             .padding(.horizontal, compact ? 8 : HCCodeBlockMetrics.padding)
             .frame(maxWidth: compact ? nil : .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.borderless)
+        .tint(compact ? palette.textSecondary : palette.accent)
         .accessibilityLabel(Self.accessibilityLabel(totalLines: totalLines, isExpanded: isExpanded))
     }
 
@@ -310,7 +311,7 @@ public struct HCCodeBlockBackground: View {
             shape.fill(palette.codeBackground)
             // The same shape stroked past the open edges and clipped there: sides and corners
             // match a whole block's exactly, and no line is drawn where chunks meet.
-            shape.strokeBorder(border, lineWidth: 0.7)
+            shape.strokeBorder(border, lineWidth: HCCodeBlockMetrics.borderLineWidth)
                 .padding(.top, isTop ? 0 : -2)
                 .padding(.bottom, isBottom ? 0 : -2)
                 .clipped()
