@@ -87,10 +87,11 @@ final class HappyClawRegularChromeUITests: XCTestCase {
             let sidebarOverflow = app.buttons.matching(identifier: "TopOverflowBarButtonItem").allElementsBoundByIndex
                 .filter { $0.exists && $0.frame.maxX <= sidebarEdge + 1 }
             XCTAssertTrue(sidebarOverflow.isEmpty, "\(tag)：侧栏顶栏没有系统溢出菜单")
-            XCTAssertTrue(app.buttons["section-bar-chat"].exists, "\(tag)：统一侧栏包含对话入口")
-            XCTAssertTrue(app.buttons["section-bar-agents"].exists, "\(tag)：统一侧栏包含智能体入口")
-            XCTAssertTrue(app.buttons["section-bar-automations"].exists, "\(tag)：统一侧栏包含自动化与工作项入口")
-            XCTAssertTrue(app.buttons["section-bar-platform"].exists, "\(tag)：统一侧栏底部包含账号与设置入口")
+            XCTAssertFalse(app.buttons["section-bar-chat"].exists, "\(tag)：统一侧栏顶部不再堆砌 4 大行入口")
+            XCTAssertFalse(app.buttons["section-bar-agents"].exists, "\(tag)：智能体已收敛至底部单一原生菜单")
+            XCTAssertFalse(app.buttons["section-bar-automations"].exists, "\(tag)：自动化与工作项已收敛至底部单一原生菜单")
+            XCTAssertTrue(app.buttons["section-bar-platform"].exists, "\(tag)：统一侧栏底部包含原生账号与设置按钮")
+            XCTAssertTrue(app.buttons["sidebar-workspace-menu"].exists, "\(tag)：统一侧栏底部包含唯一原生菜单按钮")
             XCTAssertFalse(app.otherElements["collapsed-leading-section-rail"].exists, "\(tag)：展开侧栏时互斥隐藏 56pt 折叠图标轨")
         }
 
@@ -122,12 +123,18 @@ final class HappyClawRegularChromeUITests: XCTestCase {
         checkRegularChrome(app, "\(tag) 对话")
 
         if asserts {
-            // The conversation list's filter survives a trip through another section.
+            // The conversation list's filter survives a trip through another section via the single native Menu.
             let waiting = app.buttons["chat-list-filter-waiting"]
             if waiting.waitForExistence(timeout: 4), waiting.isHittable {
                 waiting.tap()
-                app.buttons["section-bar-automations"].tap()
-                app.buttons["section-bar-chat"].tap()
+                XCTAssertTrue(
+                    app.selectUnifiedSidebarMenuItem(identifier: "sidebar-menu-automations", label: "自动化与工作项"),
+                    "\(tag)：应能通过单一菜单切到自动化与工作项"
+                )
+                XCTAssertTrue(
+                    app.selectUnifiedSidebarMenuItem(identifier: "sidebar-menu-chat", label: "返回对话"),
+                    "\(tag)：应能通过单一菜单返回对话"
+                )
                 // The sidebar stays mounted and keeps the waiting filter applied.
                 let back = app.buttons["chat-list-filter-waiting"]
                 XCTAssertTrue(back.waitForExistence(timeout: 6))
@@ -135,12 +142,21 @@ final class HappyClawRegularChromeUITests: XCTestCase {
                 back.tap() // back to 全部 for the rest of the run
                 app.buttons["chat-list-filter-all"].firstMatch.tap()
             }
-            // Switching to Agents and Automations keeps the unified sidebar with single NavigationSplitView.
-            app.buttons["section-bar-agents"].tap()
+            // Switching to Agents and Automations via the single native Menu keeps the unified sidebar.
+            XCTAssertTrue(
+                app.selectUnifiedSidebarMenuItem(identifier: "sidebar-menu-agents", label: "智能体"),
+                "\(tag)：应能通过单一菜单切到智能体"
+            )
             checkRegularChrome(app, "\(tag) 智能体")
-            app.buttons["section-bar-automations"].tap()
+            XCTAssertTrue(
+                app.selectUnifiedSidebarMenuItem(identifier: "sidebar-menu-automations", label: "自动化与工作项"),
+                "\(tag)：应能通过单一菜单切到自动化与工作项"
+            )
             checkRegularChrome(app, "\(tag) 自动化")
-            app.buttons["section-bar-chat"].tap()
+            XCTAssertTrue(
+                app.selectUnifiedSidebarMenuItem(identifier: "sidebar-menu-chat", label: "返回对话"),
+                "\(tag)：应能通过单一菜单返回对话"
+            )
 
             // Settings opens as a native large Sheet over the live conversation and closes cleanly back to Chat.
             app.buttons["section-bar-platform"].tap()
@@ -163,8 +179,8 @@ final class HappyClawRegularChromeUITests: XCTestCase {
         if UIDevice.current.userInterfaceIdiom != .pad {
             // Compact iPhone: bottom tab bar and centred title stay as they were.
             let app = launch()
-            let back = app.navigationBars.buttons.element(boundBy: 0)
-            if back.waitForExistence(timeout: 10), !app.collectionViews["sidebar-list"].exists { back.tap() }
+            let back = app.waitForChatBackButton(timeout: 10)
+            if back.exists, !app.collectionViews["sidebar-list"].exists { back.tap() }
             XCTAssertTrue(app.descendants(matching: .any)["chat-list-scope-menu"].waitForExistence(timeout: 10))
             snapshot("iphone-1-list")
             if asserts {

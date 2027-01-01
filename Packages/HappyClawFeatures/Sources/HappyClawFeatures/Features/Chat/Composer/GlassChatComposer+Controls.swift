@@ -42,20 +42,19 @@ extension GlassChatComposer {
                     }
                 }
             } label: {
-                // Borderless, so model and effort read as one quiet label ("Opus 5.5 · 高"), as in persona.
                 HStack(spacing: 3) {
-                    Text("· \(ModelEffortLabels.display(for: currentEffort))")
-                        .font(.subheadline.weight(.medium))
+                    Text(ModelEffortLabels.display(for: currentEffort))
+                        .font(.footnote.weight(.medium))
                         .foregroundStyle(palette.textSecondary)
                         .fixedSize(horizontal: true, vertical: false)
                     Image(systemName: "chevron.down")
                         .hcScaledFont(size: 9, weight: .semibold)
                         .foregroundStyle(palette.textMuted)
                 }
-                .frame(minHeight: HCComposerHitTarget.minimum)
-                .contentShape(Rectangle())
             }
-            .hcQuietMenu()
+            .menuIndicator(.hidden)
+            .hcNativeChipButtonStyle(selected: false)
+            .frame(minHeight: HCComposerHitTarget.minimum)
             .accessibilityLabel("切换思考强度：\(ModelEffortLabels.display(for: currentEffort))")
         } else {
             Text("· \(ModelEffortLabels.display(for: currentEffort))")
@@ -158,21 +157,15 @@ extension GlassChatComposer {
                         .controlSize(.small)
                 } else {
                     Image(systemName: "plus")
-                        .hcScaledFont(size: 23, weight: .regular)
-                        .foregroundStyle(palette.textPrimary.opacity(0.78))
+                        .hcScaledFont(size: 18, weight: .medium)
+                        .foregroundStyle(palette.textPrimary)
                 }
             }
-            // persona: a filled well only at rest (the capsule); the open card's + is a bare icon.
-            .frame(width: HCComposerMetrics.well, height: HCComposerMetrics.well)
-            .background(
-                Circle()
-                    .fill(palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
-                    .opacity(plusHasWell ? 1 : 0)
-            )
-            .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
-            .contentShape(Circle())
+            .frame(width: 22, height: 22)
         }
-        .hcQuietMenu()
+        .menuIndicator(.hidden)
+        .hcNativeGlassButtonStyle(prominent: false, shape: .circle)
+        .frame(minWidth: HCComposerHitTarget.minimum, minHeight: HCComposerHitTarget.minimum)
         .accessibilityLabel("添加文件、图片或浏览工作目录")
     }
 

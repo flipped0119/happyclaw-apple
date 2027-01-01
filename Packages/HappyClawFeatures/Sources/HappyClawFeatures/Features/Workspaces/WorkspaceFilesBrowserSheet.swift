@@ -264,10 +264,11 @@ struct WorkspaceFilesBrowserSheet: View {
                 } label: {
                     Image(systemName: "doc.on.doc")
                         .font(.caption)
-                        .foregroundStyle(palette.textSecondary)
-                        .frame(width: 28, height: 28)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.circle)
+                .controlSize(.small)
+                .tint(palette.textSecondary)
                 .accessibilityLabel("复制工作目录路径")
             }
 
@@ -284,12 +285,11 @@ struct WorkspaceFilesBrowserSheet: View {
                 } label: {
                     Label("在宿主机打开", systemImage: "arrow.up.forward.app")
                         .font(.caption2.weight(.medium))
-                        .foregroundStyle(palette.accent)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(Capsule().fill(palette.accentSoft))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+                .tint(palette.accent)
             }
         }
         .padding(.horizontal, 16)
@@ -317,15 +317,8 @@ struct WorkspaceFilesBrowserSheet: View {
                         } label: {
                             Text(seg.title)
                                 .font(.caption.weight(isCurrent ? .semibold : .regular))
-                                .foregroundStyle(isCurrent ? palette.textPrimary : palette.textSecondary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(
-                                    Capsule()
-                                        .fill(isCurrent ? palette.surface : Color.clear)
-                                )
                         }
-                        .buttonStyle(.plain)
+                        .hcNativeChipButtonStyle(selected: isCurrent)
                     }
                 }
                 .padding(.horizontal, 14)

@@ -200,10 +200,11 @@ final class HCCompactFloatingController {
 }
 
 #if canImport(UIKit)
-// MARK: - Top-Left Minimalist Liquid Glass Capsule
+// MARK: - Top-Left Minimalist Liquid Glass Cluster
 
-/// Compact top-left Liquid Glass capsule holding Back + Context Usage Ring + `•••` More menu.
-/// Sized strictly to its intrinsic width so trailing space stays 100% pass-through.
+/// Compact top-left native Liquid Glass cluster holding Back + Context Usage Ring + `•••` More menu.
+/// Uses `GlassEffectContainer` (`HCGlassEffectGroup`) with genuine native circular `.glass` buttons
+/// so trailing space stays 100% pass-through and every button gets real iOS 26/27 spring physics.
 struct ChatCompactTopCapsule: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.hcPalette) private var palette
@@ -211,45 +212,38 @@ struct ChatCompactTopCapsule: View {
     let onToggleInspector: () -> Void
     let onOpenInspectorFromMenu: () -> Void
 
-    private var strokeColor: Color {
-        palette.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08)
-    }
-
     var body: some View {
-        HStack(spacing: 0) {
-            Button {
-                HCHaptics.light()
-                dismiss()
-            } label: {
-                Image(systemName: "chevron.backward")
-                    .hcScaledFont(size: 16, weight: .semibold)
-                    .foregroundStyle(palette.textPrimary)
-                    .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
-                    .contentShape(Rectangle())
+        HCGlassEffectGroup(spacing: 8) {
+            HStack(spacing: 6) {
+                Button {
+                    HCHaptics.light()
+                    dismiss()
+                } label: {
+                    Image(systemName: "chevron.backward")
+                        .hcScaledFont(size: 16, weight: .semibold)
+                        .foregroundStyle(palette.textPrimary)
+                        .frame(width: 30, height: 30)
+                }
+                .hcNativeGlassButtonStyle(prominent: false, shape: .circle)
+                .accessibilityLabel("返回会话列表")
+                .accessibilityIdentifier("compact-floating-back")
+
+                ChatCompactContextRingButton(onOpenInspector: onToggleInspector)
+
+                ChatMoreActionsMenu(
+                    onToggleSearch: onToggleSearch,
+                    onOpenInspector: onOpenInspectorFromMenu,
+                    compactStyle: true
+                )
+                .accessibilityIdentifier("compact-floating-more")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("返回会话列表")
-            .accessibilityIdentifier("compact-floating-back")
-
-            ChatCompactContextRingButton(onOpenInspector: onToggleInspector)
-
-            ChatMoreActionsMenu(
-                onToggleSearch: onToggleSearch,
-                onOpenInspector: onOpenInspectorFromMenu,
-                compactStyle: true
-            )
-            .accessibilityIdentifier("compact-floating-more")
         }
-        .padding(.horizontal, 2)
-        .frame(minHeight: HCComposerHitTarget.minimum)
-        .hcLiquidGlass(in: Capsule(), interactive: false)
-        .overlay(Capsule().strokeBorder(strokeColor, lineWidth: 0.75))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("compact-floating-top-capsule")
     }
 }
 
-/// Isolated leaf reader for session context usage and connection state inside the top-left capsule.
+/// Isolated leaf reader for session context usage and connection state inside the top-left cluster.
 private struct ChatCompactContextRingButton: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
@@ -292,7 +286,7 @@ private struct ChatCompactContextRingButton: View {
                     let progress = CompactContextRingTone.progress(usedPercent: usedPercent)
                     Circle()
                         .stroke(palette.textPrimary.opacity(0.16), lineWidth: 2.2)
-                        .padding(3)
+                        .padding(1)
                     Circle()
                         .trim(from: 0, to: progress)
                         .stroke(
@@ -300,19 +294,19 @@ private struct ChatCompactContextRingButton: View {
                             style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
                         )
                         .rotationEffect(.degrees(-90))
-                        .padding(3)
+                        .padding(1)
                     Text("\(usedPercent)")
                         .hcFont(.micro, weight: .bold)
                         .monospacedDigit()
                         .foregroundStyle(textColor(for: tone))
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
-                        .padding(.horizontal, 4)
+                        .padding(.horizontal, 2)
                 } else {
                     if isRunning {
                         Circle()
                             .stroke(palette.accent.opacity(0.55), lineWidth: 1.8)
-                            .padding(3)
+                            .padding(1)
                     }
                     Image(systemName: "info.circle")
                         .hcScaledFont(size: 16, weight: .medium)
@@ -320,11 +314,13 @@ private struct ChatCompactContextRingButton: View {
                 }
             }
             .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-            .frame(width: 34, height: 34)
-            .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
-            .contentShape(Rectangle())
+            .frame(width: 30, height: 30)
         }
-        .buttonStyle(.plain)
+        .hcNativeGlassButtonStyle(
+            prominent: false,
+            tint: !isConnected ? palette.warning : (isRunning ? palette.accent : nil),
+            shape: .circle
+        )
         .accessibilityLabel(accessibilityText(isConnected: isConnected, usedPercent: usedPercent))
         .accessibilityIdentifier("compact-floating-context")
     }
@@ -340,12 +336,12 @@ private struct ChatCompactContextRingButton: View {
     }
 }
 
-// MARK: - Bottom-Right Minimalist Floating Capsule + Optional Stop + Independent ↓ Scroll Button
+// MARK: - Bottom-Right Minimalist Floating Native Glass Cluster + Optional Stop + Independent ↓ Scroll Button
 
 /// Compact bottom-right floating action cluster (STRICTLY NO voice or phone buttons).
-/// Contains only:
-/// - Optional danger `Stop` button while generating
-/// - Floating Liquid Glass capsule with Attachment `+` and Compose expand icon
+/// Contains only native Liquid Glass circular buttons inside a shared `GlassEffectContainer`:
+/// - Optional danger `Stop` glass orb while generating
+/// - Attachment `+` menu and Compose expand button
 /// - Independent circular `↓` scroll-to-bottom button when scrolled up
 struct ChatCompactBottomCluster: View {
     @Environment(SceneSession.self) private var scene
@@ -357,10 +353,6 @@ struct ChatCompactBottomCluster: View {
     let onStop: () -> Void
     let onAttachAction: (CompactAttachAction) -> Void
     let onExpand: () -> Void
-
-    private var strokeColor: Color {
-        palette.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08)
-    }
 
     var body: some View {
         let isRunning = scene.isActiveSessionRunning
@@ -384,25 +376,25 @@ struct ChatCompactBottomCluster: View {
                             } else {
                                 Image(systemName: "stop.fill")
                                     .hcScaledFont(size: 13, weight: .bold)
-                                    .foregroundStyle(palette.danger)
                             }
                         }
-                        .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
-                        .contentShape(Circle())
+                        .frame(width: 30, height: 30)
                     }
-                    .buttonStyle(.plain)
+                    .hcNativeGlassButtonStyle(
+                        prominent: !isStopping,
+                        tint: isStopping ? palette.warning : palette.danger,
+                        shape: .circle
+                    )
                     .disabled(isStopping)
-                    .hcLiquidGlass(in: Circle(), interactive: true, tinted: false)
-                    .overlay(Circle().strokeBorder(palette.danger.opacity(0.32), lineWidth: 0.9))
                     .hcGlassMorphID("compact-stop", in: glassNS)
                     .transition(.scale(scale: 0.85).combined(with: .opacity))
                     .accessibilityLabel(isStopping ? "正在停止生成" : "停止生成")
                     .accessibilityIdentifier("compact-floating-stop")
                 }
 
-                // Pure floating pill: strictly Attachment `+` menu and Compose expand icon.
+                // Pure floating native glass cluster: strictly Attachment `+` menu and Compose expand button.
                 // Voice and phone controls are strictly excluded (FLP-463).
-                HStack(spacing: 0) {
+                HStack(spacing: 6) {
                     Menu {
                         if scene.selectedWorkspace != nil {
                             Button {
@@ -438,10 +430,10 @@ struct ChatCompactBottomCluster: View {
                         Image(systemName: "plus")
                             .hcScaledFont(size: 18, weight: .medium)
                             .foregroundStyle(palette.textPrimary)
-                            .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
-                            .contentShape(Rectangle())
+                            .frame(width: 30, height: 30)
                     }
-                    .hcQuietMenu()
+                    .menuIndicator(.hidden)
+                    .hcNativeGlassButtonStyle(prominent: false, shape: .circle)
                     .accessibilityLabel("添加附件")
                     .accessibilityIdentifier("compact-floating-attach")
 
@@ -449,39 +441,32 @@ struct ChatCompactBottomCluster: View {
                         HCHaptics.light()
                         onExpand()
                     } label: {
-                        ZStack(alignment: .topTrailing) {
-                            Image(systemName: "square.and.pencil")
-                                .hcScaledFont(size: 16, weight: .semibold)
-                                .foregroundStyle(isRunning ? palette.accent : palette.textPrimary)
-                                .frame(width: 36, height: 36)
-                                .background(
-                                    Circle()
-                                        .fill(isRunning ? palette.accent.opacity(palette.isDark ? 0.22 : 0.14) : Color.clear)
-                                )
-                                .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
-                                .contentShape(Rectangle())
-
-                            if queuedCount > 0 {
-                                Text("\(queuedCount)")
-                                    .hcFont(.micro, weight: .bold)
-                                    .monospacedDigit()
-                                    .foregroundStyle(palette.onAccent)
-                                    .padding(.horizontal, 4)
-                                    .frame(minWidth: 16, minHeight: 16)
-                                    .background(palette.accent, in: Capsule())
-                                    .offset(x: -2, y: 2)
-                                    .allowsHitTesting(false)
-                            }
+                        Image(systemName: "square.and.pencil")
+                            .hcScaledFont(size: 16, weight: .semibold)
+                            .foregroundStyle(isRunning ? palette.onAccent : palette.textPrimary)
+                            .frame(width: 30, height: 30)
+                    }
+                    .hcNativeGlassButtonStyle(
+                        prominent: isRunning,
+                        tint: isRunning ? palette.accent : nil,
+                        shape: .circle
+                    )
+                    .overlay(alignment: .topTrailing) {
+                        if queuedCount > 0 {
+                            Text("\(queuedCount)")
+                                .hcFont(.micro, weight: .bold)
+                                .monospacedDigit()
+                                .foregroundStyle(palette.onAccent)
+                                .padding(.horizontal, 4)
+                                .frame(minWidth: 16, minHeight: 16)
+                                .background(palette.accent, in: Capsule())
+                                .offset(x: 2, y: -2)
+                                .allowsHitTesting(false)
                         }
                     }
-                    .buttonStyle(.plain)
                     .accessibilityLabel(isRunning ? "展开输入框追问或插队" : "展开输入框撰写消息")
                     .accessibilityIdentifier("compact-floating-compose")
                 }
-                .padding(.horizontal, 2)
-                .frame(minHeight: HCComposerHitTarget.minimum)
-                .hcLiquidGlass(in: Capsule(), interactive: false)
-                .overlay(Capsule().strokeBorder(strokeColor, lineWidth: 0.75))
                 .hcGlassMorphID("compact-pill", in: glassNS)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("compact-floating-composer-capsule")
@@ -490,33 +475,35 @@ struct ChatCompactBottomCluster: View {
                     Button {
                         scroll.perform(.followBottom)
                     } label: {
-                        ZStack(alignment: .topTrailing) {
-                            Image(systemName: "arrow.down")
-                                .hcScaledFont(size: 15, weight: .bold)
-                                .foregroundStyle(palette.textPrimary)
-                                .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
-                                .contentShape(Circle())
-
-                            if scroll.unseenCount > 0 {
-                                Text(scroll.unseenCount > 99 ? "99+" : "\(scroll.unseenCount)")
-                                    .font(Font.hc(.micro, weight: .bold).monospacedDigit())
-                                    .contentTransition(.numericText())
-                                    .foregroundStyle(palette.onAccent)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1.5)
-                                    .background(Capsule().fill(palette.accent))
-                                    .offset(x: 4, y: -4)
-                            } else if scroll.hasUnseenBottomContent {
-                                Circle()
-                                    .fill(palette.accent)
-                                    .frame(width: 9, height: 9)
-                                    .offset(x: -4, y: 4)
-                            }
+                        Image(systemName: "arrow.down")
+                            .hcScaledFont(size: 15, weight: .bold)
+                            .foregroundStyle(palette.textPrimary)
+                            .frame(width: 30, height: 30)
+                    }
+                    .hcNativeGlassButtonStyle(
+                        prominent: false,
+                        tint: (scroll.hasUnseenBottomContent || scroll.unseenCount > 0) ? palette.accent : nil,
+                        shape: .circle
+                    )
+                    .overlay(alignment: .topTrailing) {
+                        if scroll.unseenCount > 0 {
+                            Text(scroll.unseenCount > 99 ? "99+" : "\(scroll.unseenCount)")
+                                .font(Font.hc(.micro, weight: .bold).monospacedDigit())
+                                .contentTransition(.numericText())
+                                .foregroundStyle(palette.onAccent)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(palette.accent))
+                                .offset(x: 4, y: -4)
+                                .allowsHitTesting(false)
+                        } else if scroll.hasUnseenBottomContent {
+                            Circle()
+                                .fill(palette.accent)
+                                .frame(width: 9, height: 9)
+                                .offset(x: -2, y: 2)
+                                .allowsHitTesting(false)
                         }
                     }
-                    .buttonStyle(.plain)
-                    .hcLiquidGlass(in: Circle(), interactive: true, tinted: scroll.hasUnseenBottomContent || scroll.unseenCount > 0)
-                    .overlay(Circle().strokeBorder(strokeColor, lineWidth: 0.75))
                     .hcGlassMorphID("compact-scroll-bottom", in: glassNS)
                     .transition(.scale(scale: 0.85).combined(with: .opacity))
                     .accessibilityLabel(scroll.unseenCount > 0 ? "有 \(scroll.unseenCount) 条新消息，点击回到底部" : "快速回到底部最新消息")

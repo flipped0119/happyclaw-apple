@@ -80,4 +80,24 @@ extension XCUIApplication {
             _ = descendants(matching: .any).matching(inputPredicate).firstMatch.waitForExistence(timeout: timeout)
         }
     }
+
+    /// Opens the single native sidebar section `Menu` (`sidebar-workspace-menu`) and taps the item
+    /// matching `identifier` or `label`.
+    @MainActor
+    @discardableResult
+    func selectUnifiedSidebarMenuItem(
+        identifier: String,
+        label: String,
+        timeout: TimeInterval = 5
+    ) -> Bool {
+        let menuTrigger = buttons["sidebar-workspace-menu"].firstMatch
+        guard menuTrigger.waitForExistence(timeout: timeout) else { return false }
+        menuTrigger.tap()
+        let item = buttons.matching(
+            NSPredicate(format: "identifier == %@ OR label == %@", identifier, label)
+        ).firstMatch
+        guard item.waitForExistence(timeout: timeout) else { return false }
+        item.tap()
+        return true
+    }
 }

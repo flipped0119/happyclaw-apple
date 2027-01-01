@@ -340,32 +340,12 @@ private struct HCConcentricPaperCardModifier<S: Shape>: ViewModifier {
 }
 
 private struct HCGlassPillToggleModifier: ViewModifier {
-    @Environment(\.hcPalette) private var palette
     let isActive: Bool
 
     func body(content: Content) -> some View {
         content
             .font(.caption.weight(.medium))
-            .foregroundStyle(isActive ? palette.accent : palette.textSecondary)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 6)
-            .background(
-                Capsule()
-                    .fill(
-                        isActive
-                            ? palette.accent.opacity(palette.isDark ? 0.22 : 0.13)
-                            : (palette.isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.045))
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(
-                                isActive
-                                    ? palette.accent.opacity(palette.isDark ? 0.48 : 0.34)
-                                    : (palette.isDark ? Color.white.opacity(0.14) : palette.border.opacity(0.8)),
-                                lineWidth: 0.75
-                            )
-                    )
-            )
+            .hcNativeChipButtonStyle(selected: isActive)
     }
 }
 

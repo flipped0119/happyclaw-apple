@@ -101,36 +101,14 @@ public struct HCGlassCircleButton: View {
     }
 
     public var body: some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, macOS 26.0, *) {
-            Button(action: action) {
-                Image(systemName: systemImage)
-                    .hcScaledFont(size: 16, weight: .semibold)
-                    .foregroundStyle(tint ?? palette.textPrimary)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
-            .accessibilityLabel(accessibilityLabel)
-        } else {
-            legacyButton
-        }
-        #else
-        legacyButton
-        #endif
-    }
-
-    private var legacyButton: some View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .hcScaledFont(size: 16, weight: .semibold)
                 .foregroundStyle(tint ?? palette.textPrimary)
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
+                .frame(width: 24, height: 24)
         }
-        .buttonStyle(.plain)
-        .hcLiquidGlass(in: Circle(), interactive: true)
+        .hcNativeGlassButtonStyle(prominent: false, tint: tint, shape: .circle)
+        .frame(minWidth: 44, minHeight: 44)
         .accessibilityLabel(accessibilityLabel)
     }
 }
@@ -248,16 +226,11 @@ public struct HCEmptyStateView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 280)
             if let actionTitle, let action {
-                Button(action: action) {
-                    Text(actionTitle)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(palette.onAccent)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 10)
-                        .background(Capsule().fill(palette.accent))
-                }
-                .buttonStyle(.plain)
-                .padding(.top, 4)
+                Button(actionTitle, action: action)
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .tint(palette.accent)
+                    .padding(.top, 4)
             }
         }
         .padding(28)

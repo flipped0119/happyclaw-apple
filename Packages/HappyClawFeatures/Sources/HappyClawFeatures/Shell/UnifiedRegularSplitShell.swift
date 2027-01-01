@@ -125,9 +125,12 @@ struct UnifiedRegularSplitShell: View {
                 )
                 .environment(\.hcIsSidebarVisible, !showsCollapsedRail)
                 .hcSafeAreaBar(edge: .bottom, spacing: 0) {
-                    UnifiedSidebarFooterRow {
-                        scene.settingsSheetPresented = true
-                    }
+                    UnifiedSidebarFooterRow(
+                        activeSection: activeDetailSection,
+                        onSelectSection: { selectDetailSection($0) },
+                        onOpenInbox: { scene.openInbox() },
+                        onOpenSettings: { scene.settingsSheetPresented = true }
+                    )
                 }
                 .navigationSplitViewColumnWidth(
                     min: layoutMetrics.sidebarWidth.min,

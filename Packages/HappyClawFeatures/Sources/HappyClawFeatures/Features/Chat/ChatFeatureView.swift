@@ -301,11 +301,17 @@ struct ChatFeatureView: View {
             view
                 .hcToolbar(plainGlyphsOnMac: true) { chatToolbar27 }
                 .hcToolbarMinimizationBehavior(minimizationPolicy)
+        } else if #available(iOS 26.0, macOS 26.0, *) {
+            view.hcToolbar(plainGlyphsOnMac: true) { chatToolbar26 }
         } else {
             view.hcToolbar(plainGlyphsOnMac: true) { chatToolbarLegacy }
         }
         #else
-        view.hcToolbar(plainGlyphsOnMac: true) { chatToolbarLegacy }
+        if #available(iOS 26.0, macOS 26.0, *) {
+            view.hcToolbar(plainGlyphsOnMac: true) { chatToolbar26 }
+        } else {
+            view.hcToolbar(plainGlyphsOnMac: true) { chatToolbarLegacy }
+        }
         #endif
     }
 
@@ -318,6 +324,7 @@ struct ChatFeatureView: View {
             ChatTitleCapsule()
         }
         .contentMarginsRemoved()
+        .sharedBackgroundVisibility(.hidden)
         .visibilityPriority(.high)
         #endif
 
@@ -342,6 +349,27 @@ struct ChatFeatureView: View {
         .visibilityPriority(.high)
     }
     #endif
+
+    @available(iOS 26.0, macOS 26.0, *)
+    @ToolbarContentBuilder
+    private var chatToolbar26: some ToolbarContent {
+        #if canImport(UIKit)
+        ToolbarItem(placement: .principal) {
+            ChatTitleCapsule()
+        }
+        .sharedBackgroundVisibility(.hidden)
+        #endif
+
+        ToolbarItemGroup(placement: .primaryAction) {
+            if scene.selectedWorkspace != nil {
+                chatFilesToolbarButton
+            }
+            if scene.activeSessionKey != nil {
+                inspectorToolbarButton()
+            }
+            chatMoreActionsToolbarMenu
+        }
+    }
 
     @ToolbarContentBuilder
     private var chatToolbarLegacy: some ToolbarContent {
@@ -550,16 +578,29 @@ struct ChatMoreActionsMenu: View {
                 Image(systemName: "ellipsis")
                     .hcScaledFont(size: 16, weight: .semibold)
                     .foregroundStyle(palette.textPrimary)
-                    .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
-                    .contentShape(Rectangle())
+                    .frame(width: 30, height: 30)
             } else {
                 Image(systemName: "ellipsis.circle")
                     .foregroundStyle(palette.textPrimary)
             }
         }
-        .hcQuietMenu()
+        .modifier(ChatMoreActionsMenuStyle(compactStyle: compactStyle))
         .help("更多会话操作")
         .accessibilityLabel("更多会话操作")
+    }
+}
+
+private struct ChatMoreActionsMenuStyle: ViewModifier {
+    let compactStyle: Bool
+
+    func body(content: Content) -> some View {
+        if compactStyle {
+            content
+                .menuIndicator(.hidden)
+                .hcNativeGlassButtonStyle(prominent: false, shape: .circle)
+        } else {
+            content.hcQuietMenu()
+        }
     }
 }
 

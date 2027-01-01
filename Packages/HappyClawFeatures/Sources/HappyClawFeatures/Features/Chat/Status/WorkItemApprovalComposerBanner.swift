@@ -165,13 +165,11 @@ struct WorkItemApprovalComposerBanner: View {
                         Image(systemName: "chevron.right")
                             .hcFont(.micro, weight: .semibold)
                     }
-                    .foregroundStyle(palette.accent)
-                    .padding(.horizontal, 6)
-                    .frame(minHeight: HCComposerHitTarget.minimum)
-                    .contentShape(Rectangle())
                 }
-                .padding(.vertical, -8)
-                .buttonStyle(.plain)
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .controlSize(.mini)
+                .tint(palette.accent)
                 .accessibilityLabel("查看工作项「\(item.title)」详情")
                 .accessibilityIdentifier("work-item-approval-detail-button")
             }

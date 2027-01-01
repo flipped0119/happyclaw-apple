@@ -74,25 +74,28 @@ struct ChatErrorBanner: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.caption.weight(.semibold))
-                        .frame(width: 32, height: 32)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
+                .frame(minWidth: 32, minHeight: 32)
                 .accessibilityLabel("关闭错误提示")
             }
-            HStack(spacing: 16) {
+            HStack(spacing: 12) {
                 Button("重试") {
                     store.chatError = nil
                     Task { await store.reconnectChat() }
                 }
-                .font(.caption.weight(.semibold))
-                .frame(minHeight: 32)
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+                .tint(palette.danger)
                 if store.hasUnrecoverableOutboxError {
                     Button("丢弃无法恢复的待发消息", role: .destructive) {
                         store.discardUnrecoverableOutbox()
                     }
-                    .font(.caption.weight(.semibold))
-                    .frame(minHeight: 32)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .tint(palette.danger)
                 }
             }
         }

@@ -13,9 +13,9 @@ extension GlassChatComposer {
         let isCompactModel = layout.isCompactModelControl
         let fullModelLabel = activeModelLabel
         let compactModelLabel = HCModelDisplayNamePolicy.compactCandidate(for: fullModelLabel)
-        let modelInkColor = palette.isDark ? palette.textPrimary.opacity(0.92) : palette.textSecondary
-        let modelFont = (isCompactModel ? Font.caption : Font.subheadline).weight(.medium)
-        // Quiet borderless model selector; adaptively switches to compact display names on narrow
+        let modelInkColor = palette.isDark ? palette.textPrimary.opacity(0.92) : palette.textPrimary
+        let modelFont = (isCompactModel ? Font.caption : Font.footnote).weight(.medium)
+        // Native bordered capsule model selector; adaptively switches to compact display names on narrow
         // screens via single-pass `HCFirstFittingLabel` while VoiceOver always announces the full name.
         Button {
             HCHaptics.light()
@@ -37,12 +37,10 @@ extension GlassChatComposer {
                     .foregroundStyle(palette.isDark ? palette.textSecondary : palette.textMuted)
                     .fixedSize()
             }
-            .padding(.horizontal, isCompactModel ? 4 : 6)
             .frame(maxWidth: isCompactModel ? 112 : nil, alignment: .leading)
-            .frame(minHeight: HCComposerHitTarget.minimum)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .hcNativeChipButtonStyle(selected: false)
+        .frame(minHeight: HCComposerHitTarget.minimum)
         .layoutPriority(isCompactModel ? 0 : 1)
         .accessibilityLabel("选择模型：\(fullModelLabel)")
         .accessibilityIdentifier("chat-model-selector")
@@ -66,23 +64,24 @@ extension GlassChatComposer {
         let showStop = layout.stopButtonStyle != .hidden
         let showSend = canSend || (HCPlatform.isMac && !(streaming || stopping))
 
-        return HStack(spacing: 0) {
-            // Follow-up mode while a reply runs: one labelled capsule that toggles 排队 ⇄ 插队
-            // (was an unlabeled 30pt glyph behind a menu).
-            if streaming || scene.composerFollowUpMode == .steer {
-                followUpModeToggle
-                    .transition(.hcComposerSwap(reduceMotion: reduceMotion))
-            }
-
-            // Primary & secondary run/send actions with explicit anti-mistap gap when both appear.
-            // Idle voice/phone controls are intentionally omitted (FLP-463); when Shortcuts `.voiceAsk`
-            // activates dictation, `ComposerVoiceStatusBar` exposes Cancel and Stop & Transcribe.
-            HStack(spacing: layout.actionButtonSpacing) {
-                if showStop {
-                    stopActionButton(stopping: stopping, style: layout.stopButtonStyle)
+        return HCGlassEffectGroup(spacing: 6) {
+            HStack(spacing: 4) {
+                // Follow-up mode while a reply runs: one labelled native glass capsule toggling 排队 ⇄ 插队.
+                if streaming || scene.composerFollowUpMode == .steer {
+                    followUpModeToggle
+                        .transition(.hcComposerSwap(reduceMotion: reduceMotion))
                 }
-                if showSend {
-                    sendActionButton(streaming: streaming, canSend: canSend, glyph: layout.sendButtonGlyph)
+
+                // Primary & secondary run/send actions with explicit anti-mistap gap when both appear.
+                // Idle voice/phone controls are intentionally omitted (FLP-463); when Shortcuts `.voiceAsk`
+                // activates dictation, `ComposerVoiceStatusBar` exposes Cancel and Stop & Transcribe.
+                HStack(spacing: layout.actionButtonSpacing) {
+                    if showStop {
+                        stopActionButton(stopping: stopping, style: layout.stopButtonStyle)
+                    }
+                    if showSend {
+                        sendActionButton(streaming: streaming, canSend: canSend, glyph: layout.sendButtonGlyph)
+                    }
                 }
             }
         }
@@ -103,36 +102,21 @@ extension GlassChatComposer {
                 if stopping {
                     ProgressView()
                         .controlSize(.mini)
-                        .tint(isSecondary ? palette.warning : .white)
+                        .tint(palette.warning)
                 } else {
                     Image(systemName: "stop.fill")
                         .hcScaledFont(size: isSecondary ? 11 : 12, weight: .bold)
-                        .foregroundStyle(
-                            isSecondary
-                                ? palette.textSecondary
-                                : (palette.isDark ? Color.black : Color.white)
-                        )
+                        .foregroundStyle(isSecondary ? palette.textSecondary : palette.danger)
                 }
             }
-            .frame(width: HCComposerMetrics.well, height: HCComposerMetrics.well)
-            .background {
-                if isSecondary {
-                    Circle()
-                        .fill(palette.isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.04))
-                        .overlay(
-                            Circle().strokeBorder(
-                                stopping ? palette.warning.opacity(0.75) : palette.border.opacity(0.95),
-                                lineWidth: 1.25
-                            )
-                        )
-                } else {
-                    Circle().fill(stopping ? palette.warning : palette.textPrimary)
-                }
-            }
-            .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
-            .contentShape(Circle())
+            .frame(width: 22, height: 22)
         }
-        .buttonStyle(HCComposerPressStyle())
+        .hcNativeGlassButtonStyle(
+            prominent: false,
+            tint: stopping ? palette.warning : (isSecondary ? nil : palette.danger),
+            shape: .circle
+        )
+        .frame(minWidth: HCComposerHitTarget.minimum, minHeight: HCComposerHitTarget.minimum)
         .disabled(stopping)
         .transition(.hcComposerSwap(reduceMotion: reduceMotion))
         .accessibilityLabel(stopping ? "正在停止生成" : "停止生成")
@@ -150,23 +134,22 @@ extension GlassChatComposer {
                 if scene.isSending {
                     ProgressView()
                         .controlSize(.small)
-                        .tint(palette.onAccent)
+                        .tint(canSend ? palette.onAccent : palette.textMuted)
                 } else {
                     Image(systemName: glyph.systemImage)
-                        .hcScaledFont(size: glyph == .steerBolt ? 15 : 17, weight: .bold)
+                        .hcScaledFont(size: glyph == .steerBolt ? 14 : 16, weight: .bold)
                         .foregroundStyle(canSend ? palette.onAccent : palette.textMuted)
                         .hcSymbolReplace()
                 }
             }
-            .frame(width: HCComposerMetrics.well, height: HCComposerMetrics.well)
-            .background(
-                Circle()
-                    .fill(canSend ? palette.accent : (palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)))
-            )
-            .frame(width: HCComposerHitTarget.minimum, height: HCComposerHitTarget.minimum)
-            .contentShape(Circle())
+            .frame(width: 22, height: 22)
         }
-        .buttonStyle(HCComposerPressStyle())
+        .hcNativeGlassButtonStyle(
+            prominent: canSend,
+            tint: canSend ? palette.accent : nil,
+            shape: .circle
+        )
+        .frame(minWidth: HCComposerHitTarget.minimum, minHeight: HCComposerHitTarget.minimum)
         .disabled(!canSend || scene.isSending)
         #if canImport(AppKit)
         .help("发送消息（⌘↩）")
