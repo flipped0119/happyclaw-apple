@@ -140,7 +140,7 @@ public enum HCMarkdownProseStyle {
             return false
         case let .paragraph(_, text):
             return !containsNonFormulaImage(in: text)
-        case .heading, .bullet, .numbered, .task, .blockquote, .divider, .math:
+        case .heading, .bullet, .numbered, .task, .blockquote, .alert, .details, .divider, .math:
             return true
         }
     }

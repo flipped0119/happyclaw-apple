@@ -238,8 +238,10 @@ public enum HCImageGalleryPolicy {
             switch block {
             case let .image(_, alt, source):
                 collected.append(MarkdownImageExtractor.Extracted(alt: alt, source: source))
-            case let .blockquote(_, text):
+            case let .blockquote(_, text), let .alert(_, _, text):
                 appendMarkdownImages(from: text, depth: depth + 1, into: &collected)
+            case let .details(_, _, body):
+                appendMarkdownImages(from: body, depth: depth + 1, into: &collected)
             case let .table(_, headers, rows):
                 for header in headers where header.contains("![") {
                     collected.append(contentsOf: MarkdownImageExtractor.extract(from: header).images)

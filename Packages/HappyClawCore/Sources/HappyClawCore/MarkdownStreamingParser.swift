@@ -29,6 +29,18 @@ public final class MarkdownStreamingParser {
         // Byte comparison: `==` treats canonically equivalent text as equal and would skip the parse.
         if content.utf8.elementsEqual(source.utf8) { return latest }
 
+        if MarkdownReader.needsWholeDocumentPreprocess(content) || MarkdownReader.needsWholeDocumentPreprocess(source) {
+            let parsed = MarkdownReader.parseFullSpans(content)
+            spans = parsed.spans
+            lines = parsed.lines
+            source = content
+            latest = spans.map(\.block)
+            latestListDepths = MarkdownReader.listDepths(lines: parsed.lines, spans: spans)
+            lastResumeLine = 0
+            lastReusedBlockCount = 0
+            return latest
+        }
+
         var reusable = 0
         let newLines: [String]
         if !source.isEmpty, content.utf8.count > source.utf8.count, content.utf8.starts(with: source.utf8), !content.utf8.contains(UInt8(ascii: "\r")) {

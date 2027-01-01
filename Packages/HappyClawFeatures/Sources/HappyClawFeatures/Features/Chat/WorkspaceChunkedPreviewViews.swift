@@ -533,7 +533,7 @@ struct WorkspaceMarkdownChunkRow: View, Equatable {
             return false
         case .block(let block):
             switch block {
-            case .codeBlock, .image, .math, .table, .blockquote:
+            case .codeBlock, .image, .math, .table, .blockquote, .alert, .details:
                 return false
             case .divider:
                 return true

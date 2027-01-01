@@ -16,7 +16,8 @@ public enum HCShareCardTrim {
     public static func textBytes(_ block: MarkdownBlock) -> Int {
         switch block {
         case .heading(_, _, let text), .paragraph(_, let text), .bullet(_, let text), .task(_, _, let text),
-             .numbered(_, _, let text), .blockquote(_, let text): text.utf8.count
+             .numbered(_, _, let text), .blockquote(_, let text), .alert(_, _, let text): text.utf8.count
+        case .details(_, let summary, let body): summary.utf8.count + body.utf8.count
         case .codeBlock(_, _, let code): code.utf8.count
         case .math(_, let source): source.utf8.count
         case .table(_, let headers, let rows): bytes(headers) + rows.reduce(0) { $0 + bytes($1) }
@@ -35,6 +36,13 @@ public enum HCShareCardTrim {
         case .task(let id, let checked, let text): .task(id: id, checked: checked, text: cut(text, budget))
         case .numbered(let id, let index, let text): .numbered(id: id, index: index, text: cut(text, budget))
         case .blockquote(let id, let text): .blockquote(id: id, text: cut(text, budget))
+        case .alert(let id, let kind, let text): .alert(id: id, kind: kind, text: cut(text, budget))
+        case .details(let id, let summary, let body):
+            if summary.utf8.count >= budget {
+                .details(id: id, summary: cut(summary, budget), body: "")
+            } else {
+                .details(id: id, summary: summary, body: cut(body, budget - summary.utf8.count))
+            }
         case .codeBlock(let id, let language, let code):
             .codeBlock(id: id, language: language, code: prefix(code, maxBytes: budget) + "\n" + ellipsis)
         case .math(let id, let source): .math(id: id, source: cut(source, budget))

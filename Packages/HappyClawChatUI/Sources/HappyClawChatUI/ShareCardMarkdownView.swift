@@ -171,6 +171,10 @@ private struct HCShareCardBlock: View {
                 }
                 .background(theme.accentSoft.opacity(theme.isDark ? 0.6 : 0.45))
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        case .alert(_, let kind, let text):
+            alertBlock(kind: kind, text: text)
+        case .details(_, let summary, let body):
+            detailsBlock(summary: summary, body: body)
         case .table(let id, let headers, let rows):
             HCShareCardTable(headers: headers, rows: rows, widths: document.tableColumns[id] ?? [], theme: theme)
         case .codeBlock(let id, let language, let code):
@@ -246,6 +250,62 @@ private struct HCShareCardBlock: View {
                 }
                 .frame(width: 5.5, height: 5.5)
             }
+    }
+
+    private func alertBlock(kind: HCMarkdownAlertKind, text: String) -> some View {
+        let tint: Color = switch kind {
+        case .note: theme.accent
+        case .tip: theme.success
+        case .important: Color.indigo.opacity(theme.isDark ? 0.85 : 0.8)
+        case .warning: Color(token: theme.tokens.warning)
+        case .caution: theme.danger
+        }
+        let icon: String = switch kind {
+        case .note: "info.circle"
+        case .tip: "lightbulb"
+        case .important: "exclamationmark.bubble"
+        case .warning: "exclamationmark.triangle"
+        case .caution: "exclamationmark.octagon"
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(theme.font(13, weight: .semibold, design: .default))
+                Text(kind.displayTitle)
+                    .font(theme.font(14, weight: .semibold, design: .default))
+            }
+            .foregroundStyle(tint)
+            if !text.isEmpty {
+                prose(text)
+            }
+        }
+        .padding(.leading, 12)
+        .padding(.vertical, 2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .leading) {
+            Rectangle().fill(tint.opacity(0.8)).frame(width: 2)
+        }
+    }
+
+    private func detailsBlock(summary: String, body: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.down")
+                    .font(theme.font(12, weight: .semibold, design: .default))
+                    .foregroundStyle(theme.muted)
+                Text(theme.inline(summary.isEmpty ? "详细信息" : summary))
+                    .font(theme.font(HCShareCardTheme.bodySize, weight: .medium))
+                    .foregroundStyle(theme.text)
+            }
+            if !body.isEmpty {
+                prose(body)
+                    .padding(.leading, 12)
+                    .overlay(alignment: .leading) {
+                        Rectangle().fill(theme.border.opacity(0.75)).frame(width: 2)
+                    }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func mathBlock(_ source: String) -> some View {
