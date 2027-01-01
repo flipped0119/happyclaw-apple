@@ -36,7 +36,9 @@ extension SessionFeedModel {
         let passGeneration = observationPassGeneration
         cachedIdentityNamespace = store.sharedData.identityNamespace
         lastObservedSelectionKey = currentObservedSelectionKey()
-        lastObservationSyncUptime = ProcessInfo.processInfo.systemUptime
+        // Leave `lastObservationSyncUptime` nil so the first real store mutation after startup
+        // flushes immediately; only rapid follow-up bursts within the throttle window coalesce.
+        lastObservationSyncUptime = nil
         restoreSavedScopeIfNeeded()
         sync()
         scheduleObservationPass(generation: passGeneration)
@@ -105,6 +107,7 @@ extension SessionFeedModel {
         observationPassGeneration &+= 1
         observationThrottleTask?.cancel()
         observationThrottleTask = nil
+        lastObservationSyncUptime = nil
         dayChangeTask?.cancel()
         dayChangeTask = nil
     }

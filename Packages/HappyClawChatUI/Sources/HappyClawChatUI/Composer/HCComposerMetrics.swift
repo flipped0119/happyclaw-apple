@@ -30,7 +30,7 @@ public struct HCComposerSurface: ViewModifier {
         self.flat = flat
     }
 
-    public static func usesSolidBacking(
+    public nonisolated static func usesSolidBacking(
         flat: Bool,
         reduceTransparency: Bool,
         reduceGlassEffects: Bool
