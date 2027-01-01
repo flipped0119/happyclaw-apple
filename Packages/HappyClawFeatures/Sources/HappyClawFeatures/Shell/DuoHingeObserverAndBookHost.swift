@@ -107,14 +107,17 @@ final class HCSidebarTransientState {
 }
 
 /// Lightweight transition-protection probe box bound to the shell window so Book Posture transitions
-/// defer while any descendant modal sheet/editor OR active voice recording/transcription is running,
-/// reconciling against the latest desired posture without capturing stale view struct copies.
+/// defer while any descendant modal sheet/editor, active voice recording/transcription, or focused
+/// text input / IME composition is running, reconciling against the latest desired posture without
+/// capturing stale view struct copies (FLP-495).
 @MainActor
 final class HCDuoWindowModalProbeBox {
     var latestDesiredBookPosture = false
     var isVoiceDictationActive = false
     /// Test-only hook allowing unit tests to inject modal presentation state deterministically.
     var modalPresentationOverride: (() -> Bool)?
+    /// Test-only hook allowing unit tests to inject active text-input / IME composition state deterministically.
+    var textInputActiveOverride: (() -> Bool)?
 
     #if canImport(UIKit)
     weak var window: UIWindow? {
@@ -128,19 +131,56 @@ final class HCDuoWindowModalProbeBox {
         if let modalPresentationOverride { return modalPresentationOverride() }
         return window?.rootViewController?.presentedViewController != nil
     }
+
+    /// True when any view inside this scene's window currently holds text-input first responder
+    /// focus or has active IME marked text (`markedTextRange != nil`), preventing slight hinge
+    /// flexing while typing from tearing down `ChatFeatureView` and losing Pinyin composition.
+    /// Scoped strictly to `self.window` so typing in a sibling window never blocks this window.
+    var hasActiveTextInputOrIME: Bool {
+        if let textInputActiveOverride { return textInputActiveOverride() }
+        guard let window else { return false }
+        return Self.containsActiveTextInputOrIME(in: window)
+    }
+
+    static func containsActiveTextInputOrIME(in root: UIView) -> Bool {
+        var stack: [UIView] = [root]
+        while let current = stack.popLast() {
+            if current.isFirstResponder {
+                if current is UITextInput || current is UITextView || current is UITextField {
+                    return true
+                }
+            } else if let textInput = current as? UITextInput, textInput.markedTextRange != nil {
+                return true
+            }
+            if !current.subviews.isEmpty {
+                stack.append(contentsOf: current.subviews)
+            }
+        }
+        return false
+    }
     #else
     var hasActiveModalPresentation: Bool {
         if let modalPresentationOverride { return modalPresentationOverride() }
         return false
     }
+
+    var hasActiveTextInputOrIME: Bool {
+        if let textInputActiveOverride { return textInputActiveOverride() }
+        return false
+    }
     #endif
 
     var shouldDeferPostureSwap: Bool {
-        hasActiveModalPresentation || isVoiceDictationActive
+        hasActiveModalPresentation || isVoiceDictationActive || hasActiveTextInputOrIME
     }
 
     func resolvedNextPosture(currentBookPosture: Bool) -> Bool {
-        HCDuoFoldPosturePolicy.resolvedBookPosture(
+        // Short-circuit before running the window-wide UIKit responder/IME probe when no posture
+        // change is pending so steady hinge samples perform zero main-thread view-tree traversal.
+        guard latestDesiredBookPosture != currentBookPosture else {
+            return currentBookPosture
+        }
+        return HCDuoFoldPosturePolicy.resolvedBookPosture(
             wantsBookPosture: latestDesiredBookPosture,
             currentBookPosture: currentBookPosture,
             hasActiveModalPresentation: shouldDeferPostureSwap
@@ -298,6 +338,7 @@ struct HCDuoBookArrangementHost<Primary: View, Secondary: View>: UIViewControlle
     @Environment(\.hcDuoHingeState) private var duoHingeState
     @Environment(\.hcSidebarTransientState) private var sidebarTransientState
     @Environment(\.hcSidebarModalsHoisted) private var sidebarModalsHoisted
+    @Environment(\.chatRowUIState) private var chatRowUIState
 
     private func hosted<V: View>(_ content: V) -> AnyView {
         let base = content
@@ -311,6 +352,7 @@ struct HCDuoBookArrangementHost<Primary: View, Secondary: View>: UIViewControlle
             .environment(\.hcDuoHingeState, duoHingeState)
             .environment(\.hcSidebarTransientState, sidebarTransientState)
             .environment(\.hcSidebarModalsHoisted, sidebarModalsHoisted)
+            .environment(\.chatRowUIState, chatRowUIState)
             .tint(palette.accent)
         if let appEnvironment {
             return AnyView(base.environment(appEnvironment))

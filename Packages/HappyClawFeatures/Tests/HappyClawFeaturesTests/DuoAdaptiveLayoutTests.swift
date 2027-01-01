@@ -100,8 +100,9 @@ struct DuoAdaptiveLayoutTests {
                 ) == (active && posture != .compact))
             }
         }
-        // Regular windows collapse to the 56pt icon rail when sidebar is .detailOnly and hide it when .all.
-        #expect(HCShellChromePolicy.showsCollapsedLeadingRail(
+        // FLP-498: regular windows collapse cleanly without any 56pt leading icon rail.
+        #expect(HCShellChromePolicy.collapsedLeadingRailWidth == 0)
+        #expect(!HCShellChromePolicy.showsCollapsedLeadingRail(
             isRegularWidth: true, splitVisibility: .detailOnly, hasConfiguredVisibility: true
         ))
         #expect(!HCShellChromePolicy.showsCollapsedLeadingRail(
@@ -265,7 +266,8 @@ struct DuoAdaptiveLayoutTests {
         #expect(!unfoldedDuoLandscape.usesCompactCreaseInset)
         #expect(unfoldedDuoLandscape.protectsInspectorSpace)
 
-        // Book Posture respects Inspector <-> Sidebar mutual exclusion on space-constrained Duo (< 1100pt).
+        // FLP-495: Book Posture stays intact when opening Inspector (Inspector presents as a sheet overlay
+        // instead of flipping `isBookPosture` and tearing down `ChatFeatureView`).
         let halfOpen = HCDuoHingeState(status: .partiallyOpen, angleRadians: 2.0)
         #expect(Layout.isBookPosture(
             posture: unfoldedDuoLandscape.posture,
@@ -274,12 +276,14 @@ struct DuoAdaptiveLayoutTests {
             protectsInspectorSpace: unfoldedDuoLandscape.protectsInspectorSpace,
             forcedBookOverride: false
         ))
-        #expect(!Layout.isBookPosture(
+        #expect(Layout.isBookPosture(
             posture: unfoldedDuoLandscape.posture,
             hingeState: halfOpen,
             inspectorPresented: true,
             protectsInspectorSpace: unfoldedDuoLandscape.protectsInspectorSpace,
             forcedBookOverride: false
         ))
+        #expect(Layout.regularInspectorPresentationMode(isBookPosture: true) == .sheetOverlay)
+        #expect(Layout.regularInspectorPresentationMode(isBookPosture: false) == .trailingColumn)
     }
 }

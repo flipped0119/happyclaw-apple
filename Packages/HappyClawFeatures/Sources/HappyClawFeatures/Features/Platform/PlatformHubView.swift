@@ -3,7 +3,11 @@ import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
 
-/// 「设置」标签页：紧凑宽度使用单列导航，常规宽度使用分栏导航（regular 窗口中以内嵌大尺寸 Sheet 呈现）。
+/// 「设置」标签页：
+/// - Sheet 嵌入态（`isEmbeddedInSheet == true`）严禁挂载 `NavigationSplitView`（防 iOS 27 `UISplitViewController._solveLayout`
+///   在 Sheet / 窄宽测量中死循环 OOM 崩溃，FLP-499）：实测宽 >= 640pt 用轻量自定义两列 `HStack`（270pt 列表 + Divider + 右侧 `NavigationStack`），
+///   窄宽 < 640pt 用单列 `NavigationStack`。
+/// - 独立展示态仅在常规宽且实测容器宽 >= 640pt 时使用 `NavigationSplitView`，其余强制单列 `NavigationStack`。
 struct PlatformHubView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(AppStore.self) private var store
@@ -13,6 +17,7 @@ struct PlatformHubView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
     @State private var searchText = ""
+    @State private var measuredWidth: CGFloat = 0
     var isEmbeddedInSheet: Bool = false
     var onDismissSheet: (() -> Void)? = nil
 
@@ -24,11 +29,43 @@ struct PlatformHubView: View {
         #endif
     }
 
+    private var layoutMode: HCShellChromePolicy.PlatformHubLayoutMode {
+        HCShellChromePolicy.platformHubLayoutMode(
+            isEmbeddedInSheet: isEmbeddedInSheet,
+            isRegularWidth: isRegularWidth,
+            containerWidth: measuredWidth
+        )
+    }
+
+    private var resolvedTwoColumnLayout: Bool? {
+        HCShellChromePolicy.resolvedPlatformTwoColumnState(
+            isEmbeddedInSheet: isEmbeddedInSheet,
+            isRegularWidth: isRegularWidth,
+            measuredWidth: measuredWidth
+        )
+    }
+
     var body: some View {
         @Bindable var bindableScene = scene
+        let splitSelectionBinding = Binding<PlatformDestination?>(
+            get: { scene.selectedPlatformDestination },
+            set: { next in
+                let changed = scene.selectedPlatformDestination != next
+                scene.selectedPlatformDestination = next
+                if changed {
+                    if !scene.platformDetailPath.isEmpty {
+                        scene.platformDetailPath = []
+                    }
+                    if !scene.platformPath.isEmpty {
+                        scene.platformPath = []
+                    }
+                }
+            }
+        )
 
         Group {
-            if !isRegularWidth {
+            switch layoutMode {
+            case .singleStack:
                 NavigationStack(path: $bindableScene.platformPath) {
                     hubCompactList
                         .toolbar {
@@ -43,26 +80,13 @@ struct PlatformHubView: View {
                                 #endif
                         }
                 }
-            } else {
-                let splitSelectionBinding = Binding<PlatformDestination?>(
-                    get: { scene.selectedPlatformDestination },
-                    set: { next in
-                        let changed = scene.selectedPlatformDestination != next
-                        scene.selectedPlatformDestination = next
-                        if changed {
-                            if !scene.platformDetailPath.isEmpty {
-                                scene.platformDetailPath = []
-                            }
-                            if !scene.platformPath.isEmpty {
-                                scene.platformPath = []
-                            }
-                        }
+            case .sheetCustomTwoColumn:
+                HStack(spacing: 0) {
+                    NavigationStack {
+                        hubSheetSidebarList(selection: splitSelectionBinding)
                     }
-                )
-                NavigationSplitView {
-                    hubSplitList(selection: splitSelectionBinding)
-                        .navigationSplitViewColumnWidth(min: 270, ideal: 310, max: 380)
-                } detail: {
+                    .frame(width: HCShellChromePolicy.sheetTwoColumnSidebarWidth)
+                    Divider()
                     NavigationStack(path: $bindableScene.platformDetailPath) {
                         destinationView(for: scene.selectedPlatformDestination ?? .appearance)
                             .toolbar {
@@ -79,27 +103,135 @@ struct PlatformHubView: View {
                                 destinationView(for: destination)
                             }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            case .splitView:
+                NavigationSplitView {
+                    hubSplitList(selection: splitSelectionBinding)
+                        #if canImport(UIKit)
+                        .navigationSplitViewColumnWidth(HCShellChromePolicy.fixedUIKitSecondarySplitColumnWidth)
+                        #else
+                        .navigationSplitViewColumnWidth(min: 270, ideal: 310, max: 380)
+                        #endif
+                } detail: {
+                    NavigationStack(path: $bindableScene.platformDetailPath) {
+                        destinationView(for: scene.selectedPlatformDestination ?? .appearance)
+                            .navigationDestination(for: PlatformDestination.self) { destination in
+                                destinationView(for: destination)
+                            }
+                    }
                 }
                 .navigationSplitViewStyle(.balanced)
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { nextWidth in
+            let sanitized = nextWidth.isFinite ? nextWidth : 0
+            if abs(sanitized - measuredWidth) >= 1 {
+                measuredWidth = sanitized
             }
         }
         .task(id: scene.selectedWorkspaceJid) {
             await store.loadPlatformOverviewIfNeeded()
             await store.refreshInbox()
         }
-        #if canImport(UIKit)
-        .onChange(of: horizontalSizeClass) { _, newSizeClass in
+        .onChange(of: resolvedTwoColumnLayout, initial: true) { _, nowTwoColumn in
+            guard let nowTwoColumn else { return }
             let next = HCAdaptiveNavigationPolicy.transitionPlatformState(
-                toRegular: newSizeClass == .regular,
+                toRegular: nowTwoColumn,
                 compactPath: scene.platformPath,
                 splitSelection: scene.selectedPlatformDestination,
                 detailPath: scene.platformDetailPath
             )
-            scene.platformPath = next.compactPath
-            scene.selectedPlatformDestination = next.splitSelection
-            scene.platformDetailPath = next.detailPath
+            if scene.platformPath != next.compactPath {
+                scene.platformPath = next.compactPath
+            }
+            if scene.selectedPlatformDestination != next.splitSelection {
+                scene.selectedPlatformDestination = next.splitSelection
+            }
+            if scene.platformDetailPath != next.detailPath {
+                scene.platformDetailPath = next.detailPath
+            }
         }
+        .onChange(of: scene.platformPath) { _, newPath in
+            guard resolvedTwoColumnLayout == false else { return }
+            let synced = HCShellChromePolicy.syncedPlatformSelectionForSingleStackPath(newPath)
+            if scene.selectedPlatformDestination != synced {
+                scene.selectedPlatformDestination = synced
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func hubSheetSidebarList(selection: Binding<PlatformDestination?>) -> some View {
+        let activeDestination = selection.wrappedValue ?? .appearance
+        List {
+            Section {
+                sheetSidebarRow(destination: .inbox, isSelected: activeDestination == .inbox, selection: selection) {
+                    inboxRow
+                }
+            }
+            overviewErrors
+            if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Section {
+                    sheetSidebarRow(destination: .settings, isSelected: activeDestination == .settings, selection: selection) {
+                        accountHeaderRow(compactColumn: true)
+                    }
+                }
+            }
+
+            ForEach(PlatformMenu.hubCategories, id: \.self) { category in
+                let items = PlatformMenu.entries(in: category, matching: searchText)
+                if !items.isEmpty {
+                    Section(category.rawValue) {
+                        ForEach(items) { entry in
+                            sheetSidebarRow(
+                                destination: entry.destination,
+                                isSelected: activeDestination == entry.destination,
+                                selection: selection
+                            ) {
+                                featureRow(entry: entry)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .hcGroupedListStyle()
+        .contentMargins(.bottom, 24, for: .scrollContent)
+        #if canImport(UIKit)
+        .searchable(
+            text: $searchText,
+            placement: .navigationBarDrawer(displayMode: .always),
+            prompt: "搜索功能与设置"
+        )
+        #else
+        .searchable(text: $searchText, prompt: "搜索功能与设置")
         #endif
+        .navigationTitle(AppTab.platform.title)
+        .refreshable {
+            await store.refreshPlatformOverview()
+        }
+    }
+
+    private func sheetSidebarRow<Content: View>(
+        destination: PlatformDestination,
+        isSelected: Bool,
+        selection: Binding<PlatformDestination?>,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        Button {
+            HCHaptics.selection()
+            selection.wrappedValue = destination
+        } label: {
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(isSelected ? palette.accentSoft : palette.groupedCard)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     @ViewBuilder
@@ -220,36 +352,70 @@ struct PlatformHubView: View {
     }
 
     private var accountHeaderRow: some View {
+        accountHeaderRow(compactColumn: false)
+    }
+
+    @ViewBuilder
+    private func accountHeaderRow(compactColumn: Bool) -> some View {
         let stacked = Self.stacksAccountHeader(dynamicTypeSize)
-        let layout = stacked
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-            : AnyLayout(HStackLayout(spacing: 12))
-        return layout {
-            HStack(spacing: 12) {
-                HCBrandMark(size: 42)
-                VStack(alignment: .leading, spacing: 2) {
+        if compactColumn && !stacked {
+            HStack(spacing: 10) {
+                HCBrandMark(size: 36)
+                VStack(alignment: .leading, spacing: 3) {
                     Text(store.currentUser?.displayName ?? store.currentUser?.username ?? "HappyClaw")
-                        .hcFont(.title, weight: .semibold)
-                        .lineLimit(stacked ? 3 : 1)
-                    Text(store.serverURLString)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(stacked ? 3 : 1)
-                        .truncationMode(.middle)
+                        .hcFont(.meta, weight: .semibold)
+                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(store.wsConnected ? palette.success : palette.textMuted)
+                            .frame(width: 6, height: 6)
+                            .accessibilityHidden(true)
+                        Text(store.wsConnected ? "在线" : "离线")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(store.wsConnected ? palette.success : palette.textSecondary)
+                            .fixedSize()
+                            .accessibilityLabel(store.wsConnected ? "实时连接已建立" : "实时连接未建立")
+                        Text(store.serverURLString)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                 }
                 .layoutPriority(1)
             }
-            if !stacked { Spacer(minLength: 8) }
-            HCStatusBadge(
-                store.wsConnected ? "在线" : "离线",
-                tone: store.wsConnected ? .success : .neutral,
-                showDot: true
-            )
-            .fixedSize()
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(store.wsConnected ? "实时连接已建立" : "实时连接未建立")
+            .padding(.vertical, 4)
+        } else {
+            let layout = stacked
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                : AnyLayout(HStackLayout(spacing: 12))
+            layout {
+                HStack(spacing: 12) {
+                    HCBrandMark(size: 42)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(store.currentUser?.displayName ?? store.currentUser?.username ?? "HappyClaw")
+                            .hcFont(.title, weight: .semibold)
+                            .lineLimit(stacked ? 3 : 1)
+                        Text(store.serverURLString)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(stacked ? 3 : 1)
+                            .truncationMode(.middle)
+                    }
+                    .layoutPriority(1)
+                }
+                if !stacked { Spacer(minLength: 8) }
+                HCStatusBadge(
+                    store.wsConnected ? "在线" : "离线",
+                    tone: store.wsConnected ? .success : .neutral,
+                    showDot: true
+                )
+                .fixedSize()
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(store.wsConnected ? "实时连接已建立" : "实时连接未建立")
+            }
+            .padding(.vertical, 4)
         }
-        .padding(.vertical, 4)
     }
 
     private func featureRow(entry: PlatformMenu.Entry) -> some View {

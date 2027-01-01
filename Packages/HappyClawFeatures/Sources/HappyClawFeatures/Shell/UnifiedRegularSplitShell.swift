@@ -11,6 +11,8 @@ struct ShellLayoutMetrics: Equatable, Sendable {
     let posture: HCDuoWindowPosture
     let wideWindowConflict: Bool
     let sidebarWidth: HCShellChromePolicy.ColumnWidth
+    /// Quantized fixed sidebar width for UIKit `NavigationSplitView` (no min/max range, FLP-499).
+    let fixedUIKitSidebarWidth: CGFloat
     /// True when a regular window is narrower than `inspectorSidebarProtectionWidthThreshold` (1100pt),
     /// signaling that opening the trailing Inspector must collapse the leading sidebar.
     let protectsInspectorSpace: Bool
@@ -19,10 +21,12 @@ struct ShellLayoutMetrics: Equatable, Sendable {
     let usesCompactCreaseInset: Bool
 
     static func initial(isiPadOnMac: Bool) -> Self {
-        ShellLayoutMetrics(
+        let width = HCShellChromePolicy.sidebarColumnWidth(isiPadOnMac: isiPadOnMac)
+        return ShellLayoutMetrics(
             posture: .compact,
             wideWindowConflict: false,
-            sidebarWidth: HCShellChromePolicy.sidebarColumnWidth(isiPadOnMac: isiPadOnMac),
+            sidebarWidth: width,
+            fixedUIKitSidebarWidth: HCShellChromePolicy.fixedUIKitSidebarColumnWidth(sidebarWidth: width),
             protectsInspectorSpace: false,
             usesCompactCreaseInset: false
         )
@@ -47,6 +51,10 @@ struct ShellLayoutMetrics: Equatable, Sendable {
             isiPadOnMac: isiPadOnMac,
             containerWidth: size.width
         )
+        let fixedSidebarWidth = HCShellChromePolicy.fixedUIKitSidebarColumnWidth(
+            sidebarWidth: sidebarWidth,
+            containerWidth: isiPadOnMac ? nil : size.width
+        )
         let protectsInspector = isRegularWidth
             && size.width.isFinite
             && size.width > 0
@@ -59,6 +67,7 @@ struct ShellLayoutMetrics: Equatable, Sendable {
             posture: posture,
             wideWindowConflict: conflict,
             sidebarWidth: sidebarWidth,
+            fixedUIKitSidebarWidth: fixedSidebarWidth,
             protectsInspectorSpace: protectsInspector,
             usesCompactCreaseInset: compactCrease
         )
@@ -68,9 +77,12 @@ struct ShellLayoutMetrics: Equatable, Sendable {
 /// The single unified `NavigationSplitView` shell for ALL regular-width UIKit windows
 /// (iPad full screen / portrait / landscape / split view / Stage Manager + unfolded iPhone Duo).
 ///
-/// - Left sidebar: unified conversation list + lightweight top section rows + bottom `[Avatar · 设置]` row.
-/// - Mutually exclusive 56pt `CollapsedLeadingSectionRail` when `chatSplitVisibility == .detailOnly`.
-/// - Right detail: Chat (with trailing Inspector & detail push stack), Agents, or Automations.
+/// - Left sidebar: unified conversation list + bottom `[Avatar · 设置 · Menu]` row.
+/// - Collapsing the sidebar (`chatSplitVisibility == .detailOnly`) returns 100% width to the detail
+///   canvas with zero 56pt leading rail, keeping only the native top-leading sidebar toggle button
+///   and leading-edge swipe-to-expand gesture (FLP-498).
+/// - Right detail: Chat (with trailing Inspector / Book Posture sheet overlay & detail push stack),
+///   Agents, or Automations.
 /// - Settings opens as a native large Sheet (`.hcLargeContentSheetSizing()`) over the live detail
 ///   so closing Settings returns immediately with zero scroll or composer draft loss.
 struct UnifiedRegularSplitShell: View {
@@ -124,22 +136,36 @@ struct UnifiedRegularSplitShell: View {
 
     private var effectiveSidebarIdealWidth: CGFloat {
         guard let interactiveSidebarWidth, interactiveSidebarWidth.isFinite else {
-            return layoutMetrics.sidebarWidth.ideal
+            return layoutMetrics.fixedUIKitSidebarWidth
         }
-        return min(max(interactiveSidebarWidth, layoutMetrics.sidebarWidth.min), layoutMetrics.sidebarWidth.max)
+        return HCShellChromePolicy.fixedUIKitSidebarColumnWidth(
+            sidebarWidth: layoutMetrics.sidebarWidth,
+            interactiveWidth: interactiveSidebarWidth
+        )
     }
 
-    private var showsCollapsedRail: Bool {
-        !isBookPosture && HCShellChromePolicy.showsCollapsedLeadingRail(
-            isRegularWidth: true,
-            splitVisibility: scene.chatSplitVisibility,
-            hasConfiguredVisibility: scene.hasConfiguredChatSplitVisibility
+    private var isSidebarCollapsed: Bool {
+        !isBookPosture && scene.hasConfiguredChatSplitVisibility && scene.chatSplitVisibility == .detailOnly
+    }
+
+    private var showsCollapsedExpandButton: Bool {
+        HCShellChromePolicy.showsCollapsedSidebarExpandButton(
+            isSidebarCollapsed: isSidebarCollapsed,
+            activeDetailSection: activeDetailSection,
+            chatDetailDepth: scene.chatDetailPath.count,
+            agentsDetailDepth: scene.agentsCompactPath.count,
+            automationsDetailDepth: scene.automationsPath.count
         )
     }
 
     var body: some View {
         @Bindable var bindableScene = scene
         let policy = HCSectionKeepAlivePolicy(selected: activeDetailSection, previous: sectionHistory)
+        let showsBookInspectorSheet = HCDuoAdaptiveLayoutPolicy.showsBookInspectorSheet(
+            isBookPosture: isBookPosture,
+            activeDetailSection: activeDetailSection,
+            inspectorPresented: scene.inspectorPresented
+        )
 
         Group {
             #if canImport(UIKit) && compiler(>=6.4)
@@ -163,8 +189,24 @@ struct UnifiedRegularSplitShell: View {
             standardSplitShell(policy: policy)
             #endif
         }
-        .blur(radius: (reduceMotion || reduceTransparency) ? 0 : activeFoldBlurRadius)
-        .animation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion), value: activeFoldBlurRadius)
+        .overlay {
+            // FLP-498: zero stationary offscreen `.blur(radius:)` layer on the root split view;
+            // mount a lightweight translucent veil strictly during active angular-velocity fold frames.
+            let veilOpacity = HCDuoAdaptiveLayoutPolicy.foldTransitionVeilOpacity(
+                blurRadius: activeFoldBlurRadius,
+                reduceMotion: reduceMotion,
+                reduceTransparency: reduceTransparency
+            )
+            if veilOpacity > 0.001 {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .opacity(veilOpacity)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .transition(.opacity)
+            }
+        }
         .background {
             HCDuoHingeObserverView(modalProbe: modalProbe) { next in
                 handleHingeStateChange(next)
@@ -173,67 +215,23 @@ struct UnifiedRegularSplitShell: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
-        .background {
-            // Hoist sidebar modals (`WorkspaceFilesBrowserSheet` + unsaved file drafts, rename alerts,
-            // icon picker) above the Book Posture branch so hinge transitions never dismiss them.
-            @Bindable var bindableSidebarState = scene.sidebarTransientState
-            SessionsListModalsHost(
-                store: store,
-                scene: scene,
-                workspacePendingDelete: $bindableSidebarState.workspacePendingDelete,
-                workspacePendingRename: $bindableSidebarState.workspacePendingRename,
-                workspaceRenameDraft: $bindableSidebarState.workspaceRenameDraft,
-                workspaceForIconPicker: $bindableSidebarState.workspaceForIconPicker,
-                workspaceForFiles: $bindableSidebarState.workspaceForFiles,
-                settingsWorkspace: $bindableSidebarState.settingsWorkspace,
-                sessionPendingDelete: $bindableSidebarState.sessionPendingDelete,
-                sessionProtectedFromDelete: $bindableSidebarState.sessionProtectedFromDelete,
-                sessionPendingCreateGroup: $bindableSidebarState.sessionPendingCreateGroup,
-                newCustomGroupNameDraft: $bindableSidebarState.newCustomGroupNameDraft,
-                sessionPendingRename: $bindableSidebarState.sessionPendingRename,
-                sessionRenameDraft: $bindableSidebarState.sessionRenameDraft
-            )
-        }
         .environment(\.hcDuoHingeState, duoHingeState)
         .environment(\.hcSidebarTransientState, scene.sidebarTransientState)
         .environment(\.hcSidebarModalsHoisted, true)
+        .environment(\.chatRowUIState, scene.rowUIState)
         .trackSectionHistory(policy, history: $sectionHistory)
-        #if canImport(UIKit) && canImport(SafariServices)
-        .sheet(item: $bindableScene.presentedWebPage) { page in
-            HCSafariView(url: page.url).ignoresSafeArea(edges: .bottom)
-        }
-        #endif
-        .sheet(item: Binding<WorkspaceGroup?>(
-            get: { scene.showWorkspaceFilesSheet ? scene.selectedWorkspace : nil },
-            set: {
-                if $0 == nil {
-                    scene.showWorkspaceFilesSheet = false
-                    scene.pendingFilesBrowserSubpath = ""
+        .sheet(isPresented: Binding(
+            get: { showsBookInspectorSheet },
+            set: { presented in
+                if isBookPosture && HCShellChromePolicy.section(for: activeDetailSection) == .chat {
+                    scene.inspectorPresented = presented
                 }
             }
-        )) { ws in
-            WorkspaceFilesBrowserSheet(
-                workspace: ws,
-                sessionId: scene.selectedSessionId,
-                initialSubpath: scene.pendingFilesBrowserSubpath
-            )
-        }
-        .sheet(item: $bindableScene.backgroundTasksSheet) { request in
-            BackgroundTasksSheetView(request: request)
+        )) {
+            SessionInspectorView()
                 .hcMediumOrLargeSheetDetents()
                 .presentationDragIndicator(.visible)
-                .hcAdaptiveSheetFrame(minWidth: 520, idealWidth: 620, minHeight: 460, idealHeight: 640)
-        }
-        .sheet(isPresented: $bindableScene.showQuickSwitcher, onDismiss: {
-            if let jid = store.deferredSessionCreationWorkspaceJid {
-                store.deferredSessionCreationWorkspaceJid = nil
-                scene.newSessionWorkspaceJid = jid
-            }
-        }) {
-            QuickWorkspaceSwitcherSheet()
-                .hcMediumOrLargeSheetDetents()
-                .presentationDragIndicator(.visible)
-                .hcAdaptiveSheetFrame(minWidth: 460, idealWidth: 520, minHeight: 440, idealHeight: 560)
+                .hcAdaptiveSheetFrame(minWidth: 420, idealWidth: 480, minHeight: 520, idealHeight: 680)
         }
         .sheet(isPresented: $bindableScene.settingsSheetPresented) {
             PlatformHubView(
@@ -255,7 +253,6 @@ struct UnifiedRegularSplitShell: View {
             .hcLargeContentSheetSizing()
         }
         .onAppear {
-            scene.hostsSharedInChatSearch = true
             #if canImport(UIKit)
             modalProbe.onWindowChanged = { [weak scene] window in
                 scene?.hostWindow = window
@@ -273,6 +270,9 @@ struct UnifiedRegularSplitShell: View {
             reconcileBookPosture()
         }
         .onChange(of: scene.voiceDictation.isBusyOrActive, initial: true) { _, _ in
+            reconcileBookPosture()
+        }
+        .onChange(of: store.isChatKeyboardActive, initial: true) { _, _ in
             reconcileBookPosture()
         }
         .onChange(of: scene.selectedTab) { oldTab, newTab in
@@ -325,7 +325,6 @@ struct UnifiedRegularSplitShell: View {
             }
         }
         .onDisappear {
-            scene.hostsSharedInChatSearch = false
             foldBlurSettleTask?.cancel()
             foldBlurSettleTask = nil
             bookPostureReconcileTask?.cancel()
@@ -338,61 +337,79 @@ struct UnifiedRegularSplitShell: View {
     @ViewBuilder
     private func standardSplitShell(policy: HCSectionKeepAlivePolicy) -> some View {
         @Bindable var bindableScene = scene
-        HStack(spacing: 0) {
-            if showsCollapsedRail {
-                CollapsedLeadingSectionRail(
-                    activeSection: activeDetailSection,
-                    onExpandSidebar: { expandSidebar() },
-                    onSelectSection: { selectDetailSection($0) },
-                    onOpenInbox: { scene.openInbox() },
-                    onNewSession: { openNewSessionSheet() },
-                    onSearch: { expandSidebarAndSearch() },
-                    onOpenSettings: { scene.settingsSheetPresented = true }
+        NavigationSplitView(
+            columnVisibility: $bindableScene.chatSplitVisibility,
+            preferredCompactColumn: $preferredCompactColumn
+        ) {
+            sidebarColumn(isBookMode: false)
+                #if canImport(UIKit)
+                // FLP-499 (4th defense): NEVER pass (min:ideal:max:) range to NavigationSplitView on UIKit.
+                // During Duo fold (951x669 -> 466x678), UIKit runs `viewWillTransitionToSize:` before SwiftUI
+                // swaps out the split view; a min..max range triggers `_UISplitViewControllerAdaptiveImpl._solveLayout`
+                // infinite 4 GB array growth. Single fixed width eliminates the solver loop.
+                .navigationSplitViewColumnWidth(effectiveSidebarIdealWidth)
+                // FLP-498: replace any platform-dependent `.sidebarToggle` with one consistent
+                // top-leading 44pt native `.glass` circular `≡` button while collapsed (so iPhone Duo
+                // always shows a single clean expand button and iPad never shows duplicate toggles).
+                .toolbar(removing: isSidebarCollapsed ? .sidebarToggle : nil)
+                #else
+                .navigationSplitViewColumnWidth(
+                    min: layoutMetrics.sidebarWidth.min,
+                    ideal: effectiveSidebarIdealWidth,
+                    max: layoutMetrics.sidebarWidth.max
                 )
-                .ignoresSafeArea(.keyboard, edges: .bottom)
-                .transition(.move(edge: .leading).combined(with: .opacity))
-            }
-
-            NavigationSplitView(
-                columnVisibility: $bindableScene.chatSplitVisibility,
-                preferredCompactColumn: $preferredCompactColumn
-            ) {
-                sidebarColumn(isBookMode: false)
-                    .navigationSplitViewColumnWidth(
-                        min: layoutMetrics.sidebarWidth.min,
-                        ideal: effectiveSidebarIdealWidth,
-                        max: layoutMetrics.sidebarWidth.max
-                    )
-                    #if canImport(UIKit)
-                    // SwiftUI attaches `.sidebarToggle` to the sidebar column; removing it while the
-                    // mutually exclusive 56pt collapsed rail is shown eliminates the duplicate button.
-                    .toolbar(removing: showsCollapsedRail ? .sidebarToggle : nil)
-                    #endif
-            } detail: {
-                detailColumn(policy: policy)
-                    .hcSidebarInteractiveSwipeCollapse(
-                        isEnabled: !isBookPosture,
-                        isCollapsed: showsCollapsedRail,
-                        minSidebarWidth: layoutMetrics.sidebarWidth.min,
-                        maxSidebarWidth: layoutMetrics.sidebarWidth.max,
-                        preferredSidebarWidth: effectiveSidebarIdealWidth,
-                        railWidth: HCShellChromePolicy.collapsedLeadingRailWidth,
-                        accentColor: palette.accent,
-                        sidebarSurfaceColor: palette.groupedBackground,
-                        onCollapse: { collapseSidebar() },
-                        onExpand: { expandSidebar() },
-                        onCommitWidth: { width in
-                            guard width.isFinite else { return }
-                            interactiveSidebarWidth = min(
-                                max(width.rounded(), layoutMetrics.sidebarWidth.min),
-                                layoutMetrics.sidebarWidth.max
-                            )
-                        }
-                    )
-            }
-            .navigationSplitViewStyle(.balanced)
+                #endif
+        } detail: {
+            detailColumn(policy: policy)
+                .hcSidebarInteractiveSwipeCollapse(
+                    isEnabled: !isBookPosture,
+                    isCollapsed: isSidebarCollapsed,
+                    minSidebarWidth: layoutMetrics.sidebarWidth.min,
+                    maxSidebarWidth: layoutMetrics.sidebarWidth.max,
+                    preferredSidebarWidth: effectiveSidebarIdealWidth,
+                    railWidth: HCShellChromePolicy.collapsedLeadingRailWidth,
+                    accentColor: palette.accent,
+                    sidebarSurfaceColor: palette.groupedBackground,
+                    onCollapse: { collapseSidebar() },
+                    onExpand: { expandSidebar() },
+                    onCommitWidth: { width in
+                        guard width.isFinite else { return }
+                        interactiveSidebarWidth = min(
+                            max(width.rounded(), layoutMetrics.sidebarWidth.min),
+                            layoutMetrics.sidebarWidth.max
+                        )
+                    }
+                )
         }
-        .animation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion), value: showsCollapsedRail)
+        .navigationSplitViewStyle(.balanced)
+        .overlay(alignment: .topLeading) {
+            if showsCollapsedExpandButton {
+                collapsedSidebarExpandButton
+                    .padding(.leading, 12)
+                    .padding(.top, 8)
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    /// Single floating 44pt native `.glass` circular `≡` button shown in the top-leading safe area
+    /// when the regular sidebar is collapsed (`.detailOnly`) — zero 56pt vertical rail (FLP-498).
+    private var collapsedSidebarExpandButton: some View {
+        Button {
+            HCHaptics.light()
+            expandSidebar()
+        } label: {
+            Image(systemName: "line.3.horizontal")
+                .hcScaledFont(size: 16, weight: .medium)
+                .foregroundStyle(palette.textPrimary)
+                .frame(width: 24, height: 24)
+        }
+        .hcNativeGlassButtonStyle(prominent: false, shape: .circle)
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(Rectangle())
+        .help("展开侧边栏")
+        .accessibilityLabel("显示边栏")
+        .accessibilityIdentifier("collapsed-rail-expand")
     }
 
     @ViewBuilder
@@ -401,7 +418,7 @@ struct UnifiedRegularSplitShell: View {
             preferredCompactColumn: $preferredCompactColumn,
             onOpenCompactSession: nil
         )
-        .environment(\.hcIsSidebarVisible, isBookMode || !showsCollapsedRail)
+        .environment(\.hcIsSidebarVisible, isBookMode || !isSidebarCollapsed)
         .hcSafeAreaBar(edge: .bottom, spacing: 0) {
             UnifiedSidebarFooterRow(
                 activeSection: activeDetailSection,
@@ -426,6 +443,9 @@ struct UnifiedRegularSplitShell: View {
     @ViewBuilder
     private func detailSectionView(for tab: AppTab) -> some View {
         @Bindable var bindableScene = scene
+        let usesTrailingInspector = HCDuoAdaptiveLayoutPolicy.regularInspectorPresentationMode(
+            isBookPosture: isBookPosture
+        ) == .trailingColumn
         switch tab {
         case .chat, .workspaces, .platform:
             NavigationStack(path: $bindableScene.chatDetailPath) {
@@ -437,10 +457,21 @@ struct UnifiedRegularSplitShell: View {
                         }
                     }
             }
-            .inspector(isPresented: $bindableScene.inspectorPresented) {
-                if scene.inspectorPresented {
+            .inspector(isPresented: Binding(
+                get: { usesTrailingInspector && scene.inspectorPresented },
+                set: { presented in
+                    if usesTrailingInspector {
+                        scene.inspectorPresented = presented
+                    }
+                }
+            )) {
+                if usesTrailingInspector && scene.inspectorPresented {
                     SessionInspectorView()
+                        #if canImport(UIKit)
+                        .inspectorColumnWidth(300)
+                        #else
                         .inspectorColumnWidth(min: 260, ideal: 300, max: 360)
+                        #endif
                 }
             }
         case .agents:
@@ -510,15 +541,23 @@ struct UnifiedRegularSplitShell: View {
         )
         foldBlurSettleTask?.cancel()
         foldBlurSettleTask = nil
-        activeFoldBlurRadius = targetBlur
-        guard targetBlur > 0 else { return }
+        if activeFoldBlurRadius != targetBlur {
+            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                activeFoldBlurRadius = targetBlur
+            }
+        }
+        guard targetBlur > 0.01 else { return }
         foldBlurSettleTask = Task { @MainActor in
             do {
                 try await Task.sleep(for: .milliseconds(280))
             } catch {
                 return
             }
-            activeFoldBlurRadius = 0
+            if activeFoldBlurRadius != 0 {
+                withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                    activeFoldBlurRadius = 0
+                }
+            }
             foldBlurSettleTask = nil
         }
     }
@@ -556,36 +595,17 @@ struct UnifiedRegularSplitShell: View {
         }
     }
 
-    private func expandSidebarAndSearch() {
-        dismissInspectorForSidebarExpansionIfNeeded()
-        scene.hasConfiguredChatSplitVisibility = true
-        scene.chatSplitVisibility = .all
-        scene.sidebarSearchPresented = true
-    }
-
     private func dismissInspectorForSidebarExpansionIfNeeded() {
-        guard layoutMetrics.protectsInspectorSpace, scene.inspectorPresented else { return }
+        guard !isBookPosture, layoutMetrics.protectsInspectorSpace, scene.inspectorPresented else { return }
         scene.inspectorPresented = false
     }
 
-    private func openNewSessionSheet() {
-        guard let wsJid = HCDuoAdaptiveLayoutPolicy.resolvedRailNewSessionWorkspaceJid(
-            feedTargetWorkspaceJid: scene.conversationFeedModel?.activeTargetWorkspace?.jid,
-            sceneSelectedWorkspaceJid: scene.selectedWorkspace?.jid,
-            storeSelectedWorkspaceJid: store.selectedWorkspace?.jid,
-            firstWorkspaceJid: store.workspaces.first?.jid
-        ) else { return }
-        if scene.settingsSheetPresented {
-            scene.settingsSheetPresented = false
-        }
-        scene.selectedTab = .chat
-        scene.newSessionWorkspaceJid = wsJid
-    }
-
-    /// Codex Resizability P1 #1: when container width is below 1100pt and the Inspector opens,
-    /// auto-collapse the leading sidebar so the chat main column never gets squeezed under 400pt.
+    /// Codex Resizability P1 #1: when container width is below 1100pt and the Inspector opens in
+    /// flat split view, auto-collapse the leading sidebar so the chat column keeps >= 400pt.
+    /// Book Posture overlays Inspector as a sheet instead, leaving both panes intact.
     private func enforceInspectorSidebarProtectionIfNeeded() {
-        guard layoutMetrics.protectsInspectorSpace,
+        guard !isBookPosture,
+              layoutMetrics.protectsInspectorSpace,
               scene.inspectorPresented,
               scene.chatSplitVisibility != .detailOnly else { return }
         scene.hasConfiguredChatSplitVisibility = true

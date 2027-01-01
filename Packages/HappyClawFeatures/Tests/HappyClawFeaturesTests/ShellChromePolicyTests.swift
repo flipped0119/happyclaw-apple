@@ -46,25 +46,22 @@ struct ShellChromePolicyTests {
         #expect(HCShellChromePolicy.regularDetailSection(for: .platform, lastDetailSection: .platform) == .chat)
     }
 
-    @Test func collapsedLeadingRailIsMutuallyExclusiveWithExpandedSidebar() {
-        #expect(HCShellChromePolicy.collapsedLeadingRailWidth == 56)
-        // Compact width never shows the regular collapsed leading rail.
+    @Test func collapsedLeadingRailIsPermanentlyDisabledToAvoidDualColumnSandwich() {
+        #expect(HCShellChromePolicy.collapsedLeadingRailWidth == 0)
+        // FLP-498: collapsing the sidebar returns 100% width to the detail canvas with zero 56pt rail.
         #expect(!HCShellChromePolicy.showsCollapsedLeadingRail(
             isRegularWidth: false, splitVisibility: .detailOnly, hasConfiguredVisibility: true
         ))
-        // Unconfigured initial visibility never flashes the rail before posture seeds.
         #expect(!HCShellChromePolicy.showsCollapsedLeadingRail(
             isRegularWidth: true, splitVisibility: .detailOnly, hasConfiguredVisibility: false
         ))
-        // Expanded sidebar (.all / .doubleColumn) hides the 56pt rail completely.
         #expect(!HCShellChromePolicy.showsCollapsedLeadingRail(
             isRegularWidth: true, splitVisibility: .all, hasConfiguredVisibility: true
         ))
         #expect(!HCShellChromePolicy.showsCollapsedLeadingRail(
             isRegularWidth: true, splitVisibility: .doubleColumn, hasConfiguredVisibility: true
         ))
-        // Regular width + explicitly collapsed sidebar (.detailOnly) shows the 56pt rail.
-        #expect(HCShellChromePolicy.showsCollapsedLeadingRail(
+        #expect(!HCShellChromePolicy.showsCollapsedLeadingRail(
             isRegularWidth: true, splitVisibility: .detailOnly, hasConfiguredVisibility: true
         ))
     }

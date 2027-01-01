@@ -126,7 +126,7 @@ public enum HCDuoAdaptiveLayoutPolicy: Equatable, Sendable {
 
     public static let draggableSidebarWidthRange: ClosedRange<CGFloat> = 220 ... 340
     public static let sidebarCollapseThreshold: CGFloat = 180
-    public static let collapsedIconRailWidth: CGFloat = 56
+    public static let collapsedIconRailWidth: CGFloat = 0
 
     public enum SidebarDragOutcome: Equatable, Sendable {
         case resize(CGFloat)
@@ -197,6 +197,32 @@ public enum HCDuoAdaptiveLayoutPolicy: Equatable, Sendable {
 
     // MARK: - iPhone Duo Hinge & Book Posture
 
+    /// How the session Inspector is presented inside the regular shell:
+    /// - Flat split view uses the trailing `.inspector` column.
+    /// - Book Posture presents the Inspector as a `.sheet` overlay so opening/closing it never
+    ///   flips `isBookPosture` or destroys/rebuilds `ChatFeatureView` (FLP-495).
+    public enum InspectorPresentationMode: Equatable, Sendable {
+        case trailingColumn
+        case sheetOverlay
+    }
+
+    public static func regularInspectorPresentationMode(isBookPosture: Bool) -> InspectorPresentationMode {
+        isBookPosture ? .sheetOverlay : .trailingColumn
+    }
+
+    /// Book Posture presents the chat Inspector as a modal `.sheet` strictly while the Chat detail
+    /// section is active, so switching to Agents/Automations never leaks a chat Inspector sheet
+    /// over another section (and returning to Chat preserves the user's open Inspector preference).
+    public static func showsBookInspectorSheet(
+        isBookPosture: Bool,
+        activeDetailSection: AppTab,
+        inspectorPresented: Bool
+    ) -> Bool {
+        inspectorPresented
+            && regularInspectorPresentationMode(isBookPosture: isBookPosture) == .sheetOverlay
+            && HCShellChromePolicy.section(for: activeDetailSection) == .chat
+    }
+
     public static func isBookPosture(
         posture: HCDuoWindowPosture,
         hingeState: HCDuoHingeState,
@@ -204,17 +230,33 @@ public enum HCDuoAdaptiveLayoutPolicy: Equatable, Sendable {
         protectsInspectorSpace: Bool = true,
         forcedBookOverride: Bool = HCDuoFoldPosturePolicy.isForcedBookModeEnabled()
     ) -> Bool {
-        // Enforce Inspector <-> Sidebar mutual exclusion: Book Posture keeps the 50/50 sidebar
-        // permanently visible, so opening the trailing Inspector on a space-constrained regular
-        // window yields Book Posture back to the collapsible split shell (`.detailOnly` + 56pt rail).
-        if inspectorPresented && protectsInspectorSpace {
-            return false
-        }
+        // FLP-495: opening Inspector in Book Posture overlays as a sheet instead of tearing down
+        // the 50/50 Book Posture host and destroying `ChatFeatureView`.
+        _ = (inspectorPresented, protectsInspectorSpace)
         return HCDuoFoldPosturePolicy.isBookPosture(
             isWideRegular: posture == .wideRegular,
             hingeState: hingeState,
             forcedBookOverride: forcedBookOverride
         )
+    }
+
+    /// Opacity (`0...0.45`) for the lightweight hinge fold-transition overlay veil.
+    /// Returns strictly `0` when stationary (`blurRadius <= 0.01`) or when `reduceMotion` /
+    /// `reduceTransparency` is enabled so no offscreen `.blur(radius:)` layer wraps the root shell (FLP-498).
+    public static func foldTransitionVeilOpacity(
+        blurRadius: CGFloat,
+        reduceMotion: Bool,
+        reduceTransparency: Bool
+    ) -> Double {
+        guard !reduceMotion,
+              !reduceTransparency,
+              blurRadius.isFinite,
+              blurRadius > 0.01 else {
+            return 0
+        }
+        let maxRadius = max(HCDuoFoldPosturePolicy.maxFoldTransitionBlurRadius, 1)
+        let normalized = min(max(Double(blurRadius / maxRadius), 0), 1)
+        return normalized * 0.45
     }
 
     public static func foldTransitionBlurRadius(
