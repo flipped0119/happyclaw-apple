@@ -23,6 +23,18 @@ struct SessionsSidebarStylePolicy: Equatable, Sendable {
     func sideMargin(isiPadOnMac: Bool, listWidth: CGFloat) -> CGFloat {
         isSidebarColumn ? 0 : HCiPadOnMacChromePolicy.cardListSideMargin(isActive: isiPadOnMac, listWidth: listWidth)
     }
+
+    /// Explicit `.contentMargins(.horizontal, ..., for: .scrollContent)` override, or `nil` when
+    /// iOS 27's vertical toolbar / tab bar occupies a horizontal edge (`hasVerticalToolbar == true`)
+    /// so `.insetGrouped` preserves the system's asymmetric safe-area insets and symmetric rounded corners.
+    func scrollContentHorizontalMargin(
+        isiPadOnMac: Bool,
+        listWidth: CGFloat,
+        hasVerticalToolbar: Bool
+    ) -> CGFloat? {
+        if hasVerticalToolbar { return nil }
+        return sideMargin(isiPadOnMac: isiPadOnMac, listWidth: listWidth)
+    }
 }
 
 /// Native sidebar listing Workspaces and Sessions inside `ChatWorkbenchView`'s `NavigationStack` /
@@ -53,6 +65,7 @@ struct SessionsListContentView: View {
     @Environment(\.hcIsSidebarVisible) var isSidebarVisible
     @Environment(\.hcIsSectionActive) var isSectionActive
     @Environment(\.hcDuoTrailingActionRailShown) var duoTrailingActionRailShown
+    @Environment(\.hcToolbarVerticalEdge) var toolbarVerticalEdge
     @Binding var preferredCompactColumn: NavigationSplitViewColumn
     var onOpenCompactSession: ((String, String) -> Void)?
 
@@ -287,7 +300,11 @@ struct SessionsListContentView: View {
             .listSectionSpacing(style.sectionSpacing)
             .contentMargins(
                 .horizontal,
-                style.sideMargin(isiPadOnMac: HCiPadOnMacChromePolicy.isActive, listWidth: listWidth),
+                style.scrollContentHorizontalMargin(
+                    isiPadOnMac: HCiPadOnMacChromePolicy.isActive,
+                    listWidth: listWidth,
+                    hasVerticalToolbar: toolbarVerticalEdge != nil
+                ),
                 for: .scrollContent
             )
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in

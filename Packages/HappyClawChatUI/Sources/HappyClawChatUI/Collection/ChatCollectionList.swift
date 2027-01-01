@@ -376,8 +376,12 @@ public final class ChatCollectionCell: UICollectionViewCell {
     ) -> UICollectionViewLayoutAttributes {
         let before = layoutAttributes.size
         let fitted = HCPerf.measure(.rowMeasure) { super.preferredLayoutAttributesFitting(layoutAttributes) }
-        if abs(fitted.size.height - before.height) > 0.05
-            || abs(fitted.size.width - before.width) > 0.05 {
+        // Single-column vertical chat list: never let a hosted SwiftUI self-sizing invalidation
+        // narrow a row cell below the compositional layout's proposed column width.
+        if before.width > 0, abs(fitted.size.width - before.width) > 0.05 {
+            fitted.size.width = before.width
+        }
+        if abs(fitted.size.height - before.height) > 0.05 {
             (collectionOwner ?? superview as? ChatMessageCollectionView)?.noteCellSelfSized()
         }
         return fitted
@@ -506,7 +510,10 @@ public struct ChatCollectionList: UIViewRepresentable {
         view.backgroundColor = .clear
         view.alwaysBounceVertical = true
         view.keyboardDismissMode = .interactive
-        view.contentInsetAdjustmentBehavior = .always
+        // Vertical-only scroll view (`alwaysBounceVertical = true`, `alwaysBounceHorizontal = false`):
+        // adjust top/bottom safe-area insets (nav bar + bottom composer dock) without double-insetting
+        // horizontal safe areas (e.g. iPhone Duo's vertical system toolbar) already applied by SwiftUI.
+        view.contentInsetAdjustmentBehavior = .scrollableAxes
         view.selfSizingInvalidation = .enabled
         view.accessibilityIdentifier = "chat-message-scroll"
         if #available(iOS 26.0, *) {
@@ -543,6 +550,7 @@ public struct ChatCollectionList: UIViewRepresentable {
         )
         let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [NSCollectionLayoutItem(layoutSize: size)])
         let section = NSCollectionLayoutSection(group: group)
+        section.contentInsetsReference = .none
         section.interGroupSpacing = ChatCollectionMetrics.rowSpacing
         section.contentInsets = NSDirectionalEdgeInsets(
             top: ChatCollectionMetrics.topPadding,

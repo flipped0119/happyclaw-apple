@@ -532,6 +532,12 @@ struct ScrollGestureHardeningTests {
         settledAttrs.frame = CGRect(x: 0, y: 0, width: 390, height: 80)
         _ = cell.preferredLayoutAttributesFitting(settledAttrs)
         #expect(collectionView.selfSizingGeneration == afterResizeGen)
+
+        // Single-column cells preserve their proposed column width even if hosted content is narrower (FLP-478).
+        let narrowAttrs = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: 0, section: 0))
+        narrowAttrs.frame = CGRect(x: 0, y: 0, width: 384, height: 320)
+        let fitted = cell.preferredLayoutAttributesFitting(narrowAttrs)
+        #expect(abs(fitted.size.width - 384) < 0.1)
     }
 
     @MainActor

@@ -218,8 +218,10 @@ extension GlassChatComposer {
                     .hcSymbolReplace()
                 Text(steer ? "插队" : "排队")
                     .font(.footnote.weight(.semibold))
+                    .lineLimit(1)
                     .contentTransition(.opacity)
             }
+            .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(steer ? palette.onAccent : palette.textPrimary)
         }
         .hcNativeGlassButtonStyle(
@@ -228,6 +230,8 @@ extension GlassChatComposer {
             shape: .capsule
         )
         .controlSize(.small)
+        .fixedSize(horizontal: true, vertical: false)
+        .layoutPriority(2)
         .frame(minHeight: HCComposerHitTarget.minimum)
         .padding(.trailing, 2)
         .accessibilityLabel(steer ? "发送方式：插队，打断当前回复" : "发送方式：排队，等当前回复结束")

@@ -334,6 +334,36 @@ struct CompactChromeScrollAndModelNameTests {
         #expect(HCModelDisplayNamePolicy.compactCandidate(for: "") == nil)
     }
 
+    @Test func modelDisplayNameCompactCandidatesForHyphenatedRawIDs() {
+        // Gemini family + effort & context-window suffix stripping (FLP-478)
+        #expect(HCModelDisplayNamePolicy.compactCandidate(for: "gemini-4-neon-high") == "Neon")
+        #expect(HCModelDisplayNamePolicy.compactCandidate(for: "gemini-4-neon-medium") == "Neon")
+        #expect(HCModelDisplayNamePolicy.compactCandidate(for: "gemini-4-neon-low") == "Neon")
+        #expect(HCModelDisplayNamePolicy.compactCandidate(for: "gemini-4-neon-xhigh") == "Neon")
+        #expect(HCModelDisplayNamePolicy.compactCandidate(for: "gemini-4-neon-max") == "Neon")
+        #expect(HCModelDisplayNamePolicy.compactCandidate(for: "gemini-4-neon-high[1m]") == "Neon")
+        #expect(HCModelDisplayNamePolicy.compactCandidate(for: "gemini-3.8-flash") == "3.8 Flash")
+        #expect(HCModelDisplayNamePolicy.compactCandidate(for: "gemini-2.5-pro") == "2.5 Pro")
+
+        // Claude family
+        #expect(HCModelDisplayNamePolicy.compactCandidate(for: "claude-opus-5-6") == "Opus 5.6")
+        #expect(HCModelDisplayNamePolicy.compactCandidate(for: "claude-sonnet-5-6") == "Sonnet 5.6")
+        #expect(HCModelDisplayNamePolicy.compactCandidate(for: "claude-opus-5-6-high[1m]") == "Opus 5.6")
+        #expect(HCModelDisplayNamePolicy.compactCandidate(for: "claude-3-7-sonnet-20250219") == "3.7 Sonnet")
+
+        // GPT, DeepSeek & Qwen families
+        #expect(HCModelDisplayNamePolicy.compactCandidate(for: "gpt-6.3-astra") == "6.3 Astra")
+        #expect(HCModelDisplayNamePolicy.compactCandidate(for: "gpt-6.3-astra-high") == "6.3 Astra")
+        #expect(HCModelDisplayNamePolicy.compactCandidate(for: "gpt-5.4-mini") == "5.4 Mini")
+        #expect(HCModelDisplayNamePolicy.compactCandidate(for: "deepseek-v4") == "DS V4")
+        #expect(HCModelDisplayNamePolicy.compactCandidate(for: "deepseek-r1") == "DS R1")
+        #expect(HCModelDisplayNamePolicy.compactCandidate(for: "qwen-3-max") == "Q3 Max")
+        #expect(HCModelDisplayNamePolicy.compactCandidate(for: "qwen-2.5-coder") == "Q2.5 Coder")
+
+        // Unrecognized hyphenated IDs still strip trailing effort/context markers.
+        #expect(HCModelDisplayNamePolicy.compactCandidate(for: "custom-model-high[1m]") == "custom-model")
+    }
+
     @Test func composerDraftBoundariesStayStableDuringOrdinaryTyping() {
         let empty = HCComposerDraftBoundaries.evaluate("   \n")
         #expect(empty.isEmpty)

@@ -73,7 +73,13 @@ extension SessionsListContentView {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .listRowBackground(directoryRowBackground)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(
+                    top: 4,
+                    leading: sidebarStyle.filterBarHorizontalInset,
+                    bottom: 4,
+                    trailing: sidebarStyle.isSidebarColumn ? 16 : 0
+                ))
             }
         }
         if projection.groups.isEmpty && projection.archived.isEmpty {
