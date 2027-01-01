@@ -17,17 +17,21 @@ struct HCWorkItemSidebarGroupPolicyTests {
         let router = session("router", "team_router")
         let job = session("job", "work_item", automation: "auto")
         let auto = session("auto", "automation")
+        let spawn = SessionInfo(id: "spawn", name: "spawn", kind: "spawn", createdAt: "created")
         let first = session("first", "work_item")
         let last = session("last", "work_item", automation: "")
         let items = Policy.listItems(
-            from: [pinned, session("child", "work_item"), chat, first, router, job, last, auto],
+            from: [pinned, session("child", "work_item"), first, chat, router, job, last, auto, spawn],
             excludingFoldedIds: ["child"]
         )
-        let group = HCWorkItemSidebarGroup(sessions: [first, last])
-        #expect(items == [.session(pinned), .session(chat), .workItems(group), .session(router), .session(job), .session(auto)])
-        #expect(items.map(\.id) == ["session::pin", "session::chat", "work_items", "session::router", "session::job", "session::auto"])
-        #expect(group.count == 2)
+        let group = HCWorkItemSidebarGroup(sessions: [first, job, last, auto, spawn])
+        // FLP-505: Ordinary/pinned user conversations always precede the trailing background-task group.
+        #expect(items == [.session(pinned), .session(chat), .session(router), .workItems(group)])
+        #expect(items.map(\.id) == ["session::pin", "session::chat", "session::router", "work_items"])
+        #expect(group.count == 5)
         #expect(group.contains(sessionId: "last"))
+        #expect(group.contains(sessionId: "auto"))
+        #expect(group.contains(sessionId: "spawn"))
         #expect(!group.contains(sessionId: "child"))
         #expect(Policy.listItems(from: [first], excludingFoldedIds: ["first"]).isEmpty)
     }
@@ -40,11 +44,12 @@ struct HCWorkItemSidebarGroupPolicyTests {
         }
         #expect(visible(workers, 0).isEmpty)
         #expect(visible(workers, 5) == ["work_items"])
-        #expect(visible(workers + chats, 5) == ["work_items"] + visible(chats, 5))
-        #expect(visible(chats + workers, 8) == visible(chats, 8))
+        // FLP-505: conversationLimit goes strictly to ordinary conversations; background tasks trail after.
+        #expect(visible(workers + chats, 5) == visible(chats, 5) + ["work_items"])
+        #expect(visible(chats + workers, 8) == visible(chats, 8) + ["work_items"])
         #expect(visible(chats + workers, 9) == visible(chats, 8) + ["work_items"])
         let middle = Array(chats.prefix(5)) + workers + Array(chats.suffix(3))
-        #expect(visible(middle, 5) == visible(chats, 5))
+        #expect(visible(middle, 5) == visible(chats, 5) + ["work_items"])
         #expect(visible(middle, 8).count == 9)
     }
 

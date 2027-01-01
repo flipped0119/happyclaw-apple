@@ -265,6 +265,23 @@ public final class SessionFeedModel {
         }
     }
 
+    /// Active single-workspace filter name when the user explicitly narrowed the Recent feed.
+    public var activeWorkspaceFilterName: String? {
+        guard case .workspace(let jid) = scope else { return nil }
+        return store.workspaces.first(where: { $0.jid == jid })?.name
+    }
+
+    /// True only when the Recent feed is explicitly filtered to a single workspace.
+    public var isWorkspaceFiltered: Bool {
+        if case .workspace = scope { return true }
+        return false
+    }
+
+    /// Restores the Recent feed back to cross-workspace all-workspaces mode.
+    public func clearWorkspaceFilter() {
+        setScope(.all)
+    }
+
     /// Target workspace when tapping "新建会话" from the top bar.
     public var activeTargetWorkspace: WorkspaceGroup? {
         if case .workspace(let jid) = scope,
@@ -279,16 +296,16 @@ public final class SessionFeedModel {
         SessionFeedVisibility.conversationCount(store.sessionsByWorkspace[workspaceJid] ?? [])
     }
 
-    /// Restores the user's last selected workspace scope for the current account identity.
+    /// Ensures the Recent conversation feed always opens in cross-workspace `.all` mode by default
+    /// instead of locking users into a stale single-workspace filter from a prior session (FLP-505).
+    /// Also clears any legacy single-workspace scope persisted before FLP-505.
     public func restoreSavedScopeIfNeeded() {
         guard !didRestoreSavedScope, !store.workspaces.isEmpty else { return }
         didRestoreSavedScope = true
-        guard let saved = userDefaults.string(forKey: savedScopeKey), !saved.isEmpty else { return }
-        if saved == "__all__" {
-            scope = .all
-        } else if store.workspaces.contains(where: { $0.jid == saved }) {
-            scope = .workspace(saved)
-        } else {
+        if let saved = userDefaults.string(forKey: savedScopeKey), !saved.isEmpty, saved != "__all__" {
+            userDefaults.removeObject(forKey: savedScopeKey)
+        }
+        if case .workspace = scope {
             scope = .all
         }
     }
@@ -688,13 +705,10 @@ public final class SessionFeedModel {
     }
 
     private func persistScope(_ newScope: SessionFeed.Scope) {
-        switch newScope {
-        case .all:
-            userDefaults.set("__all__", forKey: savedScopeKey)
-        case .workspace(let jid):
-            userDefaults.set(jid, forKey: savedScopeKey)
-        case .pinned:
-            break
+        // FLP-505: Single-workspace filtering in Recent mode is an explicit in-session filter and
+        // must never persist across launches/re-entries to lock users out of other workspaces.
+        if case .all = newScope {
+            userDefaults.removeObject(forKey: savedScopeKey)
         }
     }
 

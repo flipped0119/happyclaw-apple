@@ -37,7 +37,7 @@ final class HappyClawNavigationUITests: XCTestCase {
         close.tap()
         XCTAssertFalse(close.waitForExistence(timeout: 2), "关闭后 sheet 应收起")
         XCTAssertTrue(app.buttons["工作区文件与 Git 变更"].waitForExistence(timeout: 6), "关闭后仍在对话页")
-        XCTAssertFalse(app.staticTexts["实时主题画廊"].exists, "不能切到「平台」标签页")
+        XCTAssertFalse(app.descendants(matching: .any)["appearance-live-preview"].exists, "不能切到「平台」标签页")
     }
 
     /// 长会话里反复打开检查器。每次打开的点击→首帧耗时写进系统日志（`inspector_open ms=`）。

@@ -15,7 +15,7 @@ public struct HappyClawSettingsTabsView: View {
 
     public var body: some View {
         TabView {
-            Tab("外观主题", systemImage: "paintpalette") {
+            Tab("外观", systemImage: "paintpalette") {
                 AppearanceSettingsView()
             }
             Tab("语音输入", systemImage: "waveform.and.mic") {
@@ -36,103 +36,58 @@ struct AppearanceSettingsView: View {
         @Bindable var preferences = environment.preferences
 
         Form {
-            // 1. Lightweight Telegram-style Live Theme Gallery (zero nested ScrollViews or textSelection
-            //    inside UICollectionView Form cells so rapid theme switching is 60fps and crash-free on iOS 26/27).
+            // 1. Lightweight live preview directly on the reading canvas (single surface, zero nested
+            //    card-in-card borders or nested ScrollViews so theme switching stays 60fps and clean).
             Section {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        HCBrandMark(size: 24)
-                        Text("实时主题画廊")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(palette.textSecondary)
-                        Spacer()
-                        HCStatusBadge(palette.scheme.displayName, tone: .accent)
-                    }
-
-                    // Simulated User Bubble
-                    HStack {
-                        Spacer(minLength: 36)
-                        Text("帮我对比一下当前主题的正文、代码与 Diff 高亮观感")
+                        Spacer(minLength: 40)
+                        Text("帮我对比当前主题的正文与代码观感")
                             .font(.subheadline)
                             .foregroundStyle(palette.textPrimary)
                             .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
+                            .padding(.vertical, 7)
                             .background(
                                 RoundedRectangle(cornerRadius: palette.bubbleCornerRadius, style: .continuous)
                                     .fill(palette.userBubble)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: palette.bubbleCornerRadius, style: .continuous)
-                                            .strokeBorder(palette.border.opacity(palette.borderOpacity), lineWidth: 0.7)
-                                    )
                             )
                     }
 
-                    // Simulated Assistant Reply (Prose + Quote + Compact Diff/Code Preview)
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("已切换至「\(palette.scheme.displayName)」风格，支持**日夜双主题**、全局字号与代码块换行调节。")
-                            .font(palette.proseFont(size: 15))
-                            .foregroundStyle(palette.textPrimary)
-                            .lineSpacing(3.5)
+                    Text("已应用「\(palette.scheme.displayName)」主题，正文、代码与字号实时生效。")
+                        .font(palette.proseFont(size: 15))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineSpacing(3)
 
-                        HStack(alignment: .top, spacing: 8) {
-                            RoundedRectangle(cornerRadius: 2, style: .continuous)
-                                .fill(palette.accent.opacity(0.8))
-                                .frame(width: 3, height: 18)
-                            Text("引用块与 Diff 高亮实时跟随主题色板。")
-                                .font(.caption)
-                                .foregroundStyle(palette.textSecondary)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            RoundedRectangle(cornerRadius: max(8, palette.cardCornerRadius - 4), style: .continuous)
-                                .fill(palette.surface.opacity(0.7))
-                        )
-
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("swift · diff")
-                                .font(.caption2.weight(.semibold).monospaced())
-                                .foregroundStyle(palette.textMuted)
-                            Text("- let oldTabBarHidden = false")
-                                .font(palette.codeFont)
-                                .foregroundStyle(palette.danger)
-                                .lineLimit(palette.wrapsCodeLines ? nil : 1)
-                                .padding(.horizontal, 4)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(palette.danger.opacity(palette.isDark ? 0.16 : 0.11))
-                            Text("+ let hideTabBarInChat = isCompact")
-                                .font(palette.codeFont)
-                                .foregroundStyle(palette.success)
-                                .lineLimit(palette.wrapsCodeLines ? nil : 1)
-                                .padding(.horizontal, 4)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(palette.success.opacity(palette.isDark ? 0.16 : 0.11))
-                        }
-                        .padding(9)
-                        .background(
-                            RoundedRectangle(cornerRadius: max(8, palette.cardCornerRadius - 2), style: .continuous)
-                                .fill(palette.codeBackground)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: max(8, palette.cardCornerRadius - 2), style: .continuous)
-                                        .strokeBorder(palette.border.opacity(palette.borderOpacity), lineWidth: 0.7)
-                                )
-                        )
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("- let oldLayout = .twoColumn")
+                            .font(palette.codeFont)
+                            .foregroundStyle(palette.danger)
+                            .lineLimit(palette.wrapsCodeLines ? nil : 1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(palette.danger.opacity(palette.isDark ? 0.16 : 0.10))
+                        Text("+ let newLayout = .singleColumn")
+                            .font(palette.codeFont)
+                            .foregroundStyle(palette.success)
+                            .lineLimit(palette.wrapsCodeLines ? nil : 1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(palette.success.opacity(palette.isDark ? 0.16 : 0.10))
                     }
-                    .padding(10)
+                    .padding(.vertical, 6)
                     .background(
-                        RoundedRectangle(cornerRadius: palette.cardCornerRadius, style: .continuous)
-                            .fill(palette.canvas)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: palette.cardCornerRadius, style: .continuous)
-                                    .strokeBorder(palette.border.opacity(0.6), lineWidth: 0.6)
-                            )
+                        RoundedRectangle(cornerRadius: max(8, palette.cardCornerRadius - 4), style: .continuous)
+                            .fill(palette.codeBackground)
                     )
                 }
                 .padding(.vertical, 4)
-                .listRowBackground(palette.groupedCard)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("appearance-live-preview")
+                .listRowBackground(palette.canvas)
             } header: {
-                Text("所见即所得预览")
+                Text("预览")
             }
 
             // 2. Light / Dark Mode + Independent Dual Theme Selection
@@ -365,7 +320,7 @@ struct AppearanceSettingsView: View {
             }
         }
         .hcGroupedFormStyle()
-        .navigationTitle("主题、字体与液态玻璃")
+        .navigationTitle("外观")
     }
 
     @ViewBuilder
