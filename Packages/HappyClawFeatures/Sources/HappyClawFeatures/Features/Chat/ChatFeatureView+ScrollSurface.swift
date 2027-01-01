@@ -71,7 +71,7 @@ extension ChatFeatureView {
             ScrollView {
                 swiftUIListContent(timeline: timeline)
             }
-            .hcBottomSoftScrollEdge()
+            .hcSoftScrollEdge()
             .hcTopScrollEdgeBlur(isContentUnderBar: isContentUnderTopBar)
             .overlay(alignment: .bottom) { HCFooterFog(color: palette.canvas) }
             .accessibilityIdentifier("chat-message-scroll")

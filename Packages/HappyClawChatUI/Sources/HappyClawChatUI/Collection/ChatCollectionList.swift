@@ -545,14 +545,21 @@ public struct ChatCollectionList: UIViewRepresentable {
         view.selfSizingInvalidation = .enabled
         view.accessibilityIdentifier = "chat-message-scroll"
         if #available(iOS 26.0, *) {
-            // Keep top edge automatic so standard navigation bars and glass title capsules never
-            // double-stack a custom top blur; keep soft refraction on the bottom composer dock.
-            view.topEdgeEffect.style = .automatic
-            view.bottomEdgeEffect.style = .soft
+            Self.applyEdgeEffects(to: view)
         }
         context.coordinator.callbacks = callbacks
         context.coordinator.attach(view, adapter: adapter)
         return view
+    }
+
+    @available(iOS 26.0, *)
+    static func applyEdgeEffects(to view: UIScrollView) {
+        // Explicit progressive `.soft` fade on both top (navigation bar / title capsule) and bottom
+        // (composer dock); `.automatic` resolves to a hard-cut edge inside NavigationStack on iOS 26/27.
+        view.topEdgeEffect.style = ChatCollectionEdgeEffectPolicy.topStyle == .soft ? .soft : .automatic
+        view.topEdgeEffect.isHidden = ChatCollectionEdgeEffectPolicy.isTopHidden
+        view.bottomEdgeEffect.style = ChatCollectionEdgeEffectPolicy.bottomStyle == .soft ? .soft : .automatic
+        view.bottomEdgeEffect.isHidden = ChatCollectionEdgeEffectPolicy.isBottomHidden
     }
 
     public func updateUIView(_ view: ChatMessageCollectionView, context: Context) {

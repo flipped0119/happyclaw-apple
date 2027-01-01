@@ -1,6 +1,9 @@
 import CoreGraphics
 import Testing
 @testable import HappyClawChatUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 @Suite("ChatCollectionTopInset & ChatTraceStyle")
 struct ChatCollectionTopInsetTests {
@@ -59,5 +62,28 @@ struct ChatCollectionTopInsetTests {
     func traceDisclosuresUseFlatContainerOnAllPlatforms() {
         #expect(ChatTraceStyle.usesFlatContainer(isMac: false) == true)
         #expect(ChatTraceStyle.usesFlatContainer(isMac: true) == true)
+    }
+
+    @Test("Chat collection list enforces visible soft scroll-edge blur on both top and bottom (FLP-488)")
+    @MainActor
+    func chatCollectionEnforcesSoftTopAndBottomEdgeEffects() {
+        #expect(ChatCollectionEdgeEffectPolicy.topStyle == .soft)
+        #expect(ChatCollectionEdgeEffectPolicy.isTopHidden == false)
+        #expect(ChatCollectionEdgeEffectPolicy.bottomStyle == .soft)
+        #expect(ChatCollectionEdgeEffectPolicy.isBottomHidden == false)
+        #if canImport(UIKit)
+        if #available(iOS 26.0, *) {
+            let scrollView = UIScrollView()
+            scrollView.topEdgeEffect.style = .automatic
+            scrollView.topEdgeEffect.isHidden = true
+            scrollView.bottomEdgeEffect.style = .automatic
+            scrollView.bottomEdgeEffect.isHidden = true
+            ChatCollectionList.applyEdgeEffects(to: scrollView)
+            #expect(scrollView.topEdgeEffect.style == .soft)
+            #expect(scrollView.topEdgeEffect.isHidden == false)
+            #expect(scrollView.bottomEdgeEffect.style == .soft)
+            #expect(scrollView.bottomEdgeEffect.isHidden == false)
+        }
+        #endif
     }
 }
