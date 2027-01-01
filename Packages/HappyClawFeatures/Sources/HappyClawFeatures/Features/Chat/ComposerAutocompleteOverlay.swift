@@ -179,6 +179,7 @@ enum ComposerAutocompletePolicy {
 struct ComposerAutocompleteOverlay: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
+    @Environment(\.hcPalette) private var palette
     let trigger: ComposerAutocompleteTrigger
     /// Precomputed by the composer once per render so filtering doesn't run twice per keystroke.
     let options: [ComposerAutocompleteChoice]
@@ -236,6 +237,15 @@ struct ComposerAutocompleteOverlay: View {
         return sessionKey
     }
 
+    private var overlaySurfaceBackground: some View {
+        RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .fill(palette.elevated)
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(palette.border.opacity(0.65), lineWidth: 0.5)
+            )
+    }
+
     var body: some View {
         Group {
             if !options.isEmpty {
@@ -244,29 +254,44 @@ struct ComposerAutocompleteOverlay: View {
                         VStack(spacing: 0) {
                             ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
                                 if index == 0 || (option.id.hasPrefix("skill:") && !options[index - 1].id.hasPrefix("skill:")) {
-                                    Text(sectionTitle(option)).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 6)
+                                    Text(sectionTitle(option))
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(palette.textMuted)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
                                 }
                                 Button { apply(option) } label: {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(option.title).font(.caption.weight(.semibold))
-                                        Text(option.subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                                    }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(.horizontal, 12)
-                                        .background(index == selection ? Color.accentColor.opacity(0.16) : Color.clear)
-                                        .contentShape(Rectangle())
-                                }.buttonStyle(.plain)
-                                    // Keyboard-navigation focus on mouse-down (macOS Full Keyboard Access)
-                                    // would blur the composer and remove the overlay before the click lands.
-                                    .focusable(false)
-                                    .id(option.id).accessibilityLabel(option.title + "，" + option.subtitle)
+                                        Text(option.title)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(palette.textPrimary)
+                                        Text(option.subtitle)
+                                            .font(.caption2)
+                                            .foregroundStyle(palette.textSecondary)
+                                            .lineLimit(1)
+                                    }
+                                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                    .padding(.horizontal, 12)
+                                    .background(index == selection ? palette.accent.opacity(0.16) : Color.clear)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                // Keyboard-navigation focus on mouse-down (macOS Full Keyboard Access)
+                                // would blur the composer and remove the overlay before the click lands.
+                                .focusable(false)
+                                .id(option.id)
+                                .accessibilityLabel(option.title + "，" + option.subtitle)
                             }
                         }
-                    }.frame(maxHeight: maxHeight)
-                        .onChange(of: selection) { _, index in
-                            if options.indices.contains(index) { proxy.scrollTo(options[index].id) }
-                        }
+                    }
+                    .frame(maxHeight: maxHeight)
+                    .onChange(of: selection) { _, index in
+                        if options.indices.contains(index) { proxy.scrollTo(options[index].id) }
+                    }
                 }
-                .hcLiquidGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: false)
+                .background(overlaySurfaceBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("补全建议")
                 .accessibilityAction(.escape) { onDismiss?() }
@@ -277,10 +302,11 @@ struct ComposerAutocompleteOverlay: View {
                     systemImage: scene.isLoadingActiveAutocompleteFiles ? "hourglass" : "doc.questionmark"
                 )
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.textSecondary)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .padding(.horizontal, 12)
-                .hcLiquidGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: false)
+                .background(overlaySurfaceBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .accessibilityElement(children: .combine)
                 .accessibilityAction(.escape) { onDismiss?() }
             }

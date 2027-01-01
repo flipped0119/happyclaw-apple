@@ -191,13 +191,10 @@ struct BackgroundTaskTerminalPane: View {
                     } label: {
                         Label("回到最新", systemImage: "arrow.down")
                             .hcFont(.caption, weight: .semibold)
-                            .foregroundStyle(palette.accent)
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 44)
-                            .contentShape(Capsule())
+                            .padding(.horizontal, 4)
+                            .frame(minHeight: 30)
                     }
-                    .buttonStyle(.plain)
-                    .hcLiquidGlass(in: Capsule(), interactive: true)
+                    .hcNativeGlassButtonStyle(prominent: false, tint: palette.accent, shape: .capsule)
                     .padding(10)
                 }
             }

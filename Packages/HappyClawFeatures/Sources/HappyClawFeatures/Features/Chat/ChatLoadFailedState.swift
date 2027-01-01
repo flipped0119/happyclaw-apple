@@ -10,28 +10,23 @@ struct ChatLoadFailedState: View {
     @Environment(\.hcPalette) private var palette
 
     var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "exclamationmark.bubble")
-                .font(.largeTitle)
-                .foregroundStyle(palette.textMuted)
-            Text("对话记录没能加载出来")
-                .font(.headline)
-                .foregroundStyle(palette.textPrimary)
+        ContentUnavailableView {
+            Label("对话记录没能加载出来", systemImage: "exclamationmark.bubble")
+        } description: {
             Text(ChatErrorText.display(message))
-                .font(.subheadline)
-                .foregroundStyle(palette.textSecondary)
-                .multilineTextAlignment(.center)
+        } actions: {
             Button {
                 store.chatError = nil
                 Task { await store.reconnectChat() }
             } label: {
-                Text("重试").font(.subheadline.weight(.semibold)).frame(minWidth: 96, minHeight: 36)
+                Text("重试")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minWidth: 96, minHeight: 36)
             }
             .buttonStyle(.borderedProminent)
             .tint(palette.accent)
         }
-        .padding(.horizontal, 32)
-        .padding(.top, 96)
+        .padding(.top, 64)
         .frame(maxWidth: .infinity)
         .accessibilityIdentifier("chat-load-failed")
     }

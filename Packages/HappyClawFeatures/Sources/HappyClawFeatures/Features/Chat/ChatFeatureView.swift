@@ -67,6 +67,9 @@ struct ChatFeatureView: View {
     /// Adapter of the `UICollectionView` list engine (`HCChatListEnginePolicy`).
     var collectionViewport: CollectionChatViewportAdapter { coordinators.collectionViewport }
     var compactFloating: HCCompactFloatingController { coordinators.compactFloating }
+    #if canImport(UIKit)
+    var windowBox: WeakWindowBox { coordinators.windowBox }
+    #endif
 
     @State var isContentUnderTopBar = false
     /// Top safe-area clearance captured outside `ChatCollectionList`'s `.ignoresSafeArea(.container, edges: .top)`
@@ -84,6 +87,7 @@ struct ChatFeatureView: View {
     @State var fallbackSearchBarVisible = false
     @State var fallbackInChatSearchQuery = ""
     @State var cachedSearchMatchIds: [String] = []
+    @State var activeSearchMatchMessageId: String?
     @State var fallbackActiveSearchMatchIndex = 0
 
     var isSearchBarVisible: Bool {
@@ -130,6 +134,7 @@ struct ChatFeatureView: View {
     @State var isSoftwareKeyboardCoveringComposer = false
     @State var isComposerFocused: Bool = false
     @State var liveTurn = ChatLiveTurnState()
+    @State var loadingProjection = ChatSessionLoadingProjection()
     @State var rowAction: ChatRowAction?
     @State var freshRows = ChatFreshRows()
     @FocusState var isSearchFieldFocused: Bool
@@ -209,11 +214,10 @@ struct ChatFeatureView: View {
     var centersComposer: Bool {
         // iOS never centres; returning early keeps this off the per-render dependency list.
         guard HCReadingColumnPolicy.isMacPlatform else { return false }
-        let loading = scene.activeSessionKey.map { store.loadingMessageKeys.contains($0) } ?? false
         return HCReadingColumnPolicy.centersComposer(
             isMac: HCReadingColumnPolicy.isMacPlatform,
             hasMessages: !scene.activeMessages.isEmpty,
-            isLoading: loading,
+            isLoading: isActiveSessionLoading,
             isStreaming: liveTurn.isVisible
         )
     }
@@ -266,20 +270,12 @@ struct ChatFeatureView: View {
 
 
     var body: some View {
-        @Bindable var bindableScene = scene
         let baseContent = chatContentVStack
             .navigationTitle(scene.selectedSession?.name ?? "HappyClaw")
         #if canImport(UIKit)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(horizontalSizeClass == .compact ? .hidden : .automatic, for: .tabBar)
             .toolbar(isCompactFloatingEligible ? .hidden : .automatic, for: .navigationBar)
-            .background { HCChatWindowAnchor(windowBox: coordinators.windowBox) }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
-                isSoftwareKeyboardCoveringComposer = HCKeyboardFramePolicy.coversComposer(note, in: coordinators.windowBox.window)
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-                isSoftwareKeyboardCoveringComposer = false
-            }
         #else
             // macOS: the window draws the title itself (session name, then workspace and
             // connection state); clicking it opens the same actions as iOS's title button.
@@ -289,62 +285,17 @@ struct ChatFeatureView: View {
             ))
             .toolbarTitleMenu { macTitleMenu }
         #endif
+            // When hosted inside `UnifiedRegularSplitShell`, these scene-driven sheets (notably
+            // `WorkspaceFilesBrowserSheet` with unsaved file drafts) are presented above the
+            // Book Posture branch so hinge transitions never dismiss active editor sessions.
+            .background {
+                if shellTransientState == nil {
+                    ChatShellSheetsHost(store: store, scene: scene)
+                }
+            }
 
         // Mac: plain toolbar glyphs like Mail and NetNewsWire, not one large glass capsule.
-        applyingChatShellSheetsIfNeeded(
-            to: applyingChatToolbar(to: baseContent)
-                .task { await store.loadChatSkillsIfNeeded() }
-        )
-    }
-
-    @ViewBuilder
-    private func applyingChatShellSheetsIfNeeded<V: View>(to view: V) -> some View {
-        // When hosted inside `UnifiedRegularSplitShell`, these scene-driven sheets (notably
-        // `WorkspaceFilesBrowserSheet` with unsaved file drafts) are presented above the
-        // Book Posture branch so hinge transitions never dismiss active editor sessions.
-        if shellTransientState != nil {
-            view
-        } else {
-            @Bindable var bindableScene = scene
-            view
-                #if canImport(UIKit) && canImport(SafariServices)
-                .sheet(item: $bindableScene.presentedWebPage) { page in
-                    HCSafariView(url: page.url).ignoresSafeArea(edges: .bottom)
-                }
-                #endif
-                .sheet(item: Binding<WorkspaceGroup?>(
-                    get: { scene.showWorkspaceFilesSheet ? scene.selectedWorkspace : nil },
-                    set: {
-                        if $0 == nil {
-                            scene.showWorkspaceFilesSheet = false
-                            scene.pendingFilesBrowserSubpath = ""
-                        }
-                    }
-                )) { ws in
-                    WorkspaceFilesBrowserSheet(
-                        workspace: ws,
-                        sessionId: scene.selectedSessionId,
-                        initialSubpath: scene.pendingFilesBrowserSubpath
-                    )
-                }
-                .sheet(item: $bindableScene.backgroundTasksSheet) { request in
-                    BackgroundTasksSheetView(request: request)
-                        .presentationDetents([.medium, .large])
-                        .presentationDragIndicator(.visible)
-                        .hcAdaptiveSheetFrame(minWidth: 520, idealWidth: 620, minHeight: 460, idealHeight: 640)
-                }
-                .sheet(isPresented: $bindableScene.showQuickSwitcher, onDismiss: {
-                    if let jid = store.deferredSessionCreationWorkspaceJid {
-                        store.deferredSessionCreationWorkspaceJid = nil
-                        scene.newSessionWorkspaceJid = jid
-                    }
-                }) {
-                    QuickWorkspaceSwitcherSheet()
-                        .presentationDetents([.medium, .large])
-                        .presentationDragIndicator(.visible)
-                        .hcAdaptiveSheetFrame(minWidth: 460, idealWidth: 520, minHeight: 440, idealHeight: 560)
-                }
-        }
+        applyingChatToolbar(to: baseContent)
     }
 
     /// Hoists `#available` out of `@ToolbarContentBuilder` to avoid Xcode 27.2 Release `-O`
@@ -402,6 +353,10 @@ struct ChatFeatureView: View {
             .visibilityPriority(.low)
         }
 
+        if scene.selectedWorkspace != nil || scene.activeSessionKey != nil {
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+        }
+
         ToolbarItem(placement: .primaryAction) {
             chatMoreActionsToolbarMenu
         }
@@ -457,7 +412,6 @@ struct ChatFeatureView: View {
             scene.showWorkspaceFilesSheet = true
         } label: {
             Label("文件", systemImage: "folder")
-                .foregroundStyle(palette.textPrimary)
         }
         .help("工作区文件与 Git 变更")
         .accessibilityLabel("工作区文件与 Git 变更")
@@ -472,6 +426,10 @@ struct ChatFeatureView: View {
                 isSearchFieldFocused = true
             } else {
                 inChatSearchQuery = ""
+                cachedSearchMatchIds = []
+                activeSearchMatchMessageId = nil
+                activeSearchMatchIndex = 0
+                isSearchFieldFocused = false
             }
         }
     }
@@ -640,7 +598,6 @@ struct ChatMoreActionsMenu: View {
                     .frame(width: 30, height: 30)
             } else {
                 Image(systemName: "ellipsis.circle")
-                    .foregroundStyle(palette.textPrimary)
             }
         }
         .modifier(ChatMoreActionsMenuStyle(compactStyle: compactStyle))
@@ -665,7 +622,7 @@ private struct ChatMoreActionsMenuStyle: ViewModifier {
 
 #if canImport(UIKit)
 /// Zero-size UIKit anchor capturing the enclosing `UIWindow` for multi-window keyboard geometry.
-private struct HCChatWindowAnchor: UIViewRepresentable {
+struct HCChatWindowAnchor: UIViewRepresentable {
     let windowBox: ChatFeatureView.WeakWindowBox
 
     final class AnchorView: UIView {

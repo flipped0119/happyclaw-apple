@@ -55,10 +55,8 @@ struct RunStatusBar: View {
             RunStatusElapsedText(startedAt: status.runStartedAt, frozenAt: status.interruptedAt)
         }
         .frame(minHeight: 16)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        // Glass lives outside the 1Hz timeline: only the elapsed text is re-evaluated each tick.
-        .hcLiquidGlass(in: RoundedRectangle(cornerRadius: 15), interactive: interactive)
+        .padding(.horizontal, 4)
+        .padding(.vertical, 2)
     }
 }
 

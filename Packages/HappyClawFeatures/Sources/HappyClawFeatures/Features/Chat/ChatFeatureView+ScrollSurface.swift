@@ -41,89 +41,73 @@ extension ChatFeatureView {
         Group {
             switch surfaceEngine {
             case .swiftUI:
-                forwardingScrollEvents(swiftUIScrollSurface)
+                swiftUIScrollSurface
             case .table:
                 #if canImport(AppKit) && !targetEnvironment(macCatalyst)
-                forwardingScrollEvents(tableScrollSurface)
+                tableScrollSurface
                 #else
                 // Unreachable: the policy never picks the table where AppKit cannot host it.
-                forwardingScrollEvents(swiftUIScrollSurface)
+                swiftUIScrollSurface
                 #endif
             case .collectionView:
                 #if canImport(UIKit)
-                forwardingScrollEvents(collectionScrollSurface)
+                collectionScrollSurface
                 #else
                 // Unreachable: the policy never picks the collection view without UIKit.
-                forwardingScrollEvents(swiftUIScrollSurface)
+                swiftUIScrollSurface
                 #endif
             }
         }
         .environment(\.chatScrollSelectionGate, scroll.selectionGate)
+        .background {
+            ChatScrollEventForwarder(
+                store: store,
+                scene: scene,
+                scroll: scroll,
+                viewport: viewport,
+                tableViewport: tableViewport,
+                collectionViewport: collectionViewport,
+                renderWindow: renderWindow,
+                renderTargetId: renderTargetId,
+                showsLiveTurn: showsLiveTurn,
+                isStreaming: liveTurn.isStreaming,
+                reduceMotion: reduceMotion,
+                isKeyboardActive: isKeyboardActive,
+                onRenderWindowChanged: {
+                    let action = afterWindowChange
+                    afterWindowChange = nil
+                    action?()
+                },
+                onStreamingStopped: { collapseRenderWindowIfIdle() }
+            )
+        }
     }
 
     /// Scope `ScrollViewReader` to the scroll surface so a session switch hands the adapter a
     /// proxy bound to the live `ScrollView`. Recovery remounts the surface through the adapter's
     /// `surfaceToken`; the controller keeps its rebuild budget across that `.mount` (same session key).
     var swiftUIScrollSurface: some View {
-        ScrollViewReader { proxy in
-            // Read once: each `activeMessages` read re-checks the memo inputs.
-            let timeline = scene.activeMessages
-            ScrollView {
-                swiftUIListContent(timeline: timeline)
-            }
-            .hcSoftScrollEdge()
-            .hcTopScrollEdgeBlur(isContentUnderBar: isContentUnderTopBar)
-            .overlay(alignment: .bottom) { HCFooterFog(color: palette.canvas) }
-            .accessibilityIdentifier("chat-message-scroll")
-            // Row expand/collapse flags and row sheets live at list scope so a recycled row
-            // comes back with its state on its first frame (no height jump on re-entry).
-            .environment(\.chatRowUIState, rowUIState)
-            .modifier(ChatRowActionPresenter(action: $rowAction))
-            // Persona ChatPanel / Apple iOS 18+ fine-grained scroll anchors:
-            // - `.top` for alignment so short threads sit naturally at the top
-            // - `.bottom` for initialOffset so opening a session lands at the newest message
-            // - `.bottom` for sizeChanges so live streaming stays pinned at 120Hz natively
-            //   WITHOUT manual `proxy.scrollTo` loops fighting ScrollView's contentOffset!
-            .defaultScrollAnchor(.top, for: .alignment)
-            .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .defaultScrollAnchor(followsBottomOnSizeChange ? .bottom : nil, for: .sizeChanges)
-            .environment(\.chatRowPin, rowPin)
-            .scrollDismissesKeyboard(.interactively)
-            .onScrollPhaseChange { oldPhase, newPhase in
-                scroll.handle(.scrollPhaseChanged(old: .init(oldPhase), new: .init(newPhase)))
-            }
-            // One observer instead of three: SwiftUI runs every transform on every scrolled
-            // frame, so the top-bar flag, the reading band and the bottom bucket are sampled
-            // together and each consumer is told only when its own part changed.
-            .onScrollGeometryChange(for: ScrollSample.self) { geo in
-                ScrollSample(
-                    isContentUnderTopBar: geo.contentOffset.y + geo.contentInsets.top > 1,
-                    band: VisibleBand(geo),
-                    // `nil` before container layout so no synthetic bucket is emitted.
-                    bucket: geo.containerSize.height > 0 ? HCChatScrollPolicy.bottomBucket(
-                        contentOffsetY: geo.contentOffset.y,
-                        contentHeight: geo.contentSize.height,
-                        containerHeight: geo.containerSize.height,
-                        topInset: geo.contentInsets.top
-                    ) : nil
-                )
-            } action: { old, new in
+        let timeline = scene.activeMessages
+        return ChatSwiftUISurfaceView(
+            viewport: viewport,
+            scroll: scroll,
+            rowUIState: rowUIState,
+            rowPin: rowPin,
+            rowAction: $rowAction,
+            isContentUnderTopBar: isContentUnderTopBar,
+            followsBottomOnSizeChange: followsBottomOnSizeChange,
+            showsLiveTurn: showsLiveTurn,
+            horizontalPadding: horizontalPadding,
+            hideJumpButton: isCompactFloatingCollapsed,
+            content: { AnyView(swiftUIListContent(timeline: timeline)) },
+            onScrollSample: { old, new in
                 handleScrollSample(from: old, to: new, tracker: viewport.tracker)
-            }
-            .overlay(alignment: .bottom) {
-                // Leaf view: scroll-state changes re-render only the overlay, not the whole list.
-                ChatScrollOverlay(
-                    scroll: scroll,
-                    showsLiveTurn: showsLiveTurn,
-                    horizontalPadding: horizontalPadding,
-                    hideJumpButton: isCompactFloatingCollapsed
-                )
-            }
-            .onAppear {
+            },
+            onAppearWithProxy: { proxy in
                 viewport.proxy = proxy
                 mountScrollSurface(viewport)
             }
-        }
+        )
     }
 
     /// Keep the end of the content in view while it grows: only while following the bottom, and
@@ -138,6 +122,13 @@ extension ChatFeatureView {
         rowPin.stopFollowingBottom = { [weak scroll] in scroll?.perform(.reading) }
         renderTargetId = rememberedAnchorId()
         liveTurn = ChatLiveTurnState(reducer: scene.activeReducer)
+        loadingProjection = ChatSessionLoadingProjection(
+            sessionKey: scene.activeSessionKey,
+            isLoading: ChatSessionLoadingObserver.isActiveSessionLoading(
+                activeSessionKey: scene.activeSessionKey,
+                loadingMessageKeys: store.loadingMessageKeys
+            )
+        )
         scroll.handle(.mount(sessionKey: scene.activeSessionKey))
         if scene.activeSessionKey != nil {
             HCInteractionTiming.endAfterFirstFrame(.sessionOpen, scope: scene.timingScope)
@@ -162,61 +153,6 @@ extension ChatFeatureView {
                 collapseRenderWindowIfIdle()
             }
         }
-    }
-
-    /// Conversation changes every engine forwards to the controller.
-    func forwardingScrollEvents<Surface: View>(_ surface: Surface) -> some View {
-        surface
-            .onChange(of: renderWindow) { _, _ in
-                let action = afterWindowChange
-                afterWindowChange = nil
-                action?()
-            }
-            .onChange(of: scene.scrollToBottomTrigger) { _, _ in
-                scroll.handle(.userRequestedBottom)
-            }
-            .onChange(of: scene.contentPlacementTrigger) { _, _ in
-                scroll.handle(.placementRequested)
-            }
-            .onChange(of: scene.activeMessages.last?.id) { oldTailId, newTailId in
-                scroll.handle(.messagesArrived(oldTailId: oldTailId, newTailId: newTailId))
-                let tail = scene.activeMessages.last
-                if HCInteractionTimingPolicy.shouldEndMessageSendOnTailChange(
-                    oldTailId: oldTailId,
-                    newTailId: newTailId,
-                    newTailIsFromAssistant: tail?.isFromMe,
-                    matchesLocalPendingDraft: scene.isLocalOutgoingTailMessage(tail)
-                ) {
-                    HCInteractionTiming.endAfterFirstFrame(.messageSend, scope: scene.timingScope)
-                }
-            }
-            .onChange(of: timelineShape) { old, new in
-                if ChatTimelineShape.isReshaped(from: old, to: new) {
-                    scroll.handle(.timelineReshaped)
-                }
-            }
-            .onChange(of: scene.activeFollowUps.count) { oldCount, newCount in
-                if HCInteractionTimingPolicy.shouldEndMessageSendOnFollowUpCountChange(
-                    oldCount: oldCount,
-                    newCount: newCount
-                ) {
-                    HCInteractionTiming.endAfterFirstFrame(.messageSend, scope: scene.timingScope)
-                }
-            }
-            .onChange(of: liveTurn.isStreaming) { _, streaming in
-                scroll.handle(.streamingChanged(isStreaming: streaming))
-                if !streaming { collapseRenderWindowIfIdle() }
-            }
-            .onChange(of: reduceMotion) { _, value in
-                Self.syncReduceMotion(
-                    value, viewport: viewport, scroll: scroll,
-                    tableViewport: tableViewport, collectionViewport: collectionViewport
-                )
-            }
-            .onChange(of: isKeyboardActive) { _, active in
-                store.isChatKeyboardActive = active
-                scroll.handle(.keyboardChanged(isActive: active))
-            }
     }
 
     /// "Load older messages" of the SwiftUI list and the Mac table: tapping loads a page;

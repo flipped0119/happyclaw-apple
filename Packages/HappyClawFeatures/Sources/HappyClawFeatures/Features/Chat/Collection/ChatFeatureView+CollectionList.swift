@@ -10,31 +10,21 @@ extension ChatFeatureView {
     /// list, drawn by `ChatCollectionList`. The collection view sets its own accessibility
     /// identifier (`chat-message-scroll`), edge effects and keyboard dismissal.
     var collectionScrollSurface: some View {
-        collectionMessageList(timeline: scene.activeMessages)
-            .onGeometryChange(for: CGFloat.self) { proxy in
-                proxy.safeAreaInsets.top
-            } action: { topInset in
-                if abs(collectionTopSafeAreaInset - topInset) > 0.5 {
-                    collectionTopSafeAreaInset = topInset
-                }
-            }
-            .hcSoftScrollEdge()
-            .hcTopScrollEdgeBlur(isContentUnderBar: isContentUnderTopBar)
-            .overlay(alignment: .bottom) { HCFooterFog(color: palette.canvas) }
-            // Row expand/collapse flags and row sheets live at list scope so a recycled row
-            // comes back with its state on its first frame.
-            .environment(\.chatRowUIState, rowUIState)
-            .modifier(ChatRowActionPresenter(action: $rowAction))
-            .environment(\.chatRowPin, rowPin)
-            .overlay(alignment: .bottom) {
-                ChatScrollOverlay(
-                    scroll: scroll,
-                    showsLiveTurn: showsLiveTurn,
-                    horizontalPadding: horizontalPadding,
-                    hideJumpButton: isCompactFloatingCollapsed
-                )
-            }
-            .onAppear {
+        let timeline = scene.activeMessages
+        return ChatCollectionSurfaceView(
+            model: collectionListModel(window: collectionTimelineWindow(timeline), fullTimeline: timeline),
+            adapter: collectionViewport,
+            callbacks: collectionCallbacks,
+            scroll: scroll,
+            rowUIState: rowUIState,
+            rowPin: rowPin,
+            rowAction: $rowAction,
+            collectionTopSafeAreaInset: $collectionTopSafeAreaInset,
+            isContentUnderTopBar: isContentUnderTopBar,
+            showsLiveTurn: showsLiveTurn,
+            horizontalPadding: horizontalPadding,
+            hideJumpButton: isCompactFloatingCollapsed,
+            onAppear: {
                 mountScrollSurface(collectionViewport)
                 #if DEBUG
                 ChatStressAutopilot.shared.rowUI = rowUIState
@@ -42,6 +32,7 @@ extension ChatFeatureView {
                 ChatStressAutopilot.shared.startIfRequested(scene: scene)
                 #endif
             }
+        )
     }
 
     /// The `UICollectionView` list. Like the `LazyVStack` it lays out the render window's tail

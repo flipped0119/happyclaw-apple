@@ -21,24 +21,35 @@ private enum HCStackPeak {
     static let pageBudget = 512 * 1024
     private static let pattern: UInt64 = 0x5EED_5EED_5EED_5EED
 
+    static func paintRange(here: UInt, bottom: UInt) -> (low: UInt, high: UInt)? {
+        guard here > 32 * 1024, bottom < UInt.max - 64 * 1024 else { return nil }
+        // Stay below this stack frame (and helper calls) and above the guard pages.
+        let high = (here - 32 * 1024) & ~UInt(7)
+        let low = (bottom + 64 * 1024) & ~UInt(7)
+        guard low < high else { return nil }
+        return (low, high)
+    }
+
     @inline(never)
-    static func measure(_ body: () -> Void) -> Int {
+    static func measure(_ body: () -> Void) -> Int? {
         let thread = pthread_self()
         let top = UInt(bitPattern: pthread_get_stackaddr_np(thread))
-        let bottom = top - UInt(pthread_get_stacksize_np(thread))
+        let size = UInt(pthread_get_stacksize_np(thread))
+        guard size > 0, top >= size else { return nil }
+        let bottom = top - size
         var marker = 0
         let here = withUnsafeMutablePointer(to: &marker) { UInt(bitPattern: $0) }
-        // Stay below this stack frame (and helper calls) and above the guard pages.
-        let start = (here - 32 * 1024) & ~UInt(7)
-        let end = (bottom + 64 * 1024) & ~UInt(7)
-        guard end < start else { return 0 }
-        paint(from: end, to: start)
+        guard let range = paintRange(here: here, bottom: bottom) else { return nil }
+        paint(from: range.low, to: range.high)
         body()
-        return Int(here - lowestTouched(from: end, to: start))
+        let lowest = lowestTouched(from: range.low, to: range.high)
+        guard here > lowest else { return nil }
+        let peak = Int(here - lowest)
+        return peak > 0 ? peak : nil
     }
 
     @MainActor
-    static func render<V: View>(_ view: V, in scene: UIWindowScene) -> (bytes: Int, window: UIWindow) {
+    static func render<V: View>(_ view: V, in scene: UIWindowScene) -> (bytes: Int?, window: UIWindow) {
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         let host = UIHostingController(rootView: view)
@@ -82,11 +93,8 @@ private final class StackTestCredentialStore: CredentialStoring, @unchecked Send
 @Suite("Main pages 1MB device main-thread stack budget")
 @MainActor
 struct MainPagesStackBudgetTests {
-    /// Pre-existing pages over the 512 KB budget when this test was introduced (Debug, iOS 27 Simulator).
-    /// Lower a ceiling as its modifier chain is segmented and delete it once under 512 KB; never raise one.
-    static let ceilings: [Page: Int] = [
-        .chat: 1050 * 1024,
-    ]
+    /// Every core main page must stay strictly under the 512 KB Debug main-thread stack budget.
+    static let ceilings: [Page: Int] = [:]
 
     enum Page: String, CaseIterable, CustomTestStringConvertible {
         case signedOutRoot
@@ -100,11 +108,24 @@ struct MainPagesStackBudgetTests {
         var testDescription: String { rawValue }
     }
 
+    @Test("Probe sanity: invalid or inverted stack bounds return nil instead of false-passing with 0")
+    func probeRejectsInvalidOrInvertedBounds() {
+        #expect(HCStackPeak.paintRange(here: 16 * 1024, bottom: 0) == nil)
+        #expect(HCStackPeak.paintRange(here: 96 * 1024, bottom: 0) == nil)
+        #expect(HCStackPeak.paintRange(here: 100 * 1024, bottom: 200 * 1024) == nil)
+        let valid = HCStackPeak.paintRange(here: 512 * 1024, bottom: 0)
+        #expect(valid != nil)
+        if let valid {
+            #expect(valid.low < valid.high)
+        }
+    }
+
     @Test("Probe sanity: a plain SwiftUI List stays far under the 512 KB budget")
     func plainListStaysFarUnderBudget() throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let (bytes, window) = HCStackPeak.render(NavigationStack { List { Text("row") } }, in: scene)
+        let (measuredBytes, window) = HCStackPeak.render(NavigationStack { List { Text("row") } }, in: scene)
         defer { window.isHidden = true }
+        let bytes = try #require(measuredBytes, "Plain List stack probe returned invalid measurement")
         #expect(bytes > 0 && bytes < 200 * 1024, "Plain List reached \(bytes / 1024) KB")
     }
 
@@ -194,15 +215,22 @@ struct MainPagesStackBudgetTests {
             }
         }()
 
-        let (bytes, window) = HCStackPeak.render(root, in: scene)
+        let (measuredBytes, window) = HCStackPeak.render(root, in: scene)
         defer {
             sceneSession.disconnect()
             window.isHidden = true
         }
+        let bytes = try #require(
+            measuredBytes,
+            "\(page.rawValue) stack probe returned invalid measurement"
+        )
         let limit = Self.ceilings[page] ?? HCStackPeak.pageBudget
-        print("MainPagesStackBudgetTests: \(page.rawValue) = \(bytes / 1024) KB (limit \(limit / 1024) KB)")
+        let summary = "MainPagesStackBudgetTests: \(page.rawValue) = \(bytes / 1024) KB (limit \(limit / 1024) KB)"
+        print(summary)
+        fputs(summary + "\n", stderr)
+        Attachment.record(summary, named: "stack-peak-\(page.rawValue).txt")
         #expect(
-            bytes < limit,
+            bytes > 0 && bytes < limit,
             "\(page.rawValue) reached \(bytes / 1024) KB stack peak (limit \(limit / 1024) KB)"
         )
     }

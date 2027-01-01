@@ -1,10 +1,14 @@
 import AVFoundation
 import SwiftUI
+#if canImport(QuartzCore)
+import QuartzCore
+#endif
 import HappyClawCore
 import HappyClawDiagnostics
 import HappyClawFeatures
 import HappyClawKit
 import HappyClawFeatureSupport
+import HappyClawSession
 #if canImport(ActivityKit) && canImport(UIKit)
 import ActivityKit
 #endif
@@ -112,7 +116,6 @@ struct HappyClawApp: App {
         }
         #endif
         _environment = State(initialValue: appEnv)
-        HappyClawShortcuts.updateAppShortcutParameters()
     }
 
     #if DEBUG
@@ -132,6 +135,210 @@ struct HappyClawApp: App {
     var body: some Scene {
         WindowGroup {
             HappyClawSceneView(environment: environment)
-        }.commands { HappyClawWindowCommands() }
+                .task(priority: .utility) {
+                    await HappyClawAppDeferredStartup.shared.runAppShortcutsRefreshIfNeeded()
+                }
+        }.commands {
+            SidebarCommands()
+            HappyClawWindowCommands()
+        }
+    }
+}
+
+/// Defers non-first-frame App Shortcuts parameter indexing until after the first frame commits,
+/// keeping `HappyClawApp.init()` free of synchronous App Intents IPC on cold launch.
+///
+/// Coalesces overlapping callers (such as multiple iPadOS scenes launching together) onto a single
+/// app-scoped task so cancelling one scene never drops indexing for surviving scenes or leaves a
+/// completed refresh unrecorded.
+@MainActor
+final class HappyClawAppDeferredStartup {
+    static let shared = HappyClawAppDeferredStartup()
+    private var didCompleteShortcutsRefresh = false
+    private var activeTask: Task<Void, Never>?
+
+    /// Suspends until a real display refresh tick (`CADisplayLink`) has fired and the main
+    /// RunLoop returns to idle `.default` mode, ensuring cold-start first-frame rendering commits
+    /// before App Shortcuts indexing runs.
+    static func waitForFirstFrameCommit() async {
+        let gate = SingleResumeGate()
+        let callbackBox = NextFrameCallbackBox()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                gate.install(continuation)
+                let callback = NextFrameCallback {
+                    callbackBox.clear()
+                    gate.resume()
+                }
+                if !callbackBox.install(callback) {
+                    callback.invalidate()
+                }
+            }
+        } onCancel: {
+            callbackBox.cancel()
+            gate.resume()
+        }
+    }
+
+    func runAppShortcutsRefreshIfNeeded(
+        waitForFirstFrame: @escaping @MainActor () async -> Void = { await HappyClawAppDeferredStartup.waitForFirstFrameCommit() },
+        refresh: @escaping @Sendable () -> Void = { HappyClawShortcuts.updateAppShortcutParameters() }
+    ) async {
+        if didCompleteShortcutsRefresh { return }
+        let task: Task<Void, Never>
+        if let existing = activeTask {
+            task = existing
+        } else {
+            guard !Task.isCancelled else { return }
+            let created = Task<Void, Never>(priority: .utility) { @MainActor [weak self] in
+                await waitForFirstFrame()
+                guard !Task.isCancelled else {
+                    self?.activeTask = nil
+                    return
+                }
+                await OffMainWork.run(priority: .utility) {
+                    refresh()
+                }
+                self?.didCompleteShortcutsRefresh = true
+                self?.activeTask = nil
+            }
+            activeTask = created
+            task = created
+        }
+        // Return promptly if THIS scene's `.task` is cancelled, without cancelling the app-scoped
+        // `activeTask` shared by surviving scenes.
+        let waiter = SingleResumeGate()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                waiter.install(continuation)
+                Task { @MainActor in
+                    await task.value
+                    waiter.resume()
+                }
+            }
+        } onCancel: {
+            waiter.resume()
+        }
+    }
+}
+
+private final class SingleResumeGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var alreadyResumed = false
+
+    func install(_ continuation: CheckedContinuation<Void, Never>) {
+        let shouldResumeImmediately: Bool = lock.withLock {
+            if alreadyResumed { return true }
+            self.continuation = continuation
+            return false
+        }
+        if shouldResumeImmediately {
+            continuation.resume()
+        }
+    }
+
+    func resume() {
+        let pending: CheckedContinuation<Void, Never>? = lock.withLock {
+            guard !alreadyResumed else { return nil }
+            alreadyResumed = true
+            let current = continuation
+            continuation = nil
+            return current
+        }
+        pending?.resume()
+    }
+}
+
+/// One-shot `CADisplayLink` observer that fires once after a real display frame tick and then
+/// hands off on the main RunLoop's idle `.default` mode.
+@MainActor
+private final class NextFrameCallback: NSObject {
+    #if canImport(QuartzCore)
+    private var displayLink: CADisplayLink?
+    #endif
+    private var onFrame: (@MainActor () -> Void)?
+    private var isInvalidated = false
+
+    init(onFrame: @escaping @MainActor () -> Void) {
+        self.onFrame = onFrame
+        super.init()
+        #if canImport(QuartzCore)
+        let link = CADisplayLink(target: self, selector: #selector(handleFrame(_:)))
+        link.add(to: .main, forMode: .common)
+        self.displayLink = link
+        #else
+        RunLoop.main.perform(inModes: [.default]) { [weak self] in
+            MainActor.assumeIsolated {
+                self?.fireIfActive()
+            }
+        }
+        #endif
+    }
+
+    #if canImport(QuartzCore)
+    @objc private func handleFrame(_ link: CADisplayLink) {
+        link.invalidate()
+        displayLink = nil
+        guard !isInvalidated else { return }
+        RunLoop.main.perform(inModes: [.default]) { [weak self] in
+            MainActor.assumeIsolated {
+                self?.fireIfActive()
+            }
+        }
+    }
+    #endif
+
+    private func fireIfActive() {
+        guard !isInvalidated else { return }
+        isInvalidated = true
+        let callback = onFrame
+        onFrame = nil
+        callback?()
+    }
+
+    func invalidate() {
+        isInvalidated = true
+        onFrame = nil
+        #if canImport(QuartzCore)
+        displayLink?.invalidate()
+        displayLink = nil
+        #endif
+    }
+}
+
+/// Thread-safe handle allowing `withTaskCancellationHandler.onCancel` to cancel and invalidate
+/// `NextFrameCallback` on `@MainActor` even if cancellation races with installation.
+private final class NextFrameCallbackBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var callback: NextFrameCallback?
+    private var cancelled = false
+
+    func install(_ callback: NextFrameCallback) -> Bool {
+        lock.withLock {
+            guard !cancelled else { return false }
+            self.callback = callback
+            return true
+        }
+    }
+
+    func clear() {
+        lock.withLock {
+            callback = nil
+        }
+    }
+
+    func cancel() {
+        let existing: NextFrameCallback? = lock.withLock {
+            cancelled = true
+            let current = callback
+            callback = nil
+            return current
+        }
+        if let existing {
+            Task { @MainActor in
+                existing.invalidate()
+            }
+        }
     }
 }

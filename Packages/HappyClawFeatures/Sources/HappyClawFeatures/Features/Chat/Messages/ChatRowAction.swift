@@ -50,13 +50,36 @@ struct ChatRowAction: Identifiable {
 final class ChatRowActionHandler: Equatable, ChatMessageContextMenuDispatcher {
     @ObservationIgnored var onPerform: (@MainActor (ChatRowAction) -> Void)?
     @ObservationIgnored var onMenuAction: (@MainActor (ChatMessageContextMenuAction, ChatMessageContextMenuDescriptor) -> Void)?
+    @ObservationIgnored var onOpenURL: (@MainActor (URL) -> OpenURLAction.Result)?
+    @ObservationIgnored var openSystemURL: (@MainActor (URL) -> Void)?
+    @ObservationIgnored private var cachedOpenURLAction: OpenURLAction?
 
     init(
         onPerform: (@MainActor (ChatRowAction) -> Void)? = nil,
-        onMenuAction: (@MainActor (ChatMessageContextMenuAction, ChatMessageContextMenuDescriptor) -> Void)? = nil
+        onMenuAction: (@MainActor (ChatMessageContextMenuAction, ChatMessageContextMenuDescriptor) -> Void)? = nil,
+        onOpenURL: (@MainActor (URL) -> OpenURLAction.Result)? = nil,
+        openSystemURL: (@MainActor (URL) -> Void)? = nil
     ) {
         self.onPerform = onPerform
         self.onMenuAction = onMenuAction
+        self.onOpenURL = onOpenURL
+        self.openSystemURL = openSystemURL
+    }
+
+    /// Stable `OpenURLAction` injected once at message-list scope so individual `ChatMessageRow`
+    /// bodies never allocate per-row closure environments.
+    var openURLAction: OpenURLAction {
+        if let cachedOpenURLAction { return cachedOpenURLAction }
+        let action = OpenURLAction { [weak self] url in
+            guard let self else { return .systemAction(url) }
+            return self.handleOpenURL(url)
+        }
+        cachedOpenURLAction = action
+        return action
+    }
+
+    func handleOpenURL(_ url: URL) -> OpenURLAction.Result {
+        onOpenURL?(url) ?? .systemAction(url)
     }
 
     func perform(_ action: ChatRowAction) {
@@ -81,6 +104,8 @@ extension EnvironmentValues {
 }
 
 /// Presents every row's sheet, image lightbox, file download/QuickLook/export, and dialog once, at list scope.
+/// Modal presentations and lifecycle observers live in shallow sibling `.background` leaf drivers so
+/// Debug builds never nest seven presentation modifiers around the scroll surface.
 struct ChatRowActionPresenter: ViewModifier {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene: SceneSession?
@@ -92,7 +117,7 @@ struct ChatRowActionPresenter: ViewModifier {
     @State private var fileCoordinator = ChatFileAttachmentCoordinator()
     @State private var hostWindowBox = HCWindowBox()
 
-    private struct CoordinatorIdentity: Equatable {
+    struct CoordinatorIdentity: Equatable {
         let store: ObjectIdentifier
         let scene: ObjectIdentifier?
     }
@@ -105,88 +130,61 @@ struct ChatRowActionPresenter: ViewModifier {
         )
     }
 
-    /// The current action while it is of the given kind. The sheet closure receives the action
-    /// itself, so its content keeps the message through the dismiss animation.
-    private func item(_ matches: @escaping (ChatRowAction) -> Bool) -> Binding<ChatRowAction?> {
-        Binding(
-            get: { action.flatMap { matches($0) ? $0 : nil } },
-            set: { if $0 == nil, let current = action, matches(current) { action = nil } }
-        )
-    }
-
     func body(content: Content) -> some View {
         content
-            #if canImport(UIKit)
-            .background(HCUIWindowProbe(box: hostWindowBox))
-            #endif
             .environment(\.chatRowActionHandler, rowActionHandler)
             .environment(\.chatImagePreviewHandler, imagePreviewHandler)
             .environment(\.chatMermaidPreviewHandler, mermaidPreviewHandler)
             .environment(\.chatFileAttachmentCoordinator, fileCoordinator)
-            .quickLookPreview($fileCoordinator.quickLookURL)
-            .fileExporter(
-                isPresented: $fileCoordinator.isExportingFile,
-                item: fileCoordinator.exportFile,
-                contentTypes: [.data],
-                defaultFilename: HCTransferableFilename.sanitize(fileCoordinator.exportFile?.filename, fallback: "file")
-            ) { result in
-                fileCoordinator.handleExportCompletion(result)
-            }
-            .hcImageViewerCover(item: $imagePreviewHandler.presentedRequest) { request in
-                ChatImageGalleryLightboxView(
-                    collection: imagePreviewHandler.presentedGallery
-                        ?? HCImageGalleryPolicy.singleItemCollection(for: request)
+            .environment(\.openURL, rowActionHandler.openURLAction)
+            .background {
+                ChatRowActionModalHost(
+                    store: store,
+                    scene: scene,
+                    coordinatorIdentity: coordinatorIdentity,
+                    action: $action,
+                    imagePreviewHandler: imagePreviewHandler,
+                    mermaidPreviewHandler: mermaidPreviewHandler,
+                    fileCoordinator: fileCoordinator,
+                    hostWindowBox: hostWindowBox,
+                    onConfigureCoordinators: { configureCoordinators() }
                 )
-                .id(request.id)
             }
-            .onAppear {
-                configureCoordinators()
-                fileCoordinator.isVisible = true
+    }
+
+    /// Pure routing logic for list-scoped `openURL` interception (workspace files + web link policy).
+    static func resolveListOpenURL(
+        _ url: URL,
+        workspaceRoot: String?,
+        resolveTarget: (String) -> WorkspaceReviewTarget?,
+        onPreviewFile: (WorkspaceReviewTarget) -> Void,
+        onShowToast: (String) -> Void,
+        onPresentWebPage: ((HCWebPage) -> Void)?
+    ) -> OpenURLAction.Result {
+        switch WorkspacePath.linkTarget(url, root: workspaceRoot) {
+        case .workspace(let path):
+            if let target = resolveTarget(path) {
+                onPreviewFile(target)
             }
-            .onChange(of: coordinatorIdentity) { _, _ in
-                configureCoordinators()
-            }
-            .onDisappear { fileCoordinator.handleDisappear() }
-            .onChange(of: scene?.activeSessionKey) { _, _ in
-                fileCoordinator.handleSessionChange()
-            }
-            .onChange(of: store.loginGeneration) { _, _ in
-                action = nil
-                imagePreviewHandler.dismiss()
-                mermaidPreviewHandler.dismiss()
-                fileCoordinator.resetAll()
-            }
-            .sheet(item: $mermaidPreviewHandler.presentedRequest) { request in
-                HCMermaidFullscreenSheet(request: request)
-                    .id(request.id)
-            }
-            .sheet(item: item { $0.previewTarget != nil }) { item in
-                if let target = item.previewTarget {
-                    WorkspaceFilePreview(target: target) { mutatedTargetID in
-                        fileCoordinator.invalidate(targetID: mutatedTargetID)
-                    }
-                    .id(target.id)
+            return .handled
+        case .unmapped:
+            onShowToast("App 只能打开工作区内的文件，这个链接是宿主机上的绝对路径")
+            return .handled
+        case nil:
+            switch HCLinkPolicy.action(for: url) {
+            case .inApp(let target):
+                if let onPresentWebPage {
+                    onPresentWebPage(HCWebPage(url: target))
+                    return .handled
                 }
+                return .systemAction(target)
+            case .system(let target):
+                return .systemAction(target)
+            case .refuse:
+                onShowToast("出于安全考虑，不打开这种链接")
+                return .discarded
             }
-            .sheet(item: item(\.isSelectText)) { item in
-                HCSelectableTextSheet(title: "自由选择文本", text: item.message.content)
-            }
-            .sheet(item: item { $0.shareCard != nil }) { item in
-                if let context = item.shareCard {
-                    HCMessageShareCardSheet(message: item.message, workspaceName: context.workspaceName, modelName: context.modelName, sessionName: context.sessionName)
-                }
-            }
-            .confirmationDialog(
-                "删除这条消息？",
-                isPresented: Binding(
-                    get: { action?.isConfirmDelete ?? false },
-                    set: { if !$0, action?.isConfirmDelete == true { action = nil } }
-                ),
-                titleVisibility: .visible,
-                presenting: action?.isConfirmDelete == true ? action?.message : nil
-            ) { target in
-                Button("删除消息", role: .destructive) { Task { await store.deleteMessage(target) } }
-            } message: { _ in Text("将删除聊天记录；已进入运行中的输入不会因此撤回。") }
+        }
     }
 
     private func configureCoordinators() {
@@ -198,6 +196,36 @@ struct ChatRowActionPresenter: ViewModifier {
         let imageHandler = self.imagePreviewHandler
         let mermaidHandler = self.mermaidPreviewHandler
         let windowBox = self.hostWindowBox
+
+        rowActionHandler.openSystemURL = { url in
+            openURL(url)
+        }
+
+        rowActionHandler.onOpenURL = { url in
+            Self.resolveListOpenURL(
+                url,
+                workspaceRoot: (scene?.selectedWorkspace ?? store.selectedWorkspace)?.customCwd,
+                resolveTarget: { path in
+                    scene?.reviewTarget(path: path) ?? store.reviewTarget(path: path)
+                },
+                onPreviewFile: { target in
+                    let placeholder = ChatMessage(
+                        id: "link",
+                        chatJid: scene?.activeSessionKey ?? "",
+                        sender: "",
+                        senderName: "",
+                        content: "",
+                        timestamp: "",
+                        isFromMe: true
+                    )
+                    actionBinding.wrappedValue = ChatRowAction(message: placeholder, kind: .previewFile(target))
+                },
+                onShowToast: { store.showToast($0) },
+                onPresentWebPage: (HCPlatform.isMac || scene == nil) ? nil : { page in
+                    scene?.presentedWebPage = page
+                }
+            )
+        }
 
         rowActionHandler.onPerform = { incoming in
             switch incoming.kind {
@@ -348,5 +376,197 @@ struct ChatRowActionPresenter: ViewModifier {
                 store.taskScope.spawn { await operation() }
             }
         )
+    }
+}
+
+/// Hosts all seven row-level modal presentations and lifecycle observers in shallow sibling
+/// `.background` leaf drivers so `ChatRowActionPresenter` never nests presentation modifiers
+/// around the chat scroll surface.
+private struct ChatRowActionModalHost: View {
+    let store: AppStore
+    let scene: SceneSession?
+    let coordinatorIdentity: ChatRowActionPresenter.CoordinatorIdentity
+    @Binding var action: ChatRowAction?
+    let imagePreviewHandler: ChatImagePreviewHandler
+    let mermaidPreviewHandler: ChatMermaidPreviewHandler
+    let fileCoordinator: ChatFileAttachmentCoordinator
+    let hostWindowBox: HCWindowBox
+    let onConfigureCoordinators: () -> Void
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .background {
+                ChatRowActionLifecycleDriver(
+                    store: store,
+                    scene: scene,
+                    coordinatorIdentity: coordinatorIdentity,
+                    action: $action,
+                    imagePreviewHandler: imagePreviewHandler,
+                    mermaidPreviewHandler: mermaidPreviewHandler,
+                    fileCoordinator: fileCoordinator,
+                    onConfigureCoordinators: onConfigureCoordinators
+                )
+            }
+            .background {
+                ChatRowFilePresentationsDriver(
+                    fileCoordinator: fileCoordinator,
+                    hostWindowBox: hostWindowBox
+                )
+            }
+            .background {
+                ChatRowMediaPresentationsDriver(
+                    imagePreviewHandler: imagePreviewHandler,
+                    mermaidPreviewHandler: mermaidPreviewHandler
+                )
+            }
+            .background {
+                ChatRowActionSheetsDriver(
+                    store: store,
+                    action: $action,
+                    fileCoordinator: fileCoordinator
+                )
+            }
+    }
+}
+
+private struct ChatRowActionLifecycleDriver: View {
+    let store: AppStore
+    let scene: SceneSession?
+    let coordinatorIdentity: ChatRowActionPresenter.CoordinatorIdentity
+    @Binding var action: ChatRowAction?
+    let imagePreviewHandler: ChatImagePreviewHandler
+    let mermaidPreviewHandler: ChatMermaidPreviewHandler
+    let fileCoordinator: ChatFileAttachmentCoordinator
+    let onConfigureCoordinators: () -> Void
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onAppear {
+                onConfigureCoordinators()
+                fileCoordinator.isVisible = true
+            }
+            .onChange(of: coordinatorIdentity) { _, _ in
+                onConfigureCoordinators()
+            }
+            .onDisappear { fileCoordinator.handleDisappear() }
+            .onChange(of: scene?.activeSessionKey) { _, _ in
+                fileCoordinator.handleSessionChange()
+            }
+            .onChange(of: store.loginGeneration) { _, _ in
+                action = nil
+                imagePreviewHandler.dismiss()
+                mermaidPreviewHandler.dismiss()
+                fileCoordinator.resetAll()
+            }
+    }
+}
+
+private struct ChatRowFilePresentationsDriver: View {
+    let fileCoordinator: ChatFileAttachmentCoordinator
+    let hostWindowBox: HCWindowBox
+
+    var body: some View {
+        @Bindable var bindableFileCoordinator = fileCoordinator
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            #if canImport(UIKit)
+            .background(HCUIWindowProbe(box: hostWindowBox))
+            #endif
+            .quickLookPreview($bindableFileCoordinator.quickLookURL)
+            .fileExporter(
+                isPresented: $bindableFileCoordinator.isExportingFile,
+                item: fileCoordinator.exportFile,
+                contentTypes: [.data],
+                defaultFilename: HCTransferableFilename.sanitize(fileCoordinator.exportFile?.filename, fallback: "file")
+            ) { result in
+                fileCoordinator.handleExportCompletion(result)
+            }
+    }
+}
+
+private struct ChatRowMediaPresentationsDriver: View {
+    let imagePreviewHandler: ChatImagePreviewHandler
+    let mermaidPreviewHandler: ChatMermaidPreviewHandler
+
+    var body: some View {
+        @Bindable var bindableImageHandler = imagePreviewHandler
+        @Bindable var bindableMermaidHandler = mermaidPreviewHandler
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .hcImageViewerCover(item: $bindableImageHandler.presentedRequest) { request in
+                ChatImageGalleryLightboxView(
+                    collection: imagePreviewHandler.presentedGallery
+                        ?? HCImageGalleryPolicy.singleItemCollection(for: request)
+                )
+                .id(request.id)
+            }
+            .sheet(item: $bindableMermaidHandler.presentedRequest) { request in
+                HCMermaidFullscreenSheet(request: request)
+                    .id(request.id)
+            }
+    }
+}
+
+private struct ChatRowActionSheetsDriver: View {
+    let store: AppStore
+    @Binding var action: ChatRowAction?
+    let fileCoordinator: ChatFileAttachmentCoordinator
+
+    /// The current action while it is of the given kind. The sheet closure receives the action
+    /// itself, so its content keeps the message through the dismiss animation.
+    private func item(_ matches: @escaping (ChatRowAction) -> Bool) -> Binding<ChatRowAction?> {
+        Binding(
+            get: { action.flatMap { matches($0) ? $0 : nil } },
+            set: { if $0 == nil, let current = action, matches(current) { action = nil } }
+        )
+    }
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .sheet(item: item { $0.previewTarget != nil }) { item in
+                if let target = item.previewTarget {
+                    WorkspaceFilePreview(target: target) { mutatedTargetID in
+                        fileCoordinator.invalidate(targetID: mutatedTargetID)
+                    }
+                    .id(target.id)
+                }
+            }
+            .sheet(item: item(\.isSelectText)) { item in
+                HCSelectableTextSheet(title: "自由选择文本", text: item.message.content)
+            }
+            .sheet(item: item { $0.shareCard != nil }) { item in
+                if let context = item.shareCard {
+                    HCMessageShareCardSheet(
+                        message: item.message,
+                        workspaceName: context.workspaceName,
+                        modelName: context.modelName,
+                        sessionName: context.sessionName
+                    )
+                }
+            }
+            .confirmationDialog(
+                "删除这条消息？",
+                isPresented: Binding(
+                    get: { action?.isConfirmDelete ?? false },
+                    set: { if !$0, action?.isConfirmDelete == true { action = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: action?.isConfirmDelete == true ? action?.message : nil
+            ) { target in
+                Button("删除消息", role: .destructive) { Task { await store.deleteMessage(target) } }
+            } message: { _ in Text("将删除聊天记录；已进入运行中的输入不会因此撤回。") }
     }
 }

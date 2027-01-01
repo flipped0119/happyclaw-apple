@@ -295,39 +295,30 @@ struct GlassChatComposer: View {
         )
 
         VStack(spacing: isKeyboardActive ? 0 : 6) {
-            ComposerVoiceStatusBar(
+            GlassChatComposerAuxBanners(
                 voiceDictation: voiceDictation,
-                micHoldHint: nil
-            )
-
-            if showsAutocompleteOverlay, let autocompleteTrigger {
-                let capturedDismissKey = autocompleteTrigger.dismissKey
-                let capturedSessionKey = scene.activeSessionKey
-                ComposerAutocompleteOverlay(
-                    trigger: autocompleteTrigger,
-                    options: autocompleteOptions,
-                    selection: autocompleteSelection,
-                    maxHeight: ComposerAutocompletePolicy.maxHeight(
-                        isKeyboardActive: isKeyboardActive,
-                        isCompactHeight: isCompactHeight
-                    ),
-                    onDismiss: { _ = dismissCompletion() }
-                ) { replacement, _ in
+                showsAutocompleteOverlay: showsAutocompleteOverlay,
+                autocompleteTrigger: autocompleteTrigger,
+                autocompleteOptions: autocompleteOptions,
+                autocompleteSelection: autocompleteSelection,
+                isKeyboardActive: isKeyboardActive,
+                isCompactHeight: isCompactHeight,
+                activeSessionKey: scene.activeSessionKey,
+                onDismissAutocomplete: { _ = dismissCompletion() },
+                onApplyReplacement: { replacement, expectedDismissKey, expectedSessionKey in
                     _ = applyAutocompleteReplacement(
                         replacement,
-                        expectedDismissKey: capturedDismissKey,
-                        expectedSessionKey: capturedSessionKey
+                        expectedDismissKey: expectedDismissKey,
+                        expectedSessionKey: expectedSessionKey
                     )
                 }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
+            )
 
             VStack(alignment: .leading, spacing: 0) {
-                if !queuedItems.isEmpty {
-                    QueuedFollowUpsPanel(items: queuedItems, isKeyboardActive: isKeyboardActive)
-                    Divider()
-                        .overlay(palette.border.opacity(0.45))
-                }
+                GlassChatComposerQueuedTray(
+                    queuedItems: queuedItems,
+                    isKeyboardActive: isKeyboardActive
+                )
 
                 let textLineLimit = HCComposerLayoutPolicy.composerLineLimit(
                     isKeyboardActive: isKeyboardActive,
@@ -347,28 +338,10 @@ struct GlassChatComposer: View {
                 }
 
                 VStack(alignment: .leading, spacing: isCapsule ? 0 : 8) {
-                    ComposerAttachmentPreviewStrip(
-                        attachments: scene.composerAttachments,
-                        onRemove: { id in
-                            withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
-                                scene.removeComposerAttachment(id: id)
-                            }
-                        }
-                    )
-
-                    ComposerPastedTextStrip(
-                        blocks: scene.composerPastedBlocks,
-                        onRemove: { id in
-                            withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
-                                scene.removePastedTextBlock(id: id)
-                            }
-                        },
-                        onExpandToComposer: { block in
-                            withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
-                                _ = scene.expandPastedTextBlockToComposer(id: block.id)
-                            }
-                            isComposerFocused.wrappedValue = true
-                        }
+                    GlassChatComposerMediaStrips(
+                        scene: scene,
+                        reduceMotion: reduceMotion,
+                        isComposerFocused: isComposerFocused
                     )
 
                     HStack(alignment: isCapsule ? .center : .bottom, spacing: 6) {
@@ -388,38 +361,6 @@ struct GlassChatComposer: View {
                             showsAutocompleteOverlay: showsAutocompleteOverlay,
                             escapeCommandActive: escapeCommandActive
                         )
-                        .onChange(of: composerCaretSelection) { _, newSelection in
-                            autocompleteSelection = 0
-                            dismissedAutocompleteKey = ComposerAutocompletePolicy.dismissedKey(
-                                afterTextChange: scene.composerText,
-                                selection: newSelection,
-                                current: dismissedAutocompleteKey
-                            )
-                        }
-                        .onChange(of: isComposerFocused.wrappedValue) { _, focused in
-                            dismissedAutocompleteKey = ComposerAutocompletePolicy.dismissedKey(afterFocusChange: focused, current: dismissedAutocompleteKey)
-                        }
-                        .onChange(of: scene.activeSessionKey) { _, _ in
-                            releasePostSendCardHold()
-                            dismissedAutocompleteKey = nil
-                            composerCaretSelection = .endOfText
-                            composerSelectionResetGeneration &+= 1
-                            #if canImport(UIKit)
-                            compositionCommitter.pendingSelectionUTF16Offset = nil
-                            #else
-                            macCaretRestoreGeneration &+= 1
-                            #endif
-                        }
-                        .onChange(of: isKeyboardActive, initial: true) { oldValue, newValue in
-                            liveKeyboardActive = newValue
-                            if HCComposerPostSendHoldPolicy.shouldReleaseHold(
-                                isKeyboardActive: newValue,
-                                wasKeyboardActive: oldValue,
-                                manualDismiss: false
-                            ) {
-                                releasePostSendCardHold()
-                            }
-                        }
                         // The UIKit field carries its own insets (composerTextInsets); the SwiftUI
                         // TextField (Mac) keeps the outer padding.
                         .padding(.horizontal, isCapsule || !HCPlatform.isMac ? 0 : 14)
@@ -488,142 +429,81 @@ struct GlassChatComposer: View {
                 verticalToolbarEdge: toolbarVerticalEdge
             )
         )
-        .task { await trackPasteboardImages() }
-        .onChange(of: pendingCompactAttachAction.wrappedValue, initial: true) { _, action in
-            guard let action else { return }
-            isComposerModalPresented.wrappedValue = true
-            pendingCompactAttachAction.wrappedValue = nil
-            switch action {
-            case .uploadFile:
-                showFileImporter = true
-            case .photoLibrary:
-                showPhotoPicker = true
-            case .camera:
+        .background {
+            composerModalsHost
+        }
+    }
+
+    private var composerModalsHost: some View {
+        #if canImport(UIKit)
+        let cameraBinding = $showCameraPicker
+        #else
+        let cameraBinding = Binding.constant(false)
+        #endif
+        return GlassChatComposerModalsHost(
+            store: store,
+            scene: scene,
+            isSectionActive: isSectionActive,
+            isKeyboardActive: isKeyboardActive,
+            hasPresentedModal: hasPresentedModal,
+            remainingImageSlots: remainingImageSlots,
+            isRunning: runState.running,
+            composerCaretSelection: composerCaretSelection,
+            isComposerFocused: isComposerFocused,
+            pendingCompactAttachAction: pendingCompactAttachAction,
+            isComposerModalPresented: isComposerModalPresented,
+            runState: $runState,
+            showPageEditor: $showPageEditor,
+            showModelPicker: $showModelPicker,
+            showPhotoPicker: $showPhotoPicker,
+            selectedPhotoItems: $selectedPhotoItems,
+            showFileImporter: $showFileImporter,
+            showCameraPicker: cameraBinding,
+            onTrackPasteboardImages: { await trackPasteboardImages() },
+            onTriggerSendDraft: { triggerSendDraft() },
+            onCaretSelectionChanged: { newSelection in
+                autocompleteSelection = 0
+                dismissedAutocompleteKey = ComposerAutocompletePolicy.dismissedKey(
+                    afterTextChange: scene.composerText,
+                    selection: newSelection,
+                    current: dismissedAutocompleteKey
+                )
+            },
+            onFocusChanged: { focused in
+                dismissedAutocompleteKey = ComposerAutocompletePolicy.dismissedKey(
+                    afterFocusChange: focused,
+                    current: dismissedAutocompleteKey
+                )
+            },
+            onActiveSessionChanged: {
+                releasePostSendCardHold()
+                dismissedAutocompleteKey = nil
+                composerCaretSelection = .endOfText
+                composerSelectionResetGeneration &+= 1
                 #if canImport(UIKit)
-                showCameraPicker = true
+                compositionCommitter.pendingSelectionUTF16Offset = nil
+                #else
+                macCaretRestoreGeneration &+= 1
                 #endif
-            }
-        }
-        .onChange(of: hasPresentedModal) { _, presented in
-            if isComposerModalPresented.wrappedValue != presented {
-                isComposerModalPresented.wrappedValue = presented
-            }
-        }
-        .sheet(isPresented: $showPageEditor, onDismiss: { isComposerFocused.wrappedValue = true }) {
-            ComposerPageEditor(
-                text: Binding(
-                    get: { scene.composerText },
-                    set: { newValue in
-                        if scene.composerText != newValue {
-                            HCStreamPacer.noteTyping()
-                            scene.composerText = newValue
-                        }
-                    }
-                ),
-                placeholder: HCComposerPlaceholder.text(streaming: runState.running, steer: scene.composerFollowUpMode == .steer),
-                canSend: (!scene.composerDraftBoundaries.isEmpty || !scene.composerAttachments.isEmpty || !scene.composerPastedBlocks.isEmpty) && !scene.isSending,
-                send: {
-                    showPageEditor = false
-                    triggerSendDraft()
+            },
+            onKeyboardActiveChanged: { oldValue, newValue in
+                liveKeyboardActive = newValue
+                if HCComposerPostSendHoldPolicy.shouldReleaseHold(
+                    isKeyboardActive: newValue,
+                    wasKeyboardActive: oldValue,
+                    manualDismiss: false
+                ) {
+                    releasePostSendCardHold()
                 }
-            )
-        }
-        .background { ComposerRunStateObserver(runState: $runState) }
-        .sheet(isPresented: $showModelPicker) {
-            ModelPickerSheet()
-                .presentationDetents([.fraction(0.82), .large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(32)
-                .presentationBackground(.ultraThinMaterial)
-                .hcAdaptiveSheetFrame(minWidth: 500, idealWidth: 560, minHeight: 500, idealHeight: 620)
-        }
-        .photosPicker(
-            isPresented: $showPhotoPicker,
-            selection: $selectedPhotoItems,
-            maxSelectionCount: remainingImageSlots,
-            matching: .images
-        )
-        .onChange(of: isSectionActive) { _, active in
-            if !active {
+            },
+            onDeactivateOrDisappear: { isDisappear in
                 releasePostSendCardHold()
                 voiceDictation.cancel()
-            }
-        }
-        .onDisappear {
-            releasePostSendCardHold()
-            voiceDictation.cancel()
-            if isComposerModalPresented.wrappedValue {
-                isComposerModalPresented.wrappedValue = false
-            }
-        }
-        .onChange(of: selectedPhotoItems) { _, items in
-            guard !items.isEmpty else { return }
-            let picked = items
-            let generation = store.loginGeneration
-            let targetSessionKey = scene.activeSessionKey
-            selectedPhotoItems = []
-            Task {
-                for item in picked {
-                    if let rawData = try? await item.loadTransferable(type: Data.self),
-                       let attachment = await ChatImageCodec.makeOutgoingAttachmentOffMain(from: rawData) {
-                        scene.addComposerAttachment(attachment, to: targetSessionKey, generation: generation)
-                    }
+                if isDisappear, isComposerModalPresented.wrappedValue {
+                    isComposerModalPresented.wrappedValue = false
                 }
             }
-        }
-        #if os(iOS)
-        .fullScreenCover(isPresented: $showCameraPicker) {
-            let generation = store.loginGeneration
-            let targetSessionKey = scene.activeSessionKey
-            CameraImagePickerSheet { rawData in
-                Task {
-                    if let attachment = await ChatImageCodec.makeOutgoingAttachmentOffMain(from: rawData, fileName: "camera.jpg") {
-                        scene.addComposerAttachment(attachment, to: targetSessionKey, generation: generation)
-                    }
-                }
-            }
-            .ignoresSafeArea(.container)
-        }
-        #endif
-        .fileImporter(
-            isPresented: $showFileImporter,
-            allowedContentTypes: [.item],
-            allowsMultipleSelection: false
-        ) { result in
-            switch result {
-            case let .success(urls):
-                guard let url = urls.first else { return }
-                let scope = store.taskScope
-                let targetSessionKey = scene.activeSessionKey
-                store.taskScope.spawn {
-                    guard scope.isActive, scene.activeSessionKey == targetSessionKey else { return }
-                    let accessed = url.startAccessingSecurityScopedResource()
-                    defer {
-                        if accessed { url.stopAccessingSecurityScopedResource() }
-                    }
-                    do {
-                        let data = try await OffMainWork.run(priority: .userInitiated) { try Data(contentsOf: url) }
-                        let mimeType = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-                        await scene.uploadFileToActiveWorkspace(
-                            fileName: url.lastPathComponent,
-                            data: data,
-                            mimeType: mimeType,
-                            insertReference: true,
-                            sessionKey: targetSessionKey
-                        )
-                    } catch {
-                        store.chatError = "读取文件失败：\(error.localizedDescription)"
-                    }
-                }
-            case let .failure(error):
-                let message = error.localizedDescription
-                let scope = store.taskScope
-                store.taskScope.spawn {
-                    guard scope.isActive else { return }
-                    store.chatError = "选择文件失败：\(message)"
-                }
-            }
-        }
+        )
     }
 }
 
@@ -633,7 +513,7 @@ struct ComposerRunState: Equatable {
 }
 
 /// Zero-size leaf: reads the reducer-derived run flags and writes them up only when they change.
-private struct ComposerRunStateObserver: View {
+struct ComposerRunStateObserver: View {
     @Environment(SceneSession.self) private var scene
     @Binding var runState: ComposerRunState
 
