@@ -83,12 +83,18 @@ extension SessionFeedModel {
         isSidebarVisible = visible
         if visible {
             // Sync unconditionally before replacing the observation pass so any mutation that landed
-            // while hidden (even before its queued `onChange` MainActor task ran) is never dropped.
-            // When nothing changed, `sync` returns immediately via Fast Path 1.
+            // while hidden (including account switches) is never dropped.
             observationThrottleTask?.cancel()
             observationThrottleTask = nil
             isDirty = false
-            lastObservationSyncUptime = ProcessInfo.processInfo.systemUptime
+            let ns = store.sharedData.identityNamespace
+            if ns != cachedIdentityNamespace {
+                cachedIdentityNamespace = ns
+                didRestoreSavedScope = false
+                restoreSavedScopeIfNeeded()
+                restart()
+            }
+            lastObservationSyncUptime = nil
             lastObservedSelectionKey = currentObservedSelectionKey()
             sync(now: now, calendar: calendar)
             if isObserving {

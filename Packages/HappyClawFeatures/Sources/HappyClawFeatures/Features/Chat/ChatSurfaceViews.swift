@@ -407,6 +407,11 @@ struct ChatSwiftUISurfaceView: View {
                 #endif
                 onAppearWithProxy(proxy)
             }
+            #if canImport(UIKit)
+            .onDisappear {
+                dockInsetBridge.onOverlapChangedForSwiftUI = nil
+            }
+            #endif
         }
     }
 }

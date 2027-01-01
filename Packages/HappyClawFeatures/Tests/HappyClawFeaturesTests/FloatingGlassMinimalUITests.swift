@@ -208,6 +208,20 @@ struct FloatingGlassMinimalUITests {
         model.toggleWorkItemFold(parentRowId)
         model.sync(now: Self.fixedNow, calendar: Self.utc)
         #expect(model.renderedSections.flatMap(\.entries).count == 2)
+
+        // Incremental live-status patch (Fast Path 3: parent selection/streaming change) must
+        // preserve `workItemFoldBadge` instead of clearing it to nil.
+        let patchesBefore = model.livePatchCount
+        store.selectedWorkspaceJid = Self.workspaceJid
+        store.selectedSessionId = "main"
+        model.sync(now: Self.fixedNow, calendar: Self.utc)
+        #expect(model.livePatchCount == patchesBefore + 1)
+        if case let .row(patchedMain)? = model.renderedSections.flatMap(\.entries).first {
+            #expect(patchedMain.isSelected == true)
+            #expect(patchedMain.workItemFoldBadge == badge)
+        } else {
+            Issue.record("Expected patched parent row to remain present")
+        }
     }
 
     @Test("Collapsed worker progress churn emits zero renderedSections invalidations and respects throttle policy")
