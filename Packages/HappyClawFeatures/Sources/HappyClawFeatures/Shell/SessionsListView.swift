@@ -524,6 +524,15 @@ struct SessionsListContentView: View {
         }
     }
 
+    func setWorkspaceDirectoryMode(_ grouped: Bool) {
+        showWorkspaceDirectoryMode = grouped
+        // FLP-505: Returning to Recent mode always shows the cross-workspace mixed feed by default
+        // instead of staying trapped on a stale single-workspace filter.
+        if !grouped, feedModel.isWorkspaceFiltered {
+            feedModel.clearWorkspaceFilter()
+        }
+    }
+
     // MARK: - Minimal Time-Sectioned Conversation Feed (#121 Plan A v2)
 
     private var cardControls: some View {
@@ -533,12 +542,14 @@ struct SessionsListContentView: View {
                     palette: palette,
                     leadingInset: sidebarStyle.leadingInset,
                     grouped: showWorkspaceDirectoryMode,
+                    isWorkspaceFiltered: feedModel.isWorkspaceFiltered,
                     statusFilter: feedModel.statusFilter,
                     statusCounts: feedModel.statusCounts,
                     directoryFilterMode: directoryFilterMode,
+                    onClearWorkspaceFilter: { feedModel.clearWorkspaceFilter() },
                     onClearStatusFilter: { feedModel.statusFilter = .all },
                     onClearDirectoryFilter: { directoryFilterMode = .all },
-                    onSelectGrouped: { showWorkspaceDirectoryMode = $0 },
+                    onSelectGrouped: { setWorkspaceDirectoryMode($0) },
                     onSelectStatus: { feedModel.statusFilter = $0 },
                     onSelectDirectoryFilter: { directoryFilterMode = $0 }
                 ) {
@@ -549,11 +560,20 @@ struct SessionsListContentView: View {
                 .listRowSeparator(.hidden)
             } else {
                 SessionListModeToggleBar(grouped: showWorkspaceDirectoryMode, palette: palette) {
-                    showWorkspaceDirectoryMode = $0
+                    setWorkspaceDirectoryMode($0)
                 }
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
+
+                if !showWorkspaceDirectoryMode, let filteredWorkspaceName = feedModel.activeWorkspaceFilterName {
+                    CompactWorkspaceFilterBanner(workspaceName: filteredWorkspaceName, palette: palette) {
+                        feedModel.clearWorkspaceFilter()
+                    }
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                }
 
                 if !showWorkspaceDirectoryMode {
                     let chips = SessionStatusFilter.visibleChips(counts: feedModel.statusCounts, selected: feedModel.statusFilter)

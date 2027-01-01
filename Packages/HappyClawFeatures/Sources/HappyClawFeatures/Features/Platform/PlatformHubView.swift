@@ -4,11 +4,52 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 
 /// 「设置」标签页：
-/// - Sheet 嵌入态（`isEmbeddedInSheet == true`）严禁挂载 `NavigationSplitView`（防 iOS 27 `UISplitViewController._solveLayout`
-///   在 Sheet / 窄宽测量中死循环 OOM 崩溃，FLP-499）：实测宽 >= 640pt 用轻量自定义两列 `HStack`（270pt 列表 + Divider + 右侧 `NavigationStack`），
-///   窄宽 < 640pt 用单列 `NavigationStack`。
+/// - Sheet 嵌入态（`isEmbeddedInSheet == true`）统一采用原生单列宽敞 `NavigationStack` + `.hcGroupedListStyle()`
+///   + `.hcReadableDetailMargins()`（约 580pt 居中舒适阅读宽度），绝不挂载 `NavigationSplitView`（保留 FLP-499
+///   防 iOS 27 `UISplitViewController._solveLayout` 死循环 OOM 底线），也不再使用自定义双栏拼贴（FLP-505）。
 /// - 独立展示态仅在常规宽且实测容器宽 >= 640pt 时使用 `NavigationSplitView`，其余强制单列 `NavigationStack`。
 struct PlatformHubView: View {
+    enum EffectiveLayoutMode: Equatable, Sendable {
+        case singleStack
+        case splitView
+    }
+
+    /// Comfortable centered readable width inside an embedded Settings Sheet (540–600pt target).
+    static let sheetReadableMaxContentWidth: CGFloat = 580
+
+    /// Resolves the actual container mounted by `PlatformHubView` (FLP-505):
+    /// - Sheet-embedded Settings ALWAYS uses single-column `NavigationStack` (never `NavigationSplitView`,
+    ///   preserving FLP-499 crash safety, and never the cramped custom two-column `HStack`).
+    ///   Kept local to `PlatformHubView` to stay decoupled from shared shell posture files while
+    ///   remaining strictly stricter than `HCShellChromePolicy`'s non-split sheet guarantee.
+    /// - Standalone Settings still uses `NavigationSplitView` on regular containers `>= 640pt`.
+    nonisolated static func effectiveLayoutMode(
+        isEmbeddedInSheet: Bool,
+        isRegularWidth: Bool,
+        containerWidth: CGFloat
+    ) -> EffectiveLayoutMode {
+        guard !isEmbeddedInSheet else { return .singleStack }
+        let policyMode = HCShellChromePolicy.platformHubLayoutMode(
+            isEmbeddedInSheet: false,
+            isRegularWidth: isRegularWidth,
+            containerWidth: containerWidth
+        )
+        return policyMode == .splitView ? .splitView : .singleStack
+    }
+
+    nonisolated static func resolvedTwoColumnState(
+        isEmbeddedInSheet: Bool,
+        isRegularWidth: Bool,
+        measuredWidth: CGFloat
+    ) -> Bool? {
+        if isEmbeddedInSheet { return false }
+        return HCShellChromePolicy.resolvedPlatformTwoColumnState(
+            isEmbeddedInSheet: false,
+            isRegularWidth: isRegularWidth,
+            measuredWidth: measuredWidth
+        )
+    }
+
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
@@ -29,8 +70,8 @@ struct PlatformHubView: View {
         #endif
     }
 
-    private var layoutMode: HCShellChromePolicy.PlatformHubLayoutMode {
-        HCShellChromePolicy.platformHubLayoutMode(
+    private var layoutMode: EffectiveLayoutMode {
+        Self.effectiveLayoutMode(
             isEmbeddedInSheet: isEmbeddedInSheet,
             isRegularWidth: isRegularWidth,
             containerWidth: measuredWidth
@@ -38,11 +79,17 @@ struct PlatformHubView: View {
     }
 
     private var resolvedTwoColumnLayout: Bool? {
-        HCShellChromePolicy.resolvedPlatformTwoColumnState(
+        Self.resolvedTwoColumnState(
             isEmbeddedInSheet: isEmbeddedInSheet,
             isRegularWidth: isRegularWidth,
             measuredWidth: measuredWidth
         )
+    }
+
+    private var readableMaxContentWidth: CGFloat {
+        isEmbeddedInSheet
+            ? Self.sheetReadableMaxContentWidth
+            : HCReadableDetailMarginsPolicy.maxContentWidth
     }
 
     var body: some View {
@@ -68,42 +115,33 @@ struct PlatformHubView: View {
             case .singleStack:
                 NavigationStack(path: $bindableScene.platformPath) {
                     hubCompactList
+                        .hcReadableDetailMargins(maxContentWidth: readableMaxContentWidth)
                         .toolbar {
                             if isEmbeddedInSheet, let onDismissSheet {
-                                HCSheetClose(id: "settings-sheet-close", doneOnMac: true, action: onDismissSheet)
+                                HCSheetClose(
+                                    id: "settings-sheet-close",
+                                    doneOnMac: true,
+                                    placement: .confirmationAction,
+                                    action: onDismissSheet
+                                )
                             }
                         }
                         .navigationDestination(for: PlatformDestination.self) { destination in
                             destinationView(for: destination)
+                                .toolbar {
+                                    if isEmbeddedInSheet, let onDismissSheet {
+                                        HCSheetClose(
+                                            id: "settings-sheet-close",
+                                            doneOnMac: true,
+                                            placement: .confirmationAction,
+                                            action: onDismissSheet
+                                        )
+                                    }
+                                }
                                 #if canImport(UIKit)
                                 .toolbar(.hidden, for: .tabBar)
                                 #endif
                         }
-                }
-            case .sheetCustomTwoColumn:
-                HStack(spacing: 0) {
-                    NavigationStack {
-                        hubSheetSidebarList(selection: splitSelectionBinding)
-                    }
-                    .frame(width: HCShellChromePolicy.sheetTwoColumnSidebarWidth)
-                    Divider()
-                    NavigationStack(path: $bindableScene.platformDetailPath) {
-                        destinationView(for: scene.selectedPlatformDestination ?? .appearance)
-                            .toolbar {
-                                if isEmbeddedInSheet, let onDismissSheet {
-                                    HCSheetClose(
-                                        id: "settings-sheet-close",
-                                        doneOnMac: true,
-                                        placement: .confirmationAction,
-                                        action: onDismissSheet
-                                    )
-                                }
-                            }
-                            .navigationDestination(for: PlatformDestination.self) { destination in
-                                destinationView(for: destination)
-                            }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             case .splitView:
                 NavigationSplitView {
@@ -161,77 +199,6 @@ struct PlatformHubView: View {
                 scene.selectedPlatformDestination = synced
             }
         }
-    }
-
-    @ViewBuilder
-    private func hubSheetSidebarList(selection: Binding<PlatformDestination?>) -> some View {
-        let activeDestination = selection.wrappedValue ?? .appearance
-        List {
-            Section {
-                sheetSidebarRow(destination: .inbox, isSelected: activeDestination == .inbox, selection: selection) {
-                    inboxRow
-                }
-            }
-            overviewErrors
-            if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Section {
-                    sheetSidebarRow(destination: .settings, isSelected: activeDestination == .settings, selection: selection) {
-                        accountHeaderRow(compactColumn: true)
-                    }
-                }
-            }
-
-            ForEach(PlatformMenu.hubCategories, id: \.self) { category in
-                let items = PlatformMenu.entries(in: category, matching: searchText)
-                if !items.isEmpty {
-                    Section(category.rawValue) {
-                        ForEach(items) { entry in
-                            sheetSidebarRow(
-                                destination: entry.destination,
-                                isSelected: activeDestination == entry.destination,
-                                selection: selection
-                            ) {
-                                featureRow(entry: entry)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .hcGroupedListStyle()
-        .contentMargins(.bottom, 24, for: .scrollContent)
-        #if canImport(UIKit)
-        .searchable(
-            text: $searchText,
-            placement: .navigationBarDrawer(displayMode: .always),
-            prompt: "搜索功能与设置"
-        )
-        #else
-        .searchable(text: $searchText, prompt: "搜索功能与设置")
-        #endif
-        .navigationTitle(AppTab.platform.title)
-        .refreshable {
-            await store.refreshPlatformOverview()
-        }
-    }
-
-    private func sheetSidebarRow<Content: View>(
-        destination: PlatformDestination,
-        isSelected: Bool,
-        selection: Binding<PlatformDestination?>,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        Button {
-            HCHaptics.selection()
-            selection.wrappedValue = destination
-        } label: {
-            content()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .listRowBackground(isSelected ? palette.accentSoft : palette.groupedCard)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     @ViewBuilder
@@ -352,70 +319,36 @@ struct PlatformHubView: View {
     }
 
     private var accountHeaderRow: some View {
-        accountHeaderRow(compactColumn: false)
-    }
-
-    @ViewBuilder
-    private func accountHeaderRow(compactColumn: Bool) -> some View {
         let stacked = Self.stacksAccountHeader(dynamicTypeSize)
-        if compactColumn && !stacked {
-            HStack(spacing: 10) {
-                HCBrandMark(size: 36)
+        let layout = stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            HStack(spacing: 12) {
+                HCBrandMark(size: 42)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(store.currentUser?.displayName ?? store.currentUser?.username ?? "HappyClaw")
-                        .hcFont(.meta, weight: .semibold)
-                        .lineLimit(1)
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(store.wsConnected ? palette.success : palette.textMuted)
-                            .frame(width: 6, height: 6)
-                            .accessibilityHidden(true)
-                        Text(store.wsConnected ? "在线" : "离线")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(store.wsConnected ? palette.success : palette.textSecondary)
-                            .fixedSize()
-                            .accessibilityLabel(store.wsConnected ? "实时连接已建立" : "实时连接未建立")
-                        Text(store.serverURLString)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
+                        .hcFont(.title, weight: .semibold)
+                        .lineLimit(stacked ? 3 : 1)
+                    Text(store.serverURLString)
+                        .hcFont(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(stacked ? 3 : 1)
+                        .truncationMode(.middle)
                 }
                 .layoutPriority(1)
             }
-            .padding(.vertical, 4)
-        } else {
-            let layout = stacked
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-                : AnyLayout(HStackLayout(spacing: 12))
-            layout {
-                HStack(spacing: 12) {
-                    HCBrandMark(size: 42)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(store.currentUser?.displayName ?? store.currentUser?.username ?? "HappyClaw")
-                            .hcFont(.title, weight: .semibold)
-                            .lineLimit(stacked ? 3 : 1)
-                        Text(store.serverURLString)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(stacked ? 3 : 1)
-                            .truncationMode(.middle)
-                    }
-                    .layoutPriority(1)
-                }
-                if !stacked { Spacer(minLength: 8) }
-                HCStatusBadge(
-                    store.wsConnected ? "在线" : "离线",
-                    tone: store.wsConnected ? .success : .neutral,
-                    showDot: true
-                )
-                .fixedSize()
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(store.wsConnected ? "实时连接已建立" : "实时连接未建立")
-            }
-            .padding(.vertical, 4)
+            if !stacked { Spacer(minLength: 8) }
+            HCStatusBadge(
+                store.wsConnected ? "在线" : "离线",
+                tone: store.wsConnected ? .success : .neutral,
+                showDot: true
+            )
+            .fixedSize()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(store.wsConnected ? "实时连接已建立" : "实时连接未建立")
         }
+        .padding(.vertical, 4)
     }
 
     private func featureRow(entry: PlatformMenu.Entry) -> some View {
@@ -425,21 +358,17 @@ struct PlatformHubView: View {
                 color: HCPlatformIconStyle.color(for: entry.destination),
                 size: 28
             )
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(entry.title)
-                    .hcFont(.meta, weight: .medium)
-                Text(entry.subtitle)
-                    .hcFont(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-            Spacer(minLength: 6)
+            Text(entry.title)
+                .hcFont(.meta, weight: .medium)
+                .foregroundStyle(palette.textPrimary)
+                .lineLimit(1)
+            Spacer(minLength: 8)
             if let badge = badgeCount(for: entry.destination) {
                 Text(badge)
                     .hcFont(.caption)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
         }
         .padding(.vertical, 2)
@@ -461,7 +390,7 @@ struct PlatformHubView: View {
 
     private func destinationView(for destination: PlatformDestination) -> some View {
         PlatformDestinationRouterView(destination: destination)
-            .hcReadableDetailMargins()
+            .hcReadableDetailMargins(maxContentWidth: readableMaxContentWidth)
     }
 }
 

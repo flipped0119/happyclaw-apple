@@ -132,19 +132,26 @@ struct ConversationListScopeStateTests {
         #expect(Set(allScopeIds) == ["home-pinned", "home-recent", "other-pinned", "other-recent"])
     }
 
-    @Test("The picked scope is restored on the next launch and falls back to 全部 when the workspace is gone")
+    @Test("FLP-505: Single-workspace scope stays in-session only (relaunch defaults back to 全部) and reconciles when deleted")
     func scopeIsPersistedAndReconciled() throws {
         let (store, defaults, suite) = try makeStore()
         defer { defaults.removePersistentDomain(forName: suite) }
         let first = SessionFeedModel(store: store, userDefaults: defaults)
         first.start()
         first.setScope(.workspace(Self.other))
+        #expect(first.scope == .workspace(Self.other))
+        #expect(first.isWorkspaceFiltered)
+        #expect(first.activeWorkspaceFilterName == "Other")
 
+        // Relaunching never locks users into a single workspace from a prior session.
         let relaunched = SessionFeedModel(store: store, userDefaults: defaults)
         relaunched.start()
-        #expect(relaunched.scope == .workspace(Self.other))
-        #expect(relaunched.scopeTitle == "Other")
+        #expect(relaunched.scope == .all)
+        #expect(relaunched.scopeTitle == "对话")
+        #expect(!relaunched.isWorkspaceFiltered)
 
+        // While actively filtered to a workspace in-session, deleting that workspace falls back to `.all`.
+        relaunched.setScope(.workspace(Self.other))
         store.workspaces.removeAll { $0.jid == Self.other }
         relaunched.reconcileScopeWithWorkspaces()
         #expect(relaunched.scope == .all)

@@ -83,14 +83,16 @@ struct SidebarOnDemandSearchBar: View {
 }
 
 /// Minimalist single-line header row at the top of the expanded sidebar (FLP-498):
-/// leading scope switcher, optional dismissible active status/workspace filter pill, and trailing compact filter menu.
+/// leading scope switcher, optional dismissible active workspace/status filter pills, and trailing compact filter menu.
 struct SidebarMinimalHeaderRow<ScopeTitle: View>: View {
     let palette: HappyClawPalette
     let leadingInset: CGFloat
     let grouped: Bool
+    let isWorkspaceFiltered: Bool
     let statusFilter: SessionStatusFilter
     let statusCounts: SessionStatusCounts
     let directoryFilterMode: HCWorkspaceSidebarFilterMode
+    let onClearWorkspaceFilter: () -> Void
     let onClearStatusFilter: () -> Void
     let onClearDirectoryFilter: () -> Void
     let onSelectGrouped: (Bool) -> Void
@@ -106,9 +108,31 @@ struct SidebarMinimalHeaderRow<ScopeTitle: View>: View {
     }
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             scopeTitle()
                 .buttonStyle(.borderless)
+            if !grouped && isWorkspaceFiltered {
+                Button {
+                    HCHaptics.selection()
+                    onClearWorkspaceFilter()
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(activeFilterPillTitle == nil ? "全部工作区" : "全部")
+                        Image(systemName: "xmark")
+                            .hcScaledFont(size: 8, weight: .bold)
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(palette.accent)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(palette.accentSoft))
+                    .lineLimit(1)
+                    .fixedSize()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清除工作区筛选，恢复全部工作区")
+                .accessibilityIdentifier("sidebar-clear-workspace-filter")
+            }
             if let pillTitle = activeFilterPillTitle {
                 Button {
                     HCHaptics.selection()
@@ -128,6 +152,8 @@ struct SidebarMinimalHeaderRow<ScopeTitle: View>: View {
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
                     .background(Capsule().fill(palette.accentSoft))
+                    .lineLimit(1)
+                    .fixedSize()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("清除筛选：\(pillTitle)")
@@ -234,6 +260,45 @@ struct SidebarMinimalFilterMenu: View {
         .buttonStyle(.plain)
         .accessibilityLabel(hasActiveFilter ? "筛选与视图方式（已启用筛选）" : "筛选与视图方式")
         .accessibilityIdentifier("sidebar-header-filter-menu")
+    }
+}
+
+/// Compact inline banner shown in card-feed Recent mode when the user explicitly filters to a
+/// single workspace, offering a 1-tap reset back to all workspaces (FLP-505).
+struct CompactWorkspaceFilterBanner: View {
+    let workspaceName: String
+    let palette: HappyClawPalette
+    let onClear: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Label("仅显示「\(workspaceName)」", systemImage: "line.3.horizontal.decrease.circle.fill")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(palette.textSecondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 6)
+            Button {
+                HCHaptics.selection()
+                onClear()
+            } label: {
+                HStack(spacing: 3) {
+                    Text("全部工作区")
+                    Image(systemName: "xmark")
+                        .hcScaledFont(size: 8, weight: .bold)
+                }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(palette.accent)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Capsule().fill(palette.accentSoft))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("清除工作区筛选，恢复全部工作区")
+            .accessibilityIdentifier("sidebar-clear-workspace-filter")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
     }
 }
 

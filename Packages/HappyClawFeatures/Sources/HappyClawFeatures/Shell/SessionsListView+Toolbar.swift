@@ -274,7 +274,7 @@ extension SessionsListContentView {
                 case .session(let jid): scene.newSessionWorkspaceJid = jid
                 case .toolbar(let item):
                     switch item {
-                    case .layoutToggle: showWorkspaceDirectoryMode.toggle()
+                    case .layoutToggle: setWorkspaceDirectoryMode(!showWorkspaceDirectoryMode)
                     case .newWorkspace: scene.showCreateWorkspace = true
                     case .workspaceFiles: workspaceForFiles = activeTargetWorkspaceForNewSession
                     case .commandPalette:
@@ -391,7 +391,7 @@ extension SessionsListContentView {
                 HCHaptics.selection()
                 // Toggle synchronously without `withAnimation` so swapping the section set inside
                 // the persistent List never desyncs UISearchController / UIRefreshControl insets.
-                showWorkspaceDirectoryMode.toggle()
+                setWorkspaceDirectoryMode(!showWorkspaceDirectoryMode)
             } label: {
                 Label(
                     showWorkspaceDirectoryMode ? "平铺显示对话" : "按工作区分组",

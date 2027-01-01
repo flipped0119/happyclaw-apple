@@ -51,7 +51,7 @@ enum PlatformMenu {
         .init(destination: .monitor, title: "系统监控", subtitle: "本机连接诊断，服务器运行状态请前往 Web", systemImage: "waveform.path.ecg"),
     ]
     private static let personalization: [Entry] = [
-        .init(destination: .appearance, title: "主题、字体与液态玻璃", subtitle: "阅读主题、日夜独立配色、代码块与实时画廊", systemImage: "paintpalette"),
+        .init(destination: .appearance, title: "外观", subtitle: "主题、字体与液态玻璃、阅读主题、日夜独立配色、代码块、实时画廊与预览", systemImage: "paintpalette"),
         .init(destination: .voiceInput, title: "语音输入", subtitle: "服务端 Qwen3-ASR / Apple 系统听写", systemImage: "waveform.and.mic"),
         .init(destination: .settings, title: "账号与服务器设置", subtitle: "服务端连接、身份认证、推送通知与安全退出", systemImage: "gearshape"),
     ]

@@ -618,7 +618,15 @@ enum HCWorkspaceDirectoryLayout {
                     let keptVisible = activeSessionsOnly ? allSessions : allSessions.filter {
                         isRunning(workspace.jid, $0) || keepsVisibleWhenFolded(workspace.jid, $0)
                     }
-                    appendRows(listItems(keptVisible))
+                    // Keep non-running attention/selected sessions (e.g. unread automation results)
+                    // individually visible before any running background-task fold whose header only
+                    // indicates running activity (FLP-505).
+                    let attentionOrSelected = keptVisible.filter {
+                        !isRunning(workspace.jid, $0) && keepsVisibleWhenFolded(workspace.jid, $0)
+                    }
+                    let attentionIds = Set(attentionOrSelected.map(\.id))
+                    let remainingKept = keptVisible.filter { !attentionIds.contains($0.id) }
+                    appendRows(attentionOrSelected.map { .session($0) } + listItems(remainingKept))
                     let hidden = allSessions.count - keptVisible.count + unloaded
                     if hidden > 0 {
                         result.append(

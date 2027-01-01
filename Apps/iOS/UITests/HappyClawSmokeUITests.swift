@@ -71,13 +71,13 @@ final class HappyClawSmokeUITests: XCTestCase {
         XCTAssertTrue(platformTab.waitForExistence(timeout: 4), "Platform tab must exist")
         platformTab.tap()
 
-        let themeRow = app.staticTexts["主题、字体与液态玻璃"]
+        let themeRow = app.staticTexts["外观"]
         if !themeRow.exists {
             app.swipeUp()
         }
-        XCTAssertTrue(themeRow.waitForExistence(timeout: 6), "Theme settings row must exist in Platform Hub")
+        XCTAssertTrue(themeRow.waitForExistence(timeout: 6), "Appearance settings row must exist in Platform Hub")
         themeRow.tap()
-        XCTAssertTrue(app.staticTexts["实时主题画廊"].waitForExistence(timeout: 6), "Live theme gallery must render")
+        XCTAssertTrue(app.descendants(matching: .any)["appearance-live-preview"].waitForExistence(timeout: 6), "Appearance live preview must render")
 
         // 5. Stress-test rapid theme palette & dark/light appearance switching (including OLED Neutral Dark).
         let darkSeg = app.buttons["深色"]
@@ -182,8 +182,14 @@ final class HappyClawSmokeUITests: XCTestCase {
             )
         }
 
-        // 5. Verify Theme Gallery opens in Platform detail column and switches Dark + Neutral ("极简石墨") cleanly.
-        XCTAssertTrue(app.staticTexts["实时主题画廊"].waitForExistence(timeout: 6), "Platform detail should display Theme Gallery on iPad")
+        // 5. Verify single-column Settings Sheet pushes Appearance and switches Dark + Neutral ("极简石墨") cleanly.
+        let iPadAppearanceRow = app.staticTexts["外观"]
+        if !iPadAppearanceRow.exists {
+            app.swipeUp()
+        }
+        XCTAssertTrue(iPadAppearanceRow.waitForExistence(timeout: 6), "Appearance row must exist in single-column Settings Sheet on iPad")
+        iPadAppearanceRow.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["appearance-live-preview"].waitForExistence(timeout: 6), "Appearance live preview should display on iPad")
         let darkSeg = app.buttons["深色"]
         XCTAssertTrue(darkSeg.waitForExistence(timeout: 4), "Dark appearance segment must exist on iPad")
         darkSeg.tap()

@@ -47,7 +47,17 @@ public enum HCWorkItemSidebarGroupPolicy {
     public static let showMorePageSize = 20
 
     public static func isFoldableWorkItem(_ session: SessionInfo) -> Bool {
-        !session.isPinned && session.automationId?.isEmpty != false && session.sourceKind == "work_item"
+        guard !session.isPinned else { return false }
+        if session.sourceKind == "work_item" || session.sourceKind == "automation" {
+            return true
+        }
+        if session.kind == "spawn" {
+            return true
+        }
+        if let automationId = session.automationId, !automationId.isEmpty {
+            return true
+        }
+        return false
     }
 
     public static func ordinaryConversationCount(
@@ -59,34 +69,48 @@ public enum HCWorkItemSidebarGroupPolicy {
         }
     }
 
+    /// Partitions a workspace's sessions so user/main conversations ALWAYS appear first, followed by
+    /// a single trailing collapsed background-task group (FLP-505). Background subtasks and automated
+    /// runs never precede ordinary conversations or push main sessions behind "show more".
     public static func listItems(
         from sessions: [SessionInfo], excludingFoldedIds: Set<String> = []
     ) -> [HCWorkItemSidebarListItem] {
-        var items: [HCWorkItemSidebarListItem] = []
+        var ordinary: [HCWorkItemSidebarListItem] = []
         var workers: [SessionInfo] = []
-        var position: Int?
         for session in sessions where !excludingFoldedIds.contains(session.id) {
             if isFoldableWorkItem(session) {
-                if workers.isEmpty { position = items.count }
                 workers.append(session)
             } else {
-                items.append(.session(session))
+                ordinary.append(.session(session))
             }
         }
-        if let position { items.insert(.workItems(.init(sessions: workers)), at: position) }
-        return items
+        if !workers.isEmpty {
+            ordinary.append(.workItems(.init(sessions: workers)))
+        }
+        return ordinary
     }
 
+    /// Allocates `conversationLimit` strictly to ordinary user/main sessions and appends any trailing
+    /// background-task summary group after them without consuming ordinary session quota (FLP-505).
     public static func visibleItems(
         _ items: [HCWorkItemSidebarListItem], conversationLimit: Int
     ) -> [HCWorkItemSidebarListItem] {
+        guard conversationLimit > 0 else { return [] }
         var remaining = conversationLimit
         var visible: [HCWorkItemSidebarListItem] = []
+        var trailingGroups: [HCWorkItemSidebarListItem] = []
         for item in items {
-            guard remaining > 0 else { break }
-            visible.append(item)
-            if case .session = item { remaining -= 1 }
+            switch item {
+            case .session:
+                if remaining > 0 {
+                    visible.append(item)
+                    remaining -= 1
+                }
+            case .workItems:
+                trailingGroups.append(item)
+            }
         }
+        visible.append(contentsOf: trailingGroups)
         return visible
     }
 
