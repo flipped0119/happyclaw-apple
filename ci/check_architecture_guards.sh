@@ -110,6 +110,11 @@ metric shared_app_data_lines 3
 metric unguarded_json_serialization 0
 metric env_appstore_views 0
 metric row_inline_openurl_env 0
+metric uikit_navigation_split_views 0
+metric plain_button_liquid_glass 0
+metric root_shell_blur_modifiers 0
+metric feature_raw_shadows 0
+metric feature_hardcoded_palette_colors 0
 metric is_demo_mode 0
 metric is_current_generation 0
 metric view_api_client 0
@@ -678,6 +683,364 @@ struct InlineMessageRow: View {
 EOF
   assert_fail "row struct inside non-Row file inline .environment(\\.openURL) exceeds baseline" "metric row_inline_openurl_env = 1, baseline 0"
   rm -f "$list_file"
+
+  # 11. FLP-515: Design System static monotonic guards (5 metrics)
+  local ds_probe="$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/DesignProbe.swift"
+  local mac_probe="$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/MacSplitProbe.swift"
+  local shell_probe="$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/ShellDesignProbe.swift"
+  local ds_pkg_probe="$tmp/Packages/HappyClawDesignSystem/Sources/HappyClawDesignSystem/DSProbe.swift"
+
+  # 11a. uikit_navigation_split_views
+  cat > "$ds_probe" <<'EOF'
+import SwiftUI
+struct BadSplit: View { var body: some View { NavigationSplitView { Text("a") } detail: { Text("b") } } }
+EOF
+  assert_fail "UIKit NavigationSplitView exceeds baseline" "metric uikit_navigation_split_views = 1, baseline 0"
+
+  cat > "$ds_probe" <<'EOF'
+import SwiftUI
+func makeSplit() -> Any { UISplitViewController(style: .doubleColumn) }
+EOF
+  assert_fail "UIKit UISplitViewController instantiation exceeds baseline" "metric uikit_navigation_split_views = 1, baseline 0"
+
+  cat > "$ds_probe" <<'EOF'
+import SwiftUI
+final class CustomSplit: UISplitViewController {}
+EOF
+  assert_fail "UIKit UISplitViewController subclass exceeds baseline" "metric uikit_navigation_split_views = 1, baseline 0"
+
+  cat > "$ds_probe" <<'EOF'
+import SwiftUI
+struct ElseUIKitSplit: View {
+    var body: some View {
+        #if canImport(AppKit)
+        Text("mac")
+        #else
+        NavigationSplitView { Text("a") } detail: { Text("b") }
+        #endif
+    }
+}
+EOF
+  assert_fail "NavigationSplitView in #else of canImport(AppKit) exceeds baseline" "metric uikit_navigation_split_views = 1, baseline 0"
+
+  cat > "$mac_probe" <<'EOF'
+import SwiftUI
+struct MacSplitProbe: View { var body: some View { NavigationSplitView { Text("a") } detail: { Text("b") } } }
+EOF
+  cat > "$ds_probe" <<'EOF'
+import SwiftUI
+struct SafeMacBranches: View {
+    weak var existing: UISplitViewController?
+    // NavigationSplitView { Text("comment") }
+    let doc = "UISplitViewController(style: .doubleColumn)"
+    var body: some View {
+        #if canImport(AppKit)
+        NavigationSplitView { Text("a") } detail: { Text("b") }
+        #endif
+        #if !canImport(UIKit)
+        NavigationSplitView { Text("c") } detail: { Text("d") }
+        #endif
+        #if canImport(UIKit)
+        Text("ios")
+        #else
+        NavigationSplitView { Text("e") } detail: { Text("f") }
+        #endif
+    }
+}
+EOF
+  assert_pass "Mac*.swift, AppKit/!UIKit branches, type annotations and comments are excluded from uikit_navigation_split_views"
+  rm -f "$mac_probe" "$ds_probe"
+
+  local ios_app_probe="$tmp/Apps/iOS/Sources/SplitAppProbe.swift"
+  cat > "$ios_app_probe" <<'EOF'
+import UIKit
+func badAppSplit() -> Any { UISplitViewController(style: .doubleColumn) }
+EOF
+  assert_fail "Apps/iOS UISplitViewController exceeds baseline" "metric uikit_navigation_split_views = 1, baseline 0"
+  rm -f "$ios_app_probe"
+
+  # 11b. plain_button_liquid_glass
+  cat > "$ds_probe" <<'EOF'
+import SwiftUI
+struct FakeGlass1: View {
+    var body: some View {
+        Button("Tap") {}
+            .buttonStyle(.plain)
+            .padding(4)
+            .hcLiquidGlass(in: Capsule(), interactive: true)
+    }
+}
+EOF
+  assert_fail "plain buttonStyle followed by hcLiquidGlass exceeds baseline" "metric plain_button_liquid_glass = 1, baseline 0"
+
+  cat > "$ds_probe" <<'EOF'
+import SwiftUI
+struct FakeGlassIndentedPP: View {
+    var body: some View {
+        Button("Tap") {}
+            .buttonStyle(.plain)
+            #if DEBUG
+            .hcLiquidGlass(in: Capsule(), interactive: true)
+            #endif
+    }
+}
+EOF
+  assert_fail "indented #if between plain buttonStyle and hcLiquidGlass exceeds baseline" "metric plain_button_liquid_glass = 1, baseline 0"
+
+  cat > "$ds_probe" <<'EOF'
+import SwiftUI
+struct FakeGlass2: View {
+    var body: some View {
+        Button("Tap") {}
+            .hcLiquidGlass(in: Capsule(), interactive: true)
+            .accessibilityLabel("Tap")
+            .buttonStyle(.plain)
+    }
+}
+EOF
+  assert_fail "hcLiquidGlass followed by plain buttonStyle exceeds baseline" "metric plain_button_liquid_glass = 1, baseline 0"
+
+  cat > "$ds_probe" <<'EOF'
+import SwiftUI
+struct FakeGlassLabel: View {
+    var body: some View {
+        Button { } label: {
+            Image(systemName: "plus")
+                .hcLiquidGlass(in: Circle(), interactive: true)
+        }
+        .buttonStyle(.plain)
+    }
+}
+EOF
+  assert_fail "Button label hcLiquidGlass with plain buttonStyle exceeds baseline" "metric plain_button_liquid_glass = 1, baseline 0"
+
+  cat > "$ds_probe" <<'EOF'
+import SwiftUI
+struct FakeGlassParenButtonLabel: View {
+    var body: some View {
+        Button(action: {}, label: {
+            Text("Go").hcLiquidGlass(in: Capsule(), interactive: true)
+        })
+        .buttonStyle(.plain)
+    }
+}
+EOF
+  assert_fail "parenthesized Button label hcLiquidGlass with plain buttonStyle exceeds baseline" "metric plain_button_liquid_glass = 1, baseline 0"
+
+  cat > "$ds_probe" <<'EOF'
+import SwiftUI
+struct FakeGlassParenMenuLabel: View {
+    var body: some View {
+        Menu(content: { Text("Item") }, label: {
+            Image(systemName: "ellipsis").hcLiquidGlass(in: Circle(), interactive: true)
+        })
+        .buttonStyle(.plain)
+    }
+}
+EOF
+  assert_fail "parenthesized Menu label hcLiquidGlass with plain buttonStyle exceeds baseline" "metric plain_button_liquid_glass = 1, baseline 0"
+
+  cat > "$ds_probe" <<'EOF'
+import SwiftUI
+struct FakeGlassQualifiedButtonLabel: View {
+    var body: some View {
+        SwiftUI.Button(action: {}, label: {
+            Text("Go").hcLiquidGlass(in: Capsule(), interactive: true)
+        })
+        .buttonStyle(.plain)
+    }
+}
+EOF
+  assert_fail "SwiftUI-qualified Button label hcLiquidGlass with plain buttonStyle exceeds baseline" "metric plain_button_liquid_glass = 1, baseline 0"
+
+  cat > "$ds_probe" <<'EOF'
+import SwiftUI
+struct FakeGlassSamePlatformLabel: View {
+    var body: some View {
+        Button { } label: {
+            #if canImport(UIKit)
+            Image(systemName: "plus").hcLiquidGlass(in: Circle(), interactive: true)
+            #endif
+        }
+        #if canImport(UIKit)
+        .buttonStyle(.plain)
+        #endif
+    }
+}
+EOF
+  assert_fail "same-platform label hcLiquidGlass with plain buttonStyle exceeds baseline" "metric plain_button_liquid_glass = 1, baseline 0"
+
+  cat > "$ds_probe" <<'EOF'
+import SwiftUI
+struct RecursiveGlassStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button(configuration)
+            .buttonStyle(.glass)
+    }
+}
+EOF
+  assert_fail "recursive ButtonStyle(.glass) exceeds baseline" "metric plain_button_liquid_glass = 1, baseline 0"
+
+  cat > "$ds_probe" <<'EOF'
+import SwiftUI
+struct RecursiveProminentStyle: PrimitiveButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button(configuration)
+            .buttonStyle(.glassProminent)
+    }
+}
+EOF
+  assert_fail "recursive PrimitiveButtonStyle(.glassProminent) exceeds baseline" "metric plain_button_liquid_glass = 1, baseline 0"
+
+  cat > "$ds_probe" <<'EOF'
+import SwiftUI
+struct LegitGlassContainer: View {
+    var body: some View {
+        HStack {
+            Button("Clear") {}
+                .buttonStyle(.plain)
+        }
+        .hcLiquidGlass(in: Capsule(), interactive: true)
+    }
+}
+struct MutuallyExclusiveBranches: View {
+    var body: some View {
+        Button("Branch") {}
+            #if DEBUG
+            .buttonStyle(.plain)
+            #else
+            .hcLiquidGlass(in: Capsule(), interactive: true)
+            #endif
+        Button { } label: {
+            #if canImport(AppKit)
+            Text("Mac").hcLiquidGlass(in: Capsule(), interactive: true)
+            #else
+            Text("iOS")
+            #endif
+        }
+        #if canImport(UIKit)
+        .buttonStyle(.plain)
+        #endif
+    }
+}
+struct LegitGlassModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content.buttonStyle(.glass)
+    }
+}
+EOF
+  assert_pass "outer hcLiquidGlass container, mutually exclusive #if/#else branches, and ViewModifier .buttonStyle(.glass) are allowed"
+  rm -f "$ds_probe"
+
+  # 11c. root_shell_blur_modifiers
+  cat > "$shell_probe" <<'EOF'
+import SwiftUI
+struct BlurredShell: View {
+    var body: some View { Text("root").blur(radius: 6) }
+}
+EOF
+  assert_fail "Shell .blur(radius:) exceeds baseline" "metric root_shell_blur_modifiers = 1, baseline 0"
+
+  cat > "$shell_probe" <<'EOF'
+import SwiftUI
+struct CleanShell: View {
+    // Never attach .blur(radius: 6) on shell
+    var body: some View { Text("root") }
+}
+EOF
+  cat > "$ds_probe" <<'EOF'
+import SwiftUI
+struct FeatureBlurAllowed: View {
+    var body: some View { Text("preview").blur(radius: 6) }
+}
+EOF
+  assert_pass "commented shell blur and non-Shell blur are allowed"
+  rm -f "$shell_probe" "$ds_probe"
+
+  # 11d. feature_raw_shadows
+  cat > "$ds_probe" <<'EOF'
+import SwiftUI
+struct ShadowCard: View {
+    var body: some View { Text("card").shadow(color: .black, radius: 4, y: 2) }
+}
+EOF
+  assert_fail "HappyClawFeatures raw .shadow( exceeds baseline" "metric feature_raw_shadows = 1, baseline 0"
+
+  cat > "$ds_probe" <<'EOF'
+import SwiftUI
+struct CleanCard: View {
+    // .shadow(radius: 4) in comment is ignored
+    var body: some View { Text("card") }
+}
+EOF
+  cat > "$ds_pkg_probe" <<'EOF'
+import SwiftUI
+public struct DSGlassFallback: View {
+    public var body: some View { Text("ds").shadow(radius: 4) }
+}
+EOF
+  assert_pass "commented feature shadow and DesignSystem shadow are allowed"
+  rm -f "$ds_probe" "$ds_pkg_probe"
+
+  # 11e. feature_hardcoded_palette_colors
+  cat > "$ds_probe" <<'EOF'
+import SwiftUI
+struct HardcodedColorView: View {
+    var body: some View { Text("err").foregroundStyle(.red) }
+}
+EOF
+  assert_fail "HappyClawFeatures .foregroundStyle(.red) exceeds baseline" "metric feature_hardcoded_palette_colors = 1, baseline 0"
+
+  cat > "$ds_probe" <<'EOF'
+import SwiftUI
+struct HardcodedColorLiteral: View {
+    var body: some View { Color.green.opacity(0.12) }
+}
+EOF
+  assert_fail "HappyClawFeatures Color.green exceeds baseline" "metric feature_hardcoded_palette_colors = 1, baseline 0"
+  rm -f "$ds_probe"
+
+  cat > "$shell_probe" <<'EOF'
+import SwiftUI
+struct HardcodedShellTint: View {
+    var body: some View { Button("Delete") {}.tint(.orange) }
+}
+EOF
+  assert_fail "HappyClawFeatures Shell .tint(.orange) exceeds baseline" "metric feature_hardcoded_palette_colors = 1, baseline 0"
+  rm -f "$shell_probe"
+
+  cat > "$ds_probe" <<'EOF'
+import SwiftUI
+struct MultiArgAndRowBgColor: View {
+    var body: some View {
+        Text("multi")
+            .foregroundStyle(
+                .red,
+                .orange
+            )
+            .tint(
+                .green
+            )
+            .listRowBackground(.blue)
+    }
+}
+EOF
+  assert_fail "multiline and multi-arg foregroundStyle/tint/listRowBackground hardcoded colors exceed baseline" "metric feature_hardcoded_palette_colors = 4, baseline 0"
+  rm -f "$ds_probe"
+
+  cat > "$ds_probe" <<'EOF'
+import SwiftUI
+struct SemanticColorView: View {
+    // Color.red and .foregroundStyle(.orange) in comments are ignored
+    var body: some View {
+        Text("ok")
+            .foregroundStyle(.secondary)
+            .background(Color.clear)
+    }
+}
+EOF
+  assert_pass "semantic/neutral colors and comments are allowed in HappyClawFeatures"
+  rm -f "$ds_probe"
 
   assert_pass "clean fixture after negative checks"
   check_cases
