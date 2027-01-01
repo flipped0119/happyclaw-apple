@@ -52,7 +52,7 @@ public final class StreamRevealDriver {
     public var isTicking: Bool { ticker?.isRunning == true }
     @ObservationIgnored private var publishedRevision: Int?
     @ObservationIgnored private var lastPublishAt: CFTimeInterval?
-    @ObservationIgnored private var holdsPacerMonitor = false
+    @ObservationIgnored private var monitorLease: PacerMonitorLease?
 
     public func receive(_ text: String, revealing: Bool, at now: CFTimeInterval = CACurrentMediaTime()) {
         reveal.receive(text, at: now)
@@ -77,10 +77,8 @@ public final class StreamRevealDriver {
     public func stop() {
         ticker?.invalidate()
         ticker = nil
-        if holdsPacerMonitor {
-            holdsPacerMonitor = false
-            pacer.releaseRunLoopMonitor()
-        }
+        monitorLease?.release()
+        monitorLease = nil
     }
 
     /// Advances the driver deterministically at `time` (used by display-link frames and unit tests).
@@ -101,17 +99,11 @@ public final class StreamRevealDriver {
 
     private func start() {
         guard ticker == nil else { return }
-        if !holdsPacerMonitor {
-            holdsPacerMonitor = true
-            pacer.acquireRunLoopMonitor()
+        if monitorLease == nil {
+            monitorLease = PacerMonitorLease(pacer: pacer)
         }
-        let pacerRef = pacer
-        // The ticker holds the driver weakly and releases its monitor ref if the driver deallocates.
         ticker = StreamFrameTicker { [weak self] time in
-            guard let self else {
-                pacerRef.releaseRunLoopMonitor()
-                return false
-            }
+            guard let self else { return false }
             self.tick(at: time)
             return true
         }
@@ -131,16 +123,61 @@ public final class StreamRevealDriver {
     }
 }
 
+/// Deterministic RAII lease for `HCStreamPacer`'s main run-loop observer: released synchronously
+/// on `stop()`/`finish()`, and guaranteed to release on `@MainActor` if a driver deallocates early.
+private final class PacerMonitorLease: @unchecked Sendable {
+    private let pacer: HCStreamPacer
+    private var released = false
+
+    @MainActor
+    init(pacer: HCStreamPacer) {
+        self.pacer = pacer
+        pacer.acquireRunLoopMonitor()
+    }
+
+    @MainActor
+    func release() {
+        guard !released else { return }
+        released = true
+        pacer.releaseRunLoopMonitor()
+    }
+
+    deinit {
+        guard !released else { return }
+        let pacer = self.pacer
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { pacer.releaseRunLoopMonitor() }
+        } else {
+            Task { @MainActor in pacer.releaseRunLoopMonitor() }
+        }
+    }
+}
+
+/// Holds the ticker's active display link or timer so `StreamFrameTicker.deinit` can invalidate it
+/// cleanly under Swift 6 strict concurrency even if a driver is released without calling `stop()`.
+private final class TickerResourceBox: @unchecked Sendable {
+    var link: CADisplayLink?
+    var timer: Timer?
+
+    var isRunning: Bool { link != nil || timer != nil }
+
+    func invalidateOnMain() {
+        link?.invalidate()
+        link = nil
+        timer?.invalidate()
+        timer = nil
+    }
+}
+
 /// Calls `onFrame` on the main thread once per display frame (at most 60 a second: a word reveal gains nothing
 /// from more, and fewer wakeups save power) until invalidated or `onFrame` returns false. A display link where the
 /// platform gives one (on the Mac, the key window's screen), otherwise a 60 Hz timer.
 @MainActor
 public final class StreamFrameTicker: NSObject {
     private let onFrame: (CFTimeInterval) -> Bool
-    private var link: CADisplayLink?
-    private var timer: Timer?
+    private let resources = TickerResourceBox()
 
-    public var isRunning: Bool { link != nil || timer != nil }
+    public var isRunning: Bool { resources.isRunning }
 
     public init(onFrame: @escaping (CFTimeInterval) -> Bool) {
         self.onFrame = onFrame
@@ -148,14 +185,23 @@ public final class StreamFrameTicker: NSObject {
         if let link = Self.makeDisplayLink(target: self, selector: #selector(step(_:))) {
             link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
             link.add(to: .main, forMode: .common)
-            self.link = link
+            resources.link = link
         } else {
             let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.frame(at: CACurrentMediaTime()) }
             }
             timer.tolerance = 0.004
             RunLoop.main.add(timer, forMode: .common)
-            self.timer = timer
+            resources.timer = timer
+        }
+    }
+
+    deinit {
+        let box = resources
+        if Thread.isMainThread {
+            box.invalidateOnMain()
+        } else {
+            Task { @MainActor in box.invalidateOnMain() }
         }
     }
 
@@ -168,10 +214,7 @@ public final class StreamFrameTicker: NSObject {
     }
 
     public func invalidate() {
-        link?.invalidate()
-        link = nil
-        timer?.invalidate()
-        timer = nil
+        resources.invalidateOnMain()
     }
 
     private static func makeDisplayLink(target: Any, selector: Selector) -> CADisplayLink? {

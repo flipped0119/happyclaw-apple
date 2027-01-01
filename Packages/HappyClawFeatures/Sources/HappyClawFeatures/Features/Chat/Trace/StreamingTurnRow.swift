@@ -551,6 +551,7 @@ private struct StreamingThinkingLiveBody: View {
                         .foregroundStyle(palette.textMuted.opacity(0.74))
                         .lineSpacing(2.5)
                         .lineLimit(HCThinkingDisclosurePolicy.tailPreviewMaxLines)
+                        .truncationMode(.head)
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.leading, 18)

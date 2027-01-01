@@ -274,10 +274,28 @@ public enum HCSyntaxHighlighter {
                 spans.append(TokenSpan(range: m.range, kind: .string))
             }
         }
-        if stringRanges.count > 1 {
-            stringRanges.sort { $0.location < $1.location }
+        guard stringRanges.count > 1 else { return stringRanges }
+        stringRanges.sort { lhs, rhs in
+            if lhs.location != rhs.location { return lhs.location < rhs.location }
+            return lhs.length > rhs.length
         }
-        return stringRanges
+        // Merge overlapping/nested intervals (e.g. single quotes inside double quotes) so binary search is exact.
+        var merged: [NSRange] = []
+        merged.reserveCapacity(stringRanges.count)
+        for r in stringRanges {
+            if let last = merged.last {
+                let lastEnd = last.location + last.length
+                let curEnd = r.location + r.length
+                if r.location <= lastEnd {
+                    if curEnd > lastEnd {
+                        merged[merged.count - 1] = NSRange(location: last.location, length: curEnd - last.location)
+                    }
+                    continue
+                }
+            }
+            merged.append(r)
+        }
+        return merged
     }
 
     private nonisolated static func isLocationInsideSortedRanges(_ loc: Int, ranges: [NSRange]) -> Bool {

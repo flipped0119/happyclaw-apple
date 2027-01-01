@@ -180,4 +180,14 @@ struct HCSyntaxHighlighterAndCodeHeaderTests {
         bindingA.wrappedValue.toggle()
         #expect(bindingA.wrappedValue == false)
     }
+
+    @Test("Merges nested single-quoted strings inside double-quoted strings so URLs are never misclassified as comments")
+    func overlappingStringRangesProtectURLsFromCommentDetection() {
+        let code = #"let url = "prefix 'a' 'b' https://example.com/path""#
+        let spans = HCSyntaxHighlighter.tokenize(code, language: "swift")
+        let commentSpans = spans.filter { $0.kind == .comment }
+        #expect(commentSpans.isEmpty)
+        let stringSpans = spans.filter { $0.kind == .string }
+        #expect(!stringSpans.isEmpty)
+    }
 }

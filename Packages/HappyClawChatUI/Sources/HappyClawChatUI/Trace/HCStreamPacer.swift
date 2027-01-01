@@ -230,28 +230,59 @@ public enum HCThinkingDisclosurePolicy {
         }
     }
 
-    /// Extracts the trailing `maxLines` non-empty lines (bounded to `maxCharacters`) for the
-    /// live thinking tail preview so older reasoning lines smoothly scroll off the top fade.
+    /// Extracts the trailing `maxLines` non-empty lines (bounded to `maxCharacters`) by scanning
+    /// backwards from the end of `fullText` in O(tail) time so long reasoning histories never
+    /// allocate or split the entire string on every reveal frame.
     public static func tailPreviewText(
         from fullText: String,
         maxLines: Int = tailPreviewMaxLines,
         maxCharacters: Int = tailPreviewMaxCharacters
     ) -> String {
-        guard maxLines > 0, maxCharacters > 0 else { return "" }
-        let trimmed = fullText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
+        guard maxLines > 0, maxCharacters > 0, !fullText.isEmpty else { return "" }
 
-        let rawLines = trimmed
-            .split(omittingEmptySubsequences: true, whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-        guard !rawLines.isEmpty else { return "" }
+        var collected: [String] = []
+        collected.reserveCapacity(maxLines)
+        var collectedChars = 0
+        var lineEnd = fullText.endIndex
 
-        let tailLines = rawLines.suffix(maxLines)
-        let joined = tailLines.joined(separator: "\n")
-        if joined.count <= maxCharacters {
-            return joined
+        while lineEnd > fullText.startIndex, collected.count < maxLines, collectedChars < maxCharacters {
+            // Skip trailing newlines
+            while lineEnd > fullText.startIndex {
+                let prev = fullText.index(before: lineEnd)
+                if fullText[prev].isNewline {
+                    lineEnd = prev
+                } else {
+                    break
+                }
+            }
+            guard lineEnd > fullText.startIndex else { break }
+
+            // Walk backward to the start of this line (bounded to avoid scanning huge single lines past budget)
+            var lineStart = lineEnd
+            var scanned = 0
+            let maxLineScan = maxCharacters + 64
+            while lineStart > fullText.startIndex, scanned < maxLineScan {
+                let prev = fullText.index(before: lineStart)
+                if fullText[prev].isNewline { break }
+                lineStart = prev
+                scanned += 1
+            }
+
+            let trimmed = fullText[lineStart ..< lineEnd].trimmingCharacters(in: .whitespaces)
+            if !trimmed.isEmpty {
+                let remainingBudget = maxCharacters - collectedChars - (collected.isEmpty ? 0 : 1)
+                if remainingBudget <= 0 { break }
+                let piece = trimmed.count <= remainingBudget ? trimmed : String(trimmed.suffix(remainingBudget))
+                collected.append(piece)
+                collectedChars += piece.count + (collected.count > 1 ? 1 : 0)
+            }
+            lineEnd = lineStart
+            if scanned >= maxLineScan {
+                break
+            }
         }
-        return String(joined.suffix(maxCharacters))
+
+        guard !collected.isEmpty else { return "" }
+        return collected.reversed().joined(separator: "\n")
     }
 }

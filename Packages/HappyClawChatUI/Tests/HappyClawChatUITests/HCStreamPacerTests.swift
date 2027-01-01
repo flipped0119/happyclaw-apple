@@ -175,5 +175,27 @@ struct HCStreamPacerTests {
         let tail = HCThinkingDisclosurePolicy.tailPreviewText(from: multiLine, maxLines: 3)
         #expect(tail == "Line 3 checking layout\nLine 4 verifying widths\nLine 5 final decision")
         #expect(HCThinkingDisclosurePolicy.tailPreviewText(from: "   \n  ").isEmpty)
+
+        // Large history backward scan extracts trailing lines cleanly and respects maxCharacters
+        let hugeHistory = (1 ... 2_000).map { "Reasoning step \($0)" }.joined(separator: "\n")
+        let hugeTail = HCThinkingDisclosurePolicy.tailPreviewText(from: hugeHistory, maxLines: 3)
+        #expect(hugeTail == "Reasoning step 1998\nReasoning step 1999\nReasoning step 2000")
+    }
+
+    @Test("Dropping an active StreamRevealDriver without calling stop() deterministically releases pacer monitor")
+    @MainActor
+    func driverDeinitReleasesPacerMonitorWithoutStop() {
+        let pacer = HCStreamPacer()
+        #expect(!pacer.isMonitoringRunLoop)
+
+        do {
+            let driver = StreamRevealDriver(pacer: pacer)
+            driver.receive("Streaming words that never had stop called before teardown", revealing: true, at: 10.0)
+            #expect(driver.isTicking)
+            #expect(pacer.isMonitoringRunLoop)
+        }
+
+        // Deterministic RAII lease releases on MainActor immediately during deinit without waiting for a frame.
+        #expect(!pacer.isMonitoringRunLoop)
     }
 }

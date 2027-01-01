@@ -304,4 +304,36 @@ struct HCMarkdownExtrasAndImagePolicyTests {
         #expect(invalid.cropsToTop == false)
         #expect(invalid.size == CGSize(width: 160, height: 110))
     }
+
+    @Test("Bounds reference-link expansion growth to prevent memory amplification bombs")
+    func referenceLinkExpansionRespectsGrowthBudget() {
+        let longURL = "https://example.com/" + String(repeating: "a", count: 1_000)
+        let refs = Array(repeating: "[x][big]", count: 500).joined(separator: " ")
+        let input = "\(refs)\n\n[big]: \(longURL)"
+
+        let resolved = HCMarkdownLinkDefinitions.resolve(input, maxGrowthBytes: 4_096)
+        // Must stay strictly bounded near original input + budget instead of expanding to ~500 KiB.
+        #expect(resolved.utf8.count <= input.utf8.count + 4_096)
+        // First references expand while later references remain preserved verbatim once budget is exhausted.
+        #expect(resolved.contains("[x](\(longURL))"))
+        #expect(resolved.contains("[x][big]"))
+
+        // Overly long URL definitions (> 8 KiB) are ignored safely.
+        let hugeURL = "https://example.com/" + String(repeating: "z", count: HCMarkdownLinkDefinitions.maxDefinitionURLBytes + 1)
+        #expect(HCMarkdownLinkDefinitions.parseDefinition("[huge]: \(hugeURL)") == nil)
+    }
+
+    @Test("Preserves generic type arguments colliding with short HTML tag names like Array<U> and Container<P>")
+    func preservesCollidingGenericTypeArguments() {
+        let prose = "Use Array<U>, Container<P>, Box<Q>, and Wrapper<A> with <u>underlined</u> and <span class=\"x\">kept</span>."
+        let rewritten = HCMarkdownInlineHTML.rewrite(prose)
+        #expect(rewritten.contains("Array<U>"))
+        #expect(rewritten.contains("Container<P>"))
+        #expect(rewritten.contains("Box<Q>"))
+        #expect(rewritten.contains("Wrapper<A>"))
+        #expect(rewritten.contains("underlined"))
+        #expect(rewritten.contains("kept"))
+        #expect(!rewritten.contains("<u>"))
+        #expect(!rewritten.contains("<span"))
+    }
 }

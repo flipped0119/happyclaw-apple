@@ -242,9 +242,12 @@ public enum HCMarkdownInlineHTML {
         #"<a\s[^>]*?href\s*=\s*'([^']+)'[^>]*>(.*?)</a\s*>"#,
         options: [.caseInsensitive, .dotMatchesLineSeparators]
     )
-    private static let bareAnchorTagRegex = HCMarkdownRegex.make(#"</?a(?:\s[^>]*)?>"#)
-    private static let unstyledTagRegex = HCMarkdownRegex.make(
-        #"</?(?:mark|u|ins|abbr|span|small|big|font|q|time|center|div|p)(?:\s[^>]*)?>"#
+    private static let pairedUnstyledTagRegex = HCMarkdownRegex.make(
+        #"(?<![A-Za-z0-9_])<(a|mark|u|ins|abbr|span|small|big|font|q|time|center|div|p)(?:\s[^>]*)?>(.*?)</\1\s*>"#,
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+    private static let standaloneUnstyledTagRegex = HCMarkdownRegex.make(
+        #"(?<![A-Za-z0-9_])(?:</(?:a|mark|u|ins|abbr|span|small|big|font|q|time|center|div|p)\s*>|<(?:mark|ins|abbr|span|small|big|font|time|center|div)(?:\s[^>]*)?>|<(?:a|u|q|p)\s[^>]+>)"#
     )
 
     private static let superscriptTable: [Character: Character] = [
@@ -475,9 +478,12 @@ public enum HCMarkdownInlineHTML {
         }
         s = HCMarkdownRegex.replace(anchorDoubleQuoteRegex, in: s, rewriteAnchor)
         s = HCMarkdownRegex.replace(anchorSingleQuoteRegex, in: s, rewriteAnchor)
-        s = HCMarkdownRegex.replace(bareAnchorTagRegex, in: s) { _ in "" }
-
-        s = HCMarkdownRegex.replace(unstyledTagRegex, in: s) { _ in "" }
+        for _ in 0 ..< 2 {
+            let before = s
+            s = HCMarkdownRegex.replace(pairedUnstyledTagRegex, in: s) { groups in groups[2] }
+            if s == before { break }
+        }
+        s = HCMarkdownRegex.replace(standaloneUnstyledTagRegex, in: s) { _ in "" }
 
         if !heldCodeSpans.isEmpty {
             s = restoreShielded(s, held: heldCodeSpans)

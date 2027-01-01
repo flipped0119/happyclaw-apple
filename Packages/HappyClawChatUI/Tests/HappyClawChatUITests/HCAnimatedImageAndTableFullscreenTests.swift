@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import Testing
+import WebKit
 @testable import HappyClawChatUI
 
 @Suite("FLP-484 Animated Image Detector, Fullscreen Table & HTML Sandbox Policies")
@@ -151,5 +152,34 @@ struct HCAnimatedImageAndTableFullscreenTests {
         #expect(wrappedSVG.contains("Content-Security-Policy"))
         #expect(wrappedSVG.contains("default-src 'none'"))
         #expect(wrappedSVG.contains("<svg></svg>"))
+    }
+
+    @Test("Sandbox coordinator fails closed when WKContentRuleList cannot be installed and never loads HTML")
+    @MainActor
+    func htmlSandboxFailsClosedWithoutRuleList() async {
+        let coordinator = HCHTMLSandboxCoordinator()
+        var observedStates: [HCHTMLSandboxLoadState] = []
+        coordinator.onStateChange = { observedStates.append($0) }
+        coordinator.ruleListProvider = { nil }
+
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let webView = WKWebView(frame: .zero, configuration: config)
+
+        coordinator.configureAndLoad("<html><body>Secret</body></html>", in: webView)
+        await coordinator.waitForPendingLoad()
+
+        #expect(!coordinator.ruleListApplied)
+        #expect(coordinator.loadedHTMLCount == 0)
+        #expect(coordinator.state == .failed)
+        #expect(observedStates.last == .failed)
+
+        // Subsequent updates must also stay fail-closed and never skip rule-list installation.
+        coordinator.configureAndLoad("<html><body>Second</body></html>", in: webView)
+        await coordinator.waitForPendingLoad()
+
+        #expect(!coordinator.ruleListApplied)
+        #expect(coordinator.loadedHTMLCount == 0)
+        #expect(coordinator.state == .failed)
     }
 }

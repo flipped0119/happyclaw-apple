@@ -177,15 +177,22 @@ public enum HCMarkdownLinkDefinitions {
         #"(?<![\\\]A-Za-z0-9_])(!?)\[([^\]\^\n][^\]\n]*)\](?![(\[:])"#
     )
 
+    /// Hard ceiling on cumulative byte growth added by expanding reference links so pathological
+    /// many-references-to-one-long-URL inputs cannot amplify memory before parsing.
+    public static let maxExpansionGrowthBytes = 262_144
+    /// Hard ceiling on a single reference-link definition destination URL (8 KiB).
+    public static let maxDefinitionURLBytes = 8_192
+
     /// Parses `[label]: url` definitions outside fenced code blocks and expands `[text][label]`,
     /// `[label][]`, and defined `[label]` reference links before block splitting.
-    public static func resolve(_ text: String) -> String {
+    public static func resolve(_ text: String, maxGrowthBytes: Int = maxExpansionGrowthBytes) -> String {
         guard text.contains("]:") else { return text }
 
         let normalized = HCMarkdownRegex.normalizeLineEndings(text)
         let lines = normalized.components(separatedBy: "\n")
         var definitions: [String: Definition] = [:]
         var kept: [String] = []
+        kept.reserveCapacity(lines.count)
         var activeFence: (char: Character, count: Int)?
 
         for line in lines {
@@ -216,6 +223,21 @@ public enum HCMarkdownLinkDefinitions {
         var outLines: [String] = []
         outLines.reserveCapacity(kept.count)
         activeFence = nil
+        var remainingGrowthBudget = max(0, maxGrowthBytes)
+        var budgetExhausted = false
+
+        func boundedExpansion(original: String, replacement: String) -> String {
+            let growth = replacement.utf8.count - original.utf8.count
+            if growth <= 0 {
+                return replacement
+            }
+            guard !budgetExhausted, growth <= remainingGrowthBudget else {
+                budgetExhausted = true
+                return original
+            }
+            remainingGrowthBudget -= growth
+            return replacement
+        }
 
         for line in kept {
             if let fence = activeFence {
@@ -230,11 +252,12 @@ public enum HCMarkdownLinkDefinitions {
                 outLines.append(line)
                 continue
             }
-            guard line.utf8.contains(UInt8(ascii: "[")) else {
+            guard !budgetExhausted, line.utf8.contains(UInt8(ascii: "[")) else {
                 outLines.append(line)
                 continue
             }
             let expanded = HCMarkdownInlineHTML.outsideCode(line) { seg in
+                guard !budgetExhausted else { return seg }
                 var step = HCMarkdownRegex.replace(fullRefLinkRegex, in: seg) { groups in
                     let bang = groups[1]
                     let display = groups[2]
@@ -242,15 +265,16 @@ public enum HCMarkdownLinkDefinitions {
                     guard let def = definitions[normalizeLabel(rawLabel)] else {
                         return groups[0]
                     }
-                    return "\(bang)[\(display)](\(def.url))"
+                    return boundedExpansion(original: groups[0], replacement: "\(bang)[\(display)](\(def.url))")
                 }
+                guard !budgetExhausted else { return step }
                 step = HCMarkdownRegex.replace(shortcutRefLinkRegex, in: step) { groups in
                     let bang = groups[1]
                     let label = groups[2]
                     guard let def = definitions[normalizeLabel(label)] else {
                         return groups[0]
                     }
-                    return "\(bang)[\(label)](\(def.url))"
+                    return boundedExpansion(original: groups[0], replacement: "\(bang)[\(label)](\(def.url))")
                 }
                 return step
             }
@@ -280,7 +304,7 @@ public enum HCMarkdownLinkDefinitions {
         } else {
             return nil
         }
-        guard isAllowedReferenceDestination(rawURL) else { return nil }
+        guard rawURL.utf8.count <= maxDefinitionURLBytes, isAllowedReferenceDestination(rawURL) else { return nil }
         let title: String? = (4 ... 6).lazy.compactMap { idx -> String? in
             let r = match.range(at: idx)
             return r.location == NSNotFound ? nil : ns.substring(with: r)

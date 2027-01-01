@@ -109,6 +109,12 @@ public enum HCHTMLSandboxPreviewPolicy {
     }
 }
 
+public enum HCHTMLSandboxLoadState: Sendable, Equatable {
+    case preparing
+    case ready
+    case failed
+}
+
 // MARK: - Sandboxed Preview Sheet
 
 /// Offline sandbox preview sheet for complete HTML / SVG code blocks.
@@ -122,6 +128,8 @@ public struct HCHTMLSandboxPreviewSheet: View {
 
     @State private var copied = false
     @State private var copyResetTask: Task<Void, Never>?
+    @State private var loadState: HCHTMLSandboxLoadState = .preparing
+    @State private var reloadGeneration: Int = 0
 
     public init(language: String, code: String) {
         self.language = language
@@ -141,21 +149,63 @@ public struct HCHTMLSandboxPreviewSheet: View {
         NavigationStack {
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
-                    Image(systemName: "lock.shield")
+                    Image(systemName: loadState == .failed ? "exclamationmark.shield" : "lock.shield")
                         .hcFont(.micro, weight: .semibold)
-                    Text("离线沙箱预览 · 已拦截外部网络与跳转")
-                        .hcFont(.micro)
+                    Text(
+                        loadState == .failed
+                            ? "离线沙箱初始化失败 · 已阻止网页加载，仅展示源码"
+                            : "离线沙箱预览 · 已拦截外部网络与跳转"
+                    )
+                    .hcFont(.micro)
                     Spacer(minLength: 0)
                 }
-                .foregroundStyle(palette.textMuted)
+                .foregroundStyle(loadState == .failed ? palette.warning : palette.textMuted)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .background(palette.surface.opacity(0.75))
 
                 Divider().overlay(palette.border.opacity(0.6))
 
-                HCHTMLSandboxWebView(html: document)
+                if loadState == .failed {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 8) {
+                            Text("无法安装 WebKit 断网拦截规则，已按安全策略中止渲染。")
+                                .hcFont(.meta)
+                                .foregroundStyle(palette.textSecondary)
+                            Spacer(minLength: 0)
+                            Button("重试") {
+                                loadState = .preparing
+                                reloadGeneration &+= 1
+                            }
+                            .buttonStyle(.borderless)
+                            .tint(palette.accent)
+                        }
+                        ScrollView([.vertical, .horizontal]) {
+                            Text(code)
+                                .font(palette.codeFont)
+                                .foregroundStyle(palette.textPrimary)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(12)
+                        }
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(palette.codeBackground)
+                        )
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .background(palette.canvas)
+                } else {
+                    HCHTMLSandboxWebView(
+                        html: document,
+                        reloadGeneration: reloadGeneration,
+                        onStateChange: { newState in
+                            if loadState != newState { loadState = newState }
+                        }
+                    )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
             .navigationTitle(sheetTitle)
             #if canImport(UIKit)
@@ -198,52 +248,75 @@ public struct HCHTMLSandboxPreviewSheet: View {
 // MARK: - Sandboxed WKWebView Coordinator
 
 @MainActor
-private final class HCHTMLSandboxCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+final class HCHTMLSandboxCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
     var lastLoadedHTML: String?
-    private var ruleListApplied = false
+    var lastReloadGeneration: Int = 0
+    private(set) var ruleListApplied = false
+    private(set) var state: HCHTMLSandboxLoadState = .preparing
+    private(set) var loadedHTMLCount = 0
     private var loadTask: Task<Void, Never>?
+    var onStateChange: (@MainActor (HCHTMLSandboxLoadState) -> Void)?
+    /// Injectable rule-list resolver for deterministic unit testing of fail-closed behavior.
+    var ruleListProvider: @MainActor () async -> WKContentRuleList? = {
+        guard let store = WKContentRuleListStore.default() else { return nil }
+        let identifier = "io.happyclaw.htmlSandbox.blockAll.v1"
+        if let existing = try? await store.contentRuleList(forIdentifier: identifier) {
+            return existing
+        }
+        return try? await store.compileContentRuleList(
+            forIdentifier: identifier,
+            encodedContentRuleList: HCHTMLSandboxPreviewPolicy.blockAllRequestsRuleListJSON
+        )
+    }
 
     func cancelPendingLoad() {
         loadTask?.cancel()
         loadTask = nil
     }
 
-    func configureAndLoad(_ html: String, in webView: WKWebView) {
-        guard lastLoadedHTML != html else { return }
+    private func setState(_ next: HCHTMLSandboxLoadState) {
+        state = next
+        onStateChange?(next)
+    }
+
+    func configureAndLoad(_ html: String, reloadGeneration: Int = 0, in webView: WKWebView) {
+        if lastLoadedHTML == html, lastReloadGeneration == reloadGeneration, ruleListApplied {
+            return
+        }
         lastLoadedHTML = html
+        lastReloadGeneration = reloadGeneration
         if ruleListApplied {
+            setState(.ready)
+            loadedHTMLCount += 1
             webView.loadHTMLString(html, baseURL: nil)
             return
         }
         loadTask?.cancel()
+        setState(.preparing)
         loadTask = Task { @MainActor [weak self, weak webView] in
-            if let store = WKContentRuleListStore.default() {
-                let identifier = "io.happyclaw.htmlSandbox.blockAll.v1"
-                let existing = try? await store.contentRuleList(forIdentifier: identifier)
-                let rules: WKContentRuleList?
-                if let existing {
-                    rules = existing
-                } else {
-                    rules = try? await store.compileContentRuleList(
-                        forIdentifier: identifier,
-                        encodedContentRuleList: HCHTMLSandboxPreviewPolicy.blockAllRequestsRuleListJSON
-                    )
-                }
-                guard !Task.isCancelled, let self, let webView else { return }
-                if let rules {
-                    webView.configuration.userContentController.add(rules)
-                }
-                self.ruleListApplied = true
-                if self.lastLoadedHTML == html {
-                    webView.loadHTMLString(html, baseURL: nil)
-                }
-            } else if let self, let webView, !Task.isCancelled {
-                self.ruleListApplied = true
-                if self.lastLoadedHTML == html {
-                    webView.loadHTMLString(html, baseURL: nil)
-                }
+            guard let self else { return }
+            let rules = await self.ruleListProvider()
+            guard !Task.isCancelled, let webView else { return }
+            guard let rules else {
+                // Fail closed: never load HTML when the network-blocking rule list is unavailable.
+                self.ruleListApplied = false
+                webView.stopLoading()
+                self.setState(.failed)
+                return
+            }
+            webView.configuration.userContentController.add(rules)
+            self.ruleListApplied = true
+            self.setState(.ready)
+            if self.lastLoadedHTML == html, self.lastReloadGeneration == reloadGeneration {
+                self.loadedHTMLCount += 1
+                webView.loadHTMLString(html, baseURL: nil)
             }
         }
+    }
+
+    /// Awaits any in-flight rule-list installation task (used by unit tests).
+    func waitForPendingLoad() async {
+        await loadTask?.value
     }
 
     func webView(
@@ -295,17 +368,21 @@ private func makeSandboxedWebView(coordinator: HCHTMLSandboxCoordinator) -> WKWe
 #if canImport(UIKit)
 private struct HCHTMLSandboxWebView: UIViewRepresentable {
     let html: String
+    let reloadGeneration: Int
+    let onStateChange: @MainActor (HCHTMLSandboxLoadState) -> Void
 
     func makeCoordinator() -> HCHTMLSandboxCoordinator { HCHTMLSandboxCoordinator() }
 
     func makeUIView(context: Context) -> WKWebView {
+        context.coordinator.onStateChange = onStateChange
         let webView = makeSandboxedWebView(coordinator: context.coordinator)
-        context.coordinator.configureAndLoad(html, in: webView)
+        context.coordinator.configureAndLoad(html, reloadGeneration: reloadGeneration, in: webView)
         return webView
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
-        context.coordinator.configureAndLoad(html, in: webView)
+        context.coordinator.onStateChange = onStateChange
+        context.coordinator.configureAndLoad(html, reloadGeneration: reloadGeneration, in: webView)
     }
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: HCHTMLSandboxCoordinator) {
@@ -316,17 +393,21 @@ private struct HCHTMLSandboxWebView: UIViewRepresentable {
 #elseif canImport(AppKit)
 private struct HCHTMLSandboxWebView: NSViewRepresentable {
     let html: String
+    let reloadGeneration: Int
+    let onStateChange: @MainActor (HCHTMLSandboxLoadState) -> Void
 
     func makeCoordinator() -> HCHTMLSandboxCoordinator { HCHTMLSandboxCoordinator() }
 
     func makeNSView(context: Context) -> WKWebView {
+        context.coordinator.onStateChange = onStateChange
         let webView = makeSandboxedWebView(coordinator: context.coordinator)
-        context.coordinator.configureAndLoad(html, in: webView)
+        context.coordinator.configureAndLoad(html, reloadGeneration: reloadGeneration, in: webView)
         return webView
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
-        context.coordinator.configureAndLoad(html, in: webView)
+        context.coordinator.onStateChange = onStateChange
+        context.coordinator.configureAndLoad(html, reloadGeneration: reloadGeneration, in: webView)
     }
 
     static func dismantleNSView(_ webView: WKWebView, coordinator: HCHTMLSandboxCoordinator) {
