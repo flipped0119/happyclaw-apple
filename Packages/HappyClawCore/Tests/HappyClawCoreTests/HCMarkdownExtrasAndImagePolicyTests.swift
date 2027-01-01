@@ -233,6 +233,67 @@ struct HCMarkdownExtrasAndImagePolicyTests {
         #expect(streaming.blocks(for: markdown) == blocks)
     }
 
+    @Test("Preserves unreferenced bracket-colon lines in standalone and mixed documents")
+    func preservesUnreferencedBracketedLines() {
+        // Standalone bracketed status/log text must never disappear
+        let singleStatus = "[状态]: 完成"
+        #expect(HCMarkdownLinkDefinitions.resolve(singleStatus) == singleStatus)
+        #expect(MarkdownReader.parse(singleStatus, cacheResult: false) == [
+            .paragraph(id: 0, text: singleStatus),
+        ])
+        #expect(MarkdownStreamingParser().blocks(for: singleStatus) == [
+            .paragraph(id: 0, text: singleStatus),
+        ])
+
+        let logs = """
+        [INFO]: started
+        [INFO]: completed
+        [结果]: 成功
+        """
+        #expect(HCMarkdownLinkDefinitions.resolve(logs) == logs)
+        #expect(MarkdownReader.parse(logs, cacheResult: false) == [
+            .paragraph(id: 0, text: logs),
+        ])
+
+        // Mixed document: only definitions participating in resolved references are removed
+        let mixed = """
+        [状态]: 完成
+        Read [Apple Docs][apple] and [Swift][].
+
+        [APPLE]: https://developer.apple.com
+        [apple]: https://duplicate.example.com
+        [swift]: https://swift.org
+        [备注]: 保留原文
+        """
+        let resolved = HCMarkdownLinkDefinitions.resolve(mixed)
+        #expect(resolved.contains("[状态]: 完成"))
+        #expect(resolved.contains("[备注]: 保留原文"))
+        #expect(resolved.contains("[Apple Docs](https://developer.apple.com)"))
+        #expect(resolved.contains("[Swift](https://swift.org)"))
+        #expect(!resolved.contains("[APPLE]: https://developer.apple.com"))
+        #expect(!resolved.contains("[apple]: https://duplicate.example.com"))
+        #expect(!resolved.contains("[swift]: https://swift.org"))
+
+        let mixedBlocks = MarkdownReader.parse(mixed, cacheResult: false)
+        #expect(MarkdownStreamingParser().blocks(for: mixed) == mixedBlocks)
+        #expect(mixedBlocks.contains { block in
+            if case let .paragraph(_, text) = block { return text.contains("[状态]: 完成") }
+            return false
+        })
+        #expect(mixedBlocks.contains { block in
+            if case let .paragraph(_, text) = block { return text.contains("[备注]: 保留原文") }
+            return false
+        })
+
+        // If growth budget blocks every expansion for a label, keep its definition intact
+        let unexpandedByBudget = """
+        See [x][big].
+
+        [big]: https://example.com/very-long-destination-url
+        """
+        #expect(HCMarkdownLinkDefinitions.resolve(unexpandedByBudget, maxGrowthBytes: 0) == unexpandedByBudget)
+    }
+
     // MARK: - TeX Prose Guard
 
     @Test("Distinguishes escaped natural-language prose from real LaTeX math")

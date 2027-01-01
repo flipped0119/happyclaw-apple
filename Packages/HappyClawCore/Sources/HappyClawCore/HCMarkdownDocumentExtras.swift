@@ -315,27 +315,27 @@ public enum HCMarkdownLinkDefinitions {
 
     /// Parses `[label]: url` definitions outside fenced code blocks and expands `[text][label]`,
     /// `[label][]`, and defined `[label]` reference links before block splitting.
+    ///
+    /// Only definitions whose label actually participates in at least one resolved reference are
+    /// removed; unreferenced `[label]: value` lines (such as `[状态]: 完成` or `[INFO]: ok`) stay verbatim.
     public static func resolve(_ text: String, maxGrowthBytes: Int = maxExpansionGrowthBytes) -> String {
         guard text.contains("]:") else { return text }
 
         let normalized = HCMarkdownRegex.normalizeLineEndings(text)
         let lines = normalized.components(separatedBy: "\n")
         var definitions: [String: Definition] = [:]
-        var kept: [String] = []
-        kept.reserveCapacity(lines.count)
+        var definitionKeyByLine: [Int: String] = [:]
         var activeFence: (char: Character, count: Int)?
 
-        for line in lines {
+        for (index, line) in lines.enumerated() {
             if let fence = activeFence {
                 if HCMarkdownRegex.isClosingFence(line, char: fence.char, minCount: fence.count) {
                     activeFence = nil
                 }
-                kept.append(line)
                 continue
             }
             if let opened = HCMarkdownRegex.openingFence(line) {
                 activeFence = opened
-                kept.append(line)
                 continue
             }
             if let def = parseDefinition(line) {
@@ -343,22 +343,23 @@ public enum HCMarkdownLinkDefinitions {
                 if definitions[key] == nil {
                     definitions[key] = def
                 }
-                continue
+                definitionKeyByLine[index] = key
             }
-            kept.append(line)
         }
 
         guard !definitions.isEmpty else { return text }
 
-        var outLines: [String] = []
-        outLines.reserveCapacity(kept.count)
+        var processedLines: [String] = []
+        processedLines.reserveCapacity(lines.count)
+        var usedKeys: Set<String> = []
         activeFence = nil
         var remainingGrowthBudget = max(0, maxGrowthBytes)
         var budgetExhausted = false
 
-        func boundedExpansion(original: String, replacement: String) -> String {
+        func boundedExpansion(key: String, original: String, replacement: String) -> String {
             let growth = replacement.utf8.count - original.utf8.count
             if growth <= 0 {
+                usedKeys.insert(key)
                 return replacement
             }
             guard !budgetExhausted, growth <= remainingGrowthBudget else {
@@ -366,24 +367,29 @@ public enum HCMarkdownLinkDefinitions {
                 return original
             }
             remainingGrowthBudget -= growth
+            usedKeys.insert(key)
             return replacement
         }
 
-        for line in kept {
+        for (index, line) in lines.enumerated() {
             if let fence = activeFence {
                 if HCMarkdownRegex.isClosingFence(line, char: fence.char, minCount: fence.count) {
                     activeFence = nil
                 }
-                outLines.append(line)
+                processedLines.append(line)
                 continue
             }
             if let opened = HCMarkdownRegex.openingFence(line) {
                 activeFence = opened
-                outLines.append(line)
+                processedLines.append(line)
+                continue
+            }
+            if definitionKeyByLine[index] != nil {
+                processedLines.append(line)
                 continue
             }
             guard !budgetExhausted, line.utf8.contains(UInt8(ascii: "[")) else {
-                outLines.append(line)
+                processedLines.append(line)
                 continue
             }
             let (shielded, held) = shieldInlineCodeSpans(line)
@@ -391,23 +397,36 @@ public enum HCMarkdownLinkDefinitions {
                 let bang = groups[1]
                 let display = groups[2]
                 let rawLabel = groups[3].isEmpty ? restoreShieldedCodeSpans(display, held: held) : groups[3]
-                guard let def = definitions[normalizeLabel(rawLabel)] else {
+                let key = normalizeLabel(rawLabel)
+                guard let def = definitions[key] else {
                     return groups[0]
                 }
-                return boundedExpansion(original: groups[0], replacement: "\(bang)[\(display)](\(def.url))")
+                return boundedExpansion(key: key, original: groups[0], replacement: "\(bang)[\(display)](\(def.url))")
             }
             if !budgetExhausted {
                 step = HCMarkdownRegex.replace(shortcutRefLinkRegex, in: step) { groups in
                     let bang = groups[1]
                     let label = groups[2]
                     let restoredLabel = restoreShieldedCodeSpans(label, held: held)
-                    guard let def = definitions[normalizeLabel(restoredLabel)] else {
+                    let key = normalizeLabel(restoredLabel)
+                    guard let def = definitions[key] else {
                         return groups[0]
                     }
-                    return boundedExpansion(original: groups[0], replacement: "\(bang)[\(label)](\(def.url))")
+                    return boundedExpansion(key: key, original: groups[0], replacement: "\(bang)[\(label)](\(def.url))")
                 }
             }
-            outLines.append(restoreShieldedCodeSpans(step, held: held))
+            processedLines.append(restoreShieldedCodeSpans(step, held: held))
+        }
+
+        guard !usedKeys.isEmpty else { return text }
+
+        var outLines: [String] = []
+        outLines.reserveCapacity(processedLines.count)
+        for (index, line) in processedLines.enumerated() {
+            if let key = definitionKeyByLine[index], usedKeys.contains(key) {
+                continue
+            }
+            outLines.append(line)
         }
 
         while let last = outLines.last, last.trimmingCharacters(in: .whitespaces).isEmpty {
