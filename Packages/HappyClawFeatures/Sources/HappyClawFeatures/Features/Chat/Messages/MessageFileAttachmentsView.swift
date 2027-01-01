@@ -73,7 +73,7 @@ struct MessageFileAttachmentsView: View {
                 HStack(spacing: 10) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(iconTint(for: kind).opacity(palette.isDark ? 0.22 : 0.13))
+                            .fill(iconTint(for: kind).opacity(palette.isDark ? 0.12 : 0.07))
                             .frame(width: 40, height: 40)
                         Image(systemName: WorkspaceFilePreviewLogic.symbolName(for: kind, path: classifySource))
                             .hcFont(.body, weight: .semibold)
@@ -111,14 +111,14 @@ struct MessageFileAttachmentsView: View {
                 .frame(minHeight: 56, alignment: .leading)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
             .disabled(target == nil || ((kind == .other || kind == .quickLook) && isDownloading))
             .accessibilityLabel(target == nil ? "\(displayName)，路径无效" : (kind.isPreviewable ? "预览文件 \(displayName)" : "下载文件 \(displayName)"))
 
             if let target {
                 Divider()
                     .frame(height: 28)
-                    .overlay(palette.border.opacity(0.6))
+                    .overlay(palette.border.opacity(0.45))
 
                 Button {
                     HCHaptics.selection()
@@ -135,19 +135,19 @@ struct MessageFileAttachmentsView: View {
                             Image(systemName: isDownloaded ? "square.and.arrow.up" : "arrow.down.circle")
                                 .hcFont(.body, weight: .medium)
                                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                                .foregroundStyle(isDownloaded ? palette.accent : palette.textSecondary)
                         }
                     }
                     .frame(width: 48, height: 56)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
+                .tint(isDownloaded ? palette.accent : palette.textSecondary)
                 .disabled(isDownloading)
                 .accessibilityLabel(isDownloaded ? "保存或分享 \(displayName)" : "下载 \(displayName)")
             }
         }
         .background(cardShape.fill(palette.surface))
-        .overlay(cardShape.strokeBorder(palette.border.opacity(0.75), lineWidth: 0.75))
+        .overlay(cardShape.strokeBorder(palette.border.opacity(palette.isDark ? 0.45 : 0.65), lineWidth: 0.5))
 
         if let target {
             cardBody.contextMenu {

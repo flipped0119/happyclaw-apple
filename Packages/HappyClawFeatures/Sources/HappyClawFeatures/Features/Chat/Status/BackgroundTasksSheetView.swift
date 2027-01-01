@@ -18,6 +18,7 @@ struct BackgroundTasksSheetView: View {
     @State private var navigationPath: [String] = []
     @State private var didApplyInitialFocus = false
     @State private var endedManualOpen: Bool?
+    @State private var expandedFollowupItemIDs: Set<String> = []
     @State private var previewTarget: WorkItemPreviewTarget?
     @State private var itemPendingStop: WorkItem?
     @State private var activeRefreshCount = 0
@@ -208,9 +209,10 @@ struct BackgroundTasksSheetView: View {
                             }
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(palette.textSecondary)
+                            .frame(minHeight: 36)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.borderless)
                     }
                 }
             }
@@ -246,120 +248,187 @@ struct BackgroundTasksSheetView: View {
         }
     }
 
+    private func followupExpandedBinding(for itemId: String) -> Binding<Bool> {
+        Binding(
+            get: { expandedFollowupItemIDs.contains(itemId) },
+            set: { expanded in
+                withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                    if expanded {
+                        expandedFollowupItemIDs.insert(itemId)
+                    } else {
+                        expandedFollowupItemIDs.remove(itemId)
+                    }
+                }
+            }
+        )
+    }
+
+    private func openWorkerSession(workspaceJid: String, sessionId: String) {
+        HCHaptics.light()
+        dismiss()
+        Task {
+            await scene.selectSession(
+                workspaceJid: workspaceJid,
+                sessionId: sessionId,
+                switchToChat: true
+            )
+        }
+    }
+
     private func delegatedRow(entry: UnifiedBackgroundItem, item: WorkItem) -> some View {
         let presentation = scene.accountSession?.workItemsStore.presentation(for: item) ?? WorkItemPolicy.presentation(for: item)
         let tone = WorkflowTaskCard.badgeTone(for: presentation.tone)
         let isBusy = scene.accountSession?.workItemsStore.busyItemIDs.contains(item.id) ?? true
         let missingEvidence = WorkItemPolicy.isMissingEvidence(item)
         let modelTag = WorkItemPolicy.shortModelLabel(model: item.model, effort: item.effort)
+        let canFollowup = WorkItemPreviewPolicy.canFollowup(item)
+        let isFollowupOpen = expandedFollowupItemIDs.contains(item.id)
+        let isEnded = WorkItemPolicy.isEnded(item)
+        let wsJid = item.workspaceJid ?? request.workspaceJid
 
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 6) {
-                if item.seq > 0 {
-                    Text("#\(item.seq)")
-                        .hcFont(.micro, weight: .semibold)
-                        .monospacedDigit()
-                        .foregroundStyle(palette.textMuted)
-                }
-                Button(entry.title) {
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                Button {
                     HCHaptics.light()
                     previewTarget = WorkItemPreviewTarget(item: item)
-                }
-                .buttonStyle(.plain)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(palette.textPrimary)
-                .lineLimit(2)
-                Spacer(minLength: 4)
-                if !UnifiedBackgroundWorkPolicy.isBlockedWaitingInput(item) {
-                    HCStatusBadge(entry.statusLabel, tone: tone, showDot: presentation.showsActivityDot)
-                        .fixedSize()
-                }
-            }
+                } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            if item.seq > 0 {
+                                Text("#\(item.seq)")
+                                    .hcFont(.micro, weight: .semibold)
+                                    .monospacedDigit()
+                                    .foregroundStyle(palette.textMuted)
+                            }
+                            Text(entry.title)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            if !UnifiedBackgroundWorkPolicy.isBlockedWaitingInput(item) {
+                                HCStatusBadge(entry.statusLabel, tone: tone, showDot: presentation.showsActivityDot)
+                                    .fixedSize()
+                            }
+                        }
 
-            if UnifiedBackgroundWorkPolicy.isBlockedWaitingInput(item) {
-                Text(entry.statusLabel)
-                    .hcFont(.caption, weight: .medium)
-                    .foregroundStyle(palette.warning)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if missingEvidence || modelTag != nil {
-                HStack(spacing: 6) {
-                    if missingEvidence {
-                        HCStatusBadge("缺验证", tone: .warning)
-                            .fixedSize()
-                    }
-                    if let modelTag {
-                        Text(modelTag)
-                            .hcFont(.micro, weight: .medium)
-                            .foregroundStyle(palette.textMuted)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    Spacer(minLength: 0)
-                }
-            }
+                        if UnifiedBackgroundWorkPolicy.isBlockedWaitingInput(item) {
+                            Text(entry.statusLabel)
+                                .hcFont(.caption, weight: .medium)
+                                .foregroundStyle(palette.warning)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
 
-            if let subtitle = entry.subtitle, !subtitle.isEmpty {
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(palette.textSecondary)
-                    .lineLimit(3)
-            }
+                        if missingEvidence || modelTag != nil {
+                            HStack(spacing: 6) {
+                                if missingEvidence {
+                                    HCStatusBadge("缺验证", tone: .warning)
+                                        .fixedSize()
+                                }
+                                if let modelTag {
+                                    Text(modelTag)
+                                        .hcFont(.micro, weight: .medium)
+                                        .foregroundStyle(palette.textMuted)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                        }
 
-            if WorkItemPreviewPolicy.canFollowup(item) {
-                WorkerFollowupFormView(workItemId: item.id, isBusy: isBusy, compact: true)
-            }
-
-            HStack(spacing: 12) {
-                Button("详情") {
-                    HCHaptics.light()
-                    previewTarget = WorkItemPreviewTarget(item: item)
-                }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(palette.accent)
-                .buttonStyle(.plain)
-                if let workerSessionId = item.agentId {
-                    let wsJid = item.workspaceJid ?? request.workspaceJid
-                    Button("查看会话") {
-                        HCHaptics.light()
-                        dismiss()
-                        Task {
-                            await scene.selectSession(
-                                workspaceJid: wsJid,
-                                sessionId: workerSessionId,
-                                switchToChat: true
-                            )
+                        if let subtitle = entry.subtitle, !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(.caption)
+                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(3)
+                                .multilineTextAlignment(.leading)
                         }
                     }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.accent)
-                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.borderless)
+                .accessibilityHint("轻点查看任务详情")
 
-                Button("任务队列") {
-                    HCHaptics.light()
-                    dismiss()
-                    scene.openPlatformDestination(.workItems)
-                }
-                .font(.caption.weight(.medium))
-                .foregroundStyle(palette.textSecondary)
-                .buttonStyle(.plain)
-
-                if !WorkItemPolicy.isEnded(item) {
-                    Spacer(minLength: 4)
-                    Button("停止") {
-                        HCHaptics.medium()
-                        itemPendingStop = item
+                Menu {
+                    Button("查看详情", systemImage: "doc.text.magnifyingglass") {
+                        HCHaptics.light()
+                        previewTarget = WorkItemPreviewTarget(item: item)
                     }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.danger)
-                    .buttonStyle(.plain)
-                    .disabled(isBusy)
+                    if canFollowup {
+                        Button(
+                            isFollowupOpen ? "收起引导" : "引导 / 跟进",
+                            systemImage: isFollowupOpen ? "chevron.up" : "arrow.turn.down.right"
+                        ) {
+                            HCHaptics.light()
+                            followupExpandedBinding(for: item.id).wrappedValue.toggle()
+                        }
+                    }
+                    if let workerSessionId = item.agentId {
+                        Button("查看会话", systemImage: "bubble.left.and.bubble.right") {
+                            openWorkerSession(workspaceJid: wsJid, sessionId: workerSessionId)
+                        }
+                    }
+                    Button("任务队列", systemImage: "tray.full") {
+                        HCHaptics.light()
+                        dismiss()
+                        scene.openPlatformDestination(.workItems)
+                    }
+                    if !isEnded {
+                        Divider()
+                        Button("停止任务", systemImage: "stop.circle", role: .destructive) {
+                            HCHaptics.medium()
+                            itemPendingStop = item
+                        }
+                        .disabled(isBusy)
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .hcFont(.body, weight: .regular)
+                        .foregroundStyle(palette.textSecondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
+                .hcQuietMenu()
+                .accessibilityLabel("更多操作：\(entry.title)")
             }
-            .padding(.top, 2)
+
+            if canFollowup && isFollowupOpen {
+                WorkerFollowupFormView(
+                    workItemId: item.id,
+                    isBusy: isBusy,
+                    defaultOpen: true,
+                    compact: true,
+                    hideToggleWhenOpen: true,
+                    expandedBinding: followupExpandedBinding(for: item.id)
+                )
+            }
         }
         .padding(.vertical, 4)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if !isEnded {
+                Button("停止", systemImage: "stop.circle", role: .destructive) {
+                    HCHaptics.medium()
+                    itemPendingStop = item
+                }
+                .disabled(isBusy)
+            }
+            if let workerSessionId = item.agentId {
+                Button("查看会话", systemImage: "bubble.left.and.bubble.right") {
+                    openWorkerSession(workspaceJid: wsJid, sessionId: workerSessionId)
+                }
+                .tint(palette.accent)
+            }
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+            if canFollowup {
+                Button("引导", systemImage: "arrow.turn.down.right") {
+                    HCHaptics.light()
+                    followupExpandedBinding(for: item.id).wrappedValue = true
+                }
+                .tint(palette.accent)
+            }
+        }
     }
 
     private func sdkRow(entry: UnifiedBackgroundItem, task: SessionBackgroundTask) -> some View {
