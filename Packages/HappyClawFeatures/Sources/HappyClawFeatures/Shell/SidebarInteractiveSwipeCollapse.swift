@@ -430,7 +430,9 @@ private struct SidebarSwipeCollapseBridge: UIViewControllerRepresentable {
             guard let pageSnapshot else { return }
 
             let overlay = UIView(frame: bounds)
-            overlay.isUserInteractionEnabled = false
+            // Intercept touches while the drag snapshot overlay is active/settling so underlying
+            // controls cannot accidentally trigger taps beneath the animated preview.
+            overlay.isUserInteractionEnabled = true
             overlay.clipsToBounds = true
             hostView.addSubview(overlay)
 

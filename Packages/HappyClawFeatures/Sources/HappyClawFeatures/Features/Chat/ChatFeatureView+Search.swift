@@ -34,7 +34,12 @@ extension ChatFeatureView {
                     .focused($isSearchFieldFocused)
                     .onAppear {
                         if !inChatSearchQuery.isEmpty {
-                            _ = recomputeSearchMatches()
+                            let updated = recomputeSearchMatches()
+                            if !updated.isEmpty {
+                                let clamped = min(max(activeSearchMatchIndex, 0), updated.count - 1)
+                                activeSearchMatchIndex = clamped
+                                requestSearchJump(to: updated[clamped])
+                            }
                         }
                     }
                     .onChange(of: inChatSearchQuery) { _, _ in

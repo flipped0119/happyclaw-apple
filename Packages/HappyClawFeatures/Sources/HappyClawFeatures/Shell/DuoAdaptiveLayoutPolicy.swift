@@ -247,9 +247,17 @@ public enum HCDuoAdaptiveLayoutPolicy: Equatable, Sendable {
     public static func isBookPosture(
         posture: HCDuoWindowPosture,
         hingeState: HCDuoHingeState,
+        inspectorPresented: Bool = false,
+        protectsInspectorSpace: Bool = true,
         forcedBookOverride: Bool = HCDuoFoldPosturePolicy.isForcedBookModeEnabled()
     ) -> Bool {
-        HCDuoFoldPosturePolicy.isBookPosture(
+        // Enforce Inspector <-> Sidebar mutual exclusion: Book Posture keeps the 50/50 sidebar
+        // permanently visible, so opening the trailing Inspector on a space-constrained regular
+        // window yields Book Posture back to the collapsible split shell (`.detailOnly` + 56pt rail).
+        if inspectorPresented && protectsInspectorSpace {
+            return false
+        }
+        return HCDuoFoldPosturePolicy.isBookPosture(
             isWideRegular: posture == .wideRegular,
             hingeState: hingeState,
             forcedBookOverride: forcedBookOverride

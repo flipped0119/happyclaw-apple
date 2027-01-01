@@ -112,7 +112,9 @@ struct UnifiedRegularSplitShell: View {
     private var wantsBookPosture: Bool {
         HCDuoAdaptiveLayoutPolicy.isBookPosture(
             posture: layoutMetrics.posture,
-            hingeState: duoHingeState
+            hingeState: duoHingeState,
+            inspectorPresented: scene.inspectorPresented,
+            protectsInspectorSpace: layoutMetrics.protectsInspectorSpace
         )
     }
 

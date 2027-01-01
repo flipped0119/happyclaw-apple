@@ -19,6 +19,12 @@ struct HCDuoFoldPosturePolicyTests {
 
         let flat = HCDuoHingeState(status: .fullyOpen, angleRadians: .pi)
         #expect(abs((flat.angleDegrees ?? 0) - 180.0) < 0.001)
+
+        // Forward-compatible Codable decoding falls back to `.unknown` on unrecognized future raw values.
+        let decodedUnknown = try? JSONDecoder().decode(HCDuoHingeStatus.self, from: Data("\"tentMode\"".utf8))
+        #expect(decodedUnknown == .unknown)
+        let decodedPartial = try? JSONDecoder().decode(HCDuoHingeStatus.self, from: Data("\"partiallyOpen\"".utf8))
+        #expect(decodedPartial == .partiallyOpen)
     }
 
     // MARK: - Continuous Fold Transition Blur

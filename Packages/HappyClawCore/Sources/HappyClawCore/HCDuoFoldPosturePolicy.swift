@@ -7,6 +7,12 @@ public enum HCDuoHingeStatus: String, Equatable, Hashable, Sendable, Codable, Ca
     case closed
     case partiallyOpen
     case fullyOpen
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        self = Self(rawValue: raw) ?? .unknown
+    }
 }
 
 /// Snapshot of a foldable device's physical hinge state and current opening angle in radians.

@@ -264,5 +264,22 @@ struct DuoAdaptiveLayoutTests {
         )
         #expect(!unfoldedDuoLandscape.usesCompactCreaseInset)
         #expect(unfoldedDuoLandscape.protectsInspectorSpace)
+
+        // Book Posture respects Inspector <-> Sidebar mutual exclusion on space-constrained Duo (< 1100pt).
+        let halfOpen = HCDuoHingeState(status: .partiallyOpen, angleRadians: 2.0)
+        #expect(Layout.isBookPosture(
+            posture: unfoldedDuoLandscape.posture,
+            hingeState: halfOpen,
+            inspectorPresented: false,
+            protectsInspectorSpace: unfoldedDuoLandscape.protectsInspectorSpace,
+            forcedBookOverride: false
+        ))
+        #expect(!Layout.isBookPosture(
+            posture: unfoldedDuoLandscape.posture,
+            hingeState: halfOpen,
+            inspectorPresented: true,
+            protectsInspectorSpace: unfoldedDuoLandscape.protectsInspectorSpace,
+            forcedBookOverride: false
+        ))
     }
 }
