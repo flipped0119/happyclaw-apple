@@ -130,8 +130,11 @@ public nonisolated struct StreamReveal: Sendable, Equatable {
         budget = 0
     }
 
+    /// Whether the arrived text has exceeded `revealUpTo` and switched out of per-word reveal.
+    public var isLongText: Bool { Self.isLong(text) }
+
     /// Longer than `revealUpTo` (the UTF-8 count first: it is never smaller than the UTF-16 one, and costs nothing).
-    static func isLong(_ text: String) -> Bool {
+    public static func isLong(_ text: String) -> Bool {
         text.utf8.count > revealUpTo && text.utf16.count > revealUpTo
     }
 }

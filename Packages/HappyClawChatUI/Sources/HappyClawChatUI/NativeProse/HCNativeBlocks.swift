@@ -113,16 +113,18 @@ public enum HCNativeCode {
 public struct HCNativeScrollableTable: View {
     public let headers: [String]
     public let rows: [[String]]
+    public let alignments: [MarkdownTableAlignment]
     @State private var availableWidth: CGFloat?
 
-    public init(headers: [String], rows: [[String]]) {
+    public init(headers: [String], rows: [[String]], alignments: [MarkdownTableAlignment] = []) {
         self.headers = headers
         self.rows = rows
+        self.alignments = alignments
     }
 
     public var body: some View {
         ScrollView(.horizontal) {
-            HCNativeTable(headers: headers, rows: rows, availableWidth: availableWidth)
+            HCNativeTable(headers: headers, rows: rows, alignments: alignments, availableWidth: availableWidth)
         }
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .hcExcludedFromSwipeToQuote()
@@ -143,11 +145,18 @@ public struct HCNativeTable: UIViewRepresentable {
     @Environment(\.chatMessageContextMenuProvider) private var messageMenuProvider
     public let headers: [String]
     public let rows: [[String]]
+    public let alignments: [MarkdownTableAlignment]
     public var availableWidth: CGFloat? = nil
 
-    public init(headers: [String], rows: [[String]], availableWidth: CGFloat? = nil) {
+    public init(
+        headers: [String],
+        rows: [[String]],
+        alignments: [MarkdownTableAlignment] = [],
+        availableWidth: CGFloat? = nil
+    ) {
         self.headers = headers
         self.rows = rows
+        self.alignments = alignments
         self.availableWidth = availableWidth
     }
 
@@ -181,6 +190,7 @@ public struct HCNativeTable: UIViewRepresentable {
         if let cached = coordinator.cached,
            cached.headers == headers,
            cached.rows == rows,
+           cached.alignments == alignments,
            cached.style == style,
            cached.availableWidth == availableWidth {
             return cached.layout
@@ -188,6 +198,7 @@ public struct HCNativeTable: UIViewRepresentable {
         let layout = HCNativeTableLayout(
             headers: headers,
             rows: rows,
+            alignments: alignments,
             palette: palette,
             style: style,
             availableWidth: availableWidth
@@ -195,6 +206,7 @@ public struct HCNativeTable: UIViewRepresentable {
         coordinator.cached = .init(
             headers: headers,
             rows: rows,
+            alignments: alignments,
             style: style,
             availableWidth: availableWidth,
             layout: layout
@@ -206,6 +218,7 @@ public struct HCNativeTable: UIViewRepresentable {
         public struct Cached {
             public let headers: [String]
             public let rows: [[String]]
+            public let alignments: [MarkdownTableAlignment]
             public let style: HCNativeProseStyle
             public let availableWidth: CGFloat?
             public let layout: HCNativeTableLayout
@@ -224,37 +237,59 @@ public struct HCNativeTableLayout {
     public let identity = UUID()
     public let cells: [[NSAttributedString]] // row 0 is the header when `hasHeader` is true
     public let hasHeader: Bool
+    public let alignments: [MarkdownTableAlignment]
     public let cellHasLinks: [[Bool]]
     public let hasLinks: Bool
     public let columnWidths: [CGFloat]
     public let rowHeights: [CGFloat]
     public let headerFill: UIColor
     public let stripeFill: UIColor
+    public let headerRuleColor: UIColor
+    public let rowRuleColor: UIColor
     public var size: CGSize { CGSize(width: columnWidths.reduce(0, +), height: rowHeights.reduce(0, +)) }
+
+    private static func nsTextAlignment(for alignment: MarkdownTableAlignment) -> NSTextAlignment {
+        switch alignment {
+        case .leading: .natural
+        case .center: .center
+        case .trailing: .right
+        }
+    }
 
     @MainActor
     public init(
         headers: [String],
         rows: [[String]],
+        alignments: [MarkdownTableAlignment] = [],
         palette: HappyClawPalette,
         style: HCNativeProseStyle,
         availableWidth: CGFloat? = nil
     ) {
         let font = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: UITraitCollection(preferredContentSizeCategory: style.category))
         let bold = UIFont.systemFont(ofSize: font.pointSize, weight: .bold) // hc-allow-fixed-font: Dynamic Type caption size
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakStrategy = []
         let columns = max(headers.count, rows.map(\.count).max() ?? 0)
-        func cell(_ raw: String, _ cellFont: UIFont) -> NSAttributedString {
+        let resolvedAlignments: [MarkdownTableAlignment] = (0..<columns).map { col in
+            col < alignments.count ? alignments[col] : .leading
+        }
+        let paragraphs: [NSMutableParagraphStyle] = resolvedAlignments.map { align in
+            let p = NSMutableParagraphStyle()
+            p.lineBreakStrategy = []
+            p.alignment = Self.nsTextAlignment(for: align)
+            return p
+        }
+        func cell(_ raw: String, column: Int, _ cellFont: UIFont) -> NSAttributedString {
             let normalized = HCMarkdownInlineHTML.rewrite(raw, inTable: true)
-            return HCNativeProseText.inline(normalized, font: cellFont, color: style.primary, paragraph: paragraph, style: style)
+            let p = column < paragraphs.count ? paragraphs[column] : NSMutableParagraphStyle()
+            return HCNativeProseText.inline(normalized, font: cellFont, color: style.primary, paragraph: p, style: style)
         }
         let hasHeader = !headers.isEmpty
         // Keep a single empty row when both `headers` and `rows` are empty (`emptyTableHasHeaderOnly`),
         // while omitting a phantom header bar when headerless data rows are rendered.
-        var cells: [[NSAttributedString]] = (hasHeader || rows.isEmpty) ? [headers.map { cell($0, bold) }] : []
+        var cells: [[NSAttributedString]] = (hasHeader || rows.isEmpty)
+            ? [headers.enumerated().map { col, text in cell(text, column: col, bold) }]
+            : []
         // A row shorter than the header leaves its last cells empty, as a `GridRow` does.
-        cells += rows.map { row in row.map { cell($0, font) } }
+        cells += rows.map { row in row.enumerated().map { col, text in cell(text, column: col, font) } }
         var cellHasLinks: [[Bool]] = []
         var anyLink = false
         for row in cells {
@@ -300,12 +335,15 @@ public struct HCNativeTableLayout {
         }
         self.cells = cells
         self.hasHeader = hasHeader
+        self.alignments = resolvedAlignments
         self.cellHasLinks = cellHasLinks
         self.hasLinks = anyLink
         columnWidths = widths
         rowHeights = heights
         headerFill = UIColor(palette.surface)
         stripeFill = UIColor(palette.surface.opacity(0.4))
+        headerRuleColor = UIColor(palette.border.opacity(0.85))
+        rowRuleColor = UIColor(palette.border.opacity(0.45))
     }
 
     public func cellAt(point: CGPoint) -> (text: NSAttributedString, localPoint: CGPoint, textWidth: CGFloat, hasLink: Bool)? {
@@ -512,10 +550,12 @@ public final class HCNativeTableUIView: UIView, UIGestureRecognizerDelegate, UIC
     public override func draw(_ rect: CGRect) {
         guard let layout else { return }
         let width = layout.size.width
+        let ctx = UIGraphicsGetCurrentContext()
         var y: CGFloat = 0
         for (index, row) in layout.cells.enumerated() {
             let height = layout.rowHeights[index]
-            if layout.hasHeader && index == 0 {
+            let isHeaderRow = layout.hasHeader && index == 0
+            if isHeaderRow {
                 layout.headerFill.setFill()
                 UIRectFill(CGRect(x: 0, y: y, width: width, height: height))
             } else {
@@ -529,11 +569,26 @@ public final class HCNativeTableUIView: UIView, UIGestureRecognizerDelegate, UIC
             var x: CGFloat = 0
             for (column, columnWidth) in layout.columnWidths.enumerated() {
                 if column < row.count {
+                    let cellText = row[column]
                     let frame = CGRect(x: x + HCNativeTableLayout.padding, y: y + HCNativeTableLayout.padding,
                                        width: columnWidth - HCNativeTableLayout.padding * 2, height: height - HCNativeTableLayout.padding * 2)
-                    row[column].draw(with: frame, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+                    if let ctx, HCNativeInlineCodeBackgroundRenderer.containsInlineCode(in: cellText) {
+                        let pills = HCNativeInlineCodeBackgroundRenderer.pillRects(in: cellText, width: frame.width)
+                        ctx.saveGState()
+                        ctx.translateBy(x: frame.minX, y: frame.minY)
+                        HCNativeInlineCodeBackgroundRenderer.draw(pills, in: ctx)
+                        ctx.restoreGState()
+                    }
+                    cellText.draw(with: frame, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
                 }
                 x += columnWidth
+            }
+            // Crisp horizontal hairline under header (1pt) and between data rows (0.5pt).
+            let isLastRow = index == layout.cells.count - 1
+            if isHeaderRow || !isLastRow {
+                let ruleHeight: CGFloat = isHeaderRow ? 1.0 : 0.5
+                (isHeaderRow ? layout.headerRuleColor : layout.rowRuleColor).setFill()
+                UIRectFill(CGRect(x: 0, y: y + height - ruleHeight, width: width, height: ruleHeight))
             }
             y += height
         }

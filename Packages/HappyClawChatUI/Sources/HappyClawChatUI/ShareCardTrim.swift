@@ -20,7 +20,7 @@ public enum HCShareCardTrim {
         case .details(_, let summary, let body): summary.utf8.count + body.utf8.count
         case .codeBlock(_, _, let code): code.utf8.count
         case .math(_, let source): source.utf8.count
-        case .table(_, let headers, let rows): bytes(headers) + rows.reduce(0) { $0 + bytes($1) }
+        case .table(_, let headers, let rows, _): bytes(headers) + rows.reduce(0) { $0 + bytes($1) }
         case .divider, .image: 0
         }
     }
@@ -46,11 +46,11 @@ public enum HCShareCardTrim {
         case .codeBlock(let id, let language, let code):
             .codeBlock(id: id, language: language, code: prefix(code, maxBytes: budget) + "\n" + ellipsis)
         case .math(let id, let source): .math(id: id, source: cut(source, budget))
-        case .table(let id, let headers, let rows):
+        case .table(let id, let headers, let rows, let alignments):
             if bytes(headers) > budget {
-                .table(id: id, headers: headers.map { cut($0, budget / max(1, headers.count)) }, rows: [])
+                .table(id: id, headers: headers.map { cut($0, budget / max(1, headers.count)) }, rows: [], alignments: alignments)
             } else {
-                .table(id: id, headers: headers, rows: trimRows(rows, headers: headers, budget: budget))
+                .table(id: id, headers: headers, rows: trimRows(rows, headers: headers, budget: budget), alignments: alignments)
             }
         case .divider, .image: block
         }

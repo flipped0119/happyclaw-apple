@@ -242,7 +242,7 @@ public enum HCImageGalleryPolicy {
                 appendMarkdownImages(from: text, depth: depth + 1, into: &collected)
             case let .details(_, _, body):
                 appendMarkdownImages(from: body, depth: depth + 1, into: &collected)
-            case let .table(_, headers, rows):
+            case let .table(_, headers, rows, _):
                 for header in headers where header.contains("![") {
                     collected.append(contentsOf: MarkdownImageExtractor.extract(from: header).images)
                 }

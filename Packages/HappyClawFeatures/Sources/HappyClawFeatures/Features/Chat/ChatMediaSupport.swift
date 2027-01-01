@@ -118,7 +118,7 @@ struct MessageAttachmentsView: View {
                 }
             }
             .clipShape(shape)
-            .overlay(shape.strokeBorder(palette.border.opacity(0.75), lineWidth: 0.75))
+            .overlay(shape.strokeBorder(palette.border.opacity(0.75), lineWidth: 0.5))
             .frame(minWidth: 44, minHeight: 44, alignment: alignTrailing ? .trailing : .leading)
             .contentShape(.interaction, Rectangle())
         }
@@ -187,224 +187,6 @@ struct MessageAttachmentsView: View {
     }
 }
 
-struct ImageAttachmentLightboxView: View {
-    @Environment(AppStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    let chatJid: String
-    let messageId: String
-    let attachmentIndex: Int
-    let attachment: MessageAttachment
-
-    @State private var originalImage: ChatBitmap?
-    @State private var thumbnailImage: ChatBitmap?
-    @State private var originalRawData: Data?
-    @State private var isLoadingOriginal = false
-    @State private var hasAttemptedLoad = false
-    @State private var ownerUserEpoch: UInt64?
-
-    init(chatJid: String, messageId: String, attachmentIndex: Int, attachment: MessageAttachment) {
-        self.chatJid = chatJid
-        self.messageId = messageId
-        self.attachmentIndex = attachmentIndex
-        self.attachment = attachment
-        _thumbnailImage = State(initialValue: ChatImageCodec.cachedAttachmentBitmap(attachment))
-    }
-
-    private var activeShareTransfer: HCShareableImageTransfer {
-        let format = originalRawData.map(HCShareableImageTransfer.Format.sniff)
-            ?? HCShareableImageTransfer.Format.fromMimeType(attachment.mimeType)
-        let ext = format.fileExtension
-        let file = HCChatImageShareHelper.contentScopedFileName(
-            identity: "lightbox:\(chatJid)#\(messageId)#\(attachmentIndex)",
-            ext: ext
-        )
-        let scoped = file.hasSuffix("." + ext) ? String(file.dropLast(ext.count + 1)) : file
-        let scope = store.taskScope
-        let boundEpoch = ownerUserEpoch ?? store.sharedData.messageCacheUserEpoch
-        if let originalRawData {
-            return HCShareableImageTransfer(
-                data: originalRawData,
-                format: format,
-                suggestedName: scoped,
-                isIdentityValid: { [weak store] in
-                    guard let store else { return false }
-                    return scope.isActive && store.sharedData.messageCacheUserEpoch == boundEpoch
-                }
-            )
-        }
-        return HCShareableImageTransfer(
-            base64: attachment.data,
-            mimeType: attachment.mimeType,
-            suggestedName: scoped,
-            isIdentityValid: { [weak store] in
-                guard let store else { return false }
-                return scope.isActive && store.sharedData.messageCacheUserEpoch == boundEpoch
-            }
-        ) { [weak store] in
-            guard let store, scope.isActive, store.sharedData.messageCacheUserEpoch == boundEpoch else { return nil }
-            return await loadOriginalAttachmentBytes(
-                store: store, chatJid: chatJid, messageId: messageId,
-                index: attachmentIndex, attachment: attachment, expectedUserEpoch: boundEpoch
-            )
-        }
-    }
-
-    private var displayedImage: ChatBitmap? {
-        originalImage ?? thumbnailImage
-    }
-
-    private var originalSizeLabel: String? {
-        guard let bytes = attachment.originalBytes, bytes > 0 else { return nil }
-        if bytes >= 1024 * 1024 {
-            return String(format: "%.1f MB", Double(bytes) / (1024 * 1024))
-        }
-        return "\(max(1, bytes / 1024)) KB"
-    }
-
-    /// Original-image state for the bottom status pill (fades out once the original is in).
-    private var lightboxStatus: HCLightboxStatus? {
-        if isLoadingOriginal {
-            return .loading(originalSizeLabel.map { "正在加载原图 · \($0)" } ?? "正在加载原图…")
-        }
-        if originalImage != nil {
-            return .done(originalSizeLabel.map { "已加载原图 · \($0)" } ?? "已加载原图")
-        }
-        return nil
-    }
-
-    var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-
-            if let image = displayedImage {
-                HCZoomableLightboxImage(bitmap: image)
-            } else if !hasAttemptedLoad || isLoadingOriginal {
-                ProgressView()
-                    .controlSize(.large)
-                    .tint(.white)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                VStack(spacing: 10) {
-                    Image(systemName: "photo.badge.exclamationmark")
-                        .font(.largeTitle)
-                        .foregroundStyle(.white.opacity(0.7))
-                    Text("无法预览该图片")
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.7))
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-
-        }
-        .hcLightboxChrome(status: lightboxStatus, dismiss: { HCHaptics.light(); dismiss() }) {
-            Button {
-                let boundEpoch = ownerUserEpoch ?? store.sharedData.messageCacheUserEpoch
-                guard store.taskScope.isActive, store.sharedData.messageCacheUserEpoch == boundEpoch else { return }
-                let bytes = originalRawData ?? attachment.decodedData
-                if let bytes, HCChatImageShareHelper.copyImageDataToPasteboard(bytes) {
-                    HCHaptics.success()
-                    store.showToast(originalRawData != nil ? "已复制原图到剪贴板" : "已复制图片到剪贴板")
-                } else {
-                    store.showToast("复制图片失败")
-                }
-            } label: { HCLightboxIconLabel(systemName: "doc.on.doc") }
-            .buttonStyle(HCTactileButtonStyle(.icon))
-            .accessibilityLabel("复制图片")
-
-            if HCPhotoLibrarySaver.isSupported {
-                Button {
-                    let boundEpoch = ownerUserEpoch ?? store.sharedData.messageCacheUserEpoch
-                    Task {
-                        await saveAttachmentToPhotos(
-                            store: store, chatJid: chatJid, messageId: messageId,
-                            index: attachmentIndex, attachment: attachment,
-                            loadedOriginal: originalRawData, expectedUserEpoch: boundEpoch
-                        )
-                    }
-                } label: { HCLightboxIconLabel(systemName: "square.and.arrow.down") }
-                .buttonStyle(HCTactileButtonStyle(.icon))
-                .accessibilityLabel("保存到相册")
-            }
-
-            ShareLink(item: activeShareTransfer, preview: SharePreview("HappyClaw 原图")) {
-                HCLightboxIconLabel(systemName: "square.and.arrow.up")
-            }
-            .accessibilityLabel("分享图片")
-        }
-        .onChange(of: store.loginGeneration) { _, _ in
-            originalImage = nil
-            originalRawData = nil
-            thumbnailImage = nil
-            dismiss()
-        }
-        .onChange(of: store.currentUser?.id) { _, _ in
-            if let ownerUserEpoch, store.sharedData.messageCacheUserEpoch != ownerUserEpoch {
-                originalImage = nil
-                originalRawData = nil
-                thumbnailImage = nil
-                dismiss()
-            }
-        }
-        .task(id: "\(chatJid)#\(messageId)#\(attachmentIndex)") {
-            let capturedEpoch = store.sharedData.messageCacheUserEpoch
-            ownerUserEpoch = capturedEpoch
-            originalImage = nil
-            originalRawData = nil
-            thumbnailImage = ChatImageCodec.cachedAttachmentBitmap(attachment)
-            isLoadingOriginal = false
-            hasAttemptedLoad = false
-            let scope = store.taskScope
-            let thumbnail = await OffMainWork.run(priority: .userInitiated) { ChatImageCodec.attachmentBitmap(attachment) }
-            guard scope.isActive, store.sharedData.messageCacheUserEpoch == capturedEpoch else {
-                hasAttemptedLoad = true
-                return
-            }
-            if let thumbnail { thumbnailImage = thumbnail }
-            guard attachment.hasOriginal == true || attachment.ref != nil else {
-                hasAttemptedLoad = true
-                return
-            }
-            let userTag = store.currentUser?.id ?? ""
-            let originalKey = "original:\(store.identityNamespace):\(userTag):\(chatJid):\(messageId):\(attachmentIndex)"
-            if let hit = ChatImageMemoryCache.shared.image(forKey: originalKey) {
-                originalImage = ChatBitmap(cgImage: hit)
-            }
-            isLoadingOriginal = true
-            defer {
-                isLoadingOriginal = false
-                hasAttemptedLoad = true
-            }
-            if let loaded = await loadOriginalAttachmentBytesWithPolicy(
-                store: store, chatJid: chatJid, messageId: messageId,
-                index: attachmentIndex, attachment: attachment, expectedUserEpoch: capturedEpoch
-            ) {
-                let data = loaded.data
-                let cacheable = loaded.cacheable
-                let bitmap = await OffMainWork.run(priority: .userInitiated) {
-                    // Decode without creating a second un-scoped SHA-256 alias in `ChatImageMemoryCache.shared`;
-                    // the account+user+message scoped `originalKey` below is the sole cache entry when cacheable.
-                    guard let bitmap = ChatImageCodec.bitmap(from: data, cacheKey: nil) else { return nil as ChatBitmap? }
-                    return bitmap
-                }
-                guard !Task.isCancelled, scope.isActive,
-                      store.sharedData.messageCacheUserEpoch == capturedEpoch else { return }
-                if !cacheable {
-                    ChatImageMemoryCache.shared.remove(forKey: originalKey)
-                }
-                if let bitmap {
-                    if cacheable {
-                        ChatImageMemoryCache.shared.store(bitmap.cgImage, forKey: originalKey, byteCost: bitmap.cgImage.bytesPerRow * bitmap.cgImage.height)
-                    }
-                    originalImage = bitmap
-                }
-                originalRawData = data
-            }
-        }
-    }
-}
-
-// MARK: - Shared Lightbox Pieces
-
 // MARK: - Composer Pending Image Preview Strip
 
 struct ComposerAttachmentPreviewStrip: View {
@@ -426,7 +208,7 @@ struct ComposerAttachmentPreviewStrip: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .strokeBorder(palette.border.opacity(0.85), lineWidth: 0.75)
+                                        .strokeBorder(palette.border.opacity(0.85), lineWidth: 0.5)
                                 )
 
                                 Button {
@@ -568,16 +350,31 @@ struct AttachmentBitmapView: View {
                         Color.clear
                             .frame(width: layout.size.width, height: layout.size.height)
                             .overlay(alignment: .top) {
-                                HCPlayingImageView(bitmap: shown, animatedData: animatedData, contentMode: .fit)
-                                    .aspectRatio(naturalAspect, contentMode: .fill)
+                                HCPlayingImageView(
+                                    bitmap: shown,
+                                    animatedData: animatedData,
+                                    isAnimated: animatedData != nil,
+                                    contentMode: .fit
+                                )
+                                .aspectRatio(naturalAspect, contentMode: .fill)
                             }
                             .clipped()
                     } else {
-                        HCPlayingImageView(bitmap: shown, animatedData: animatedData, contentMode: .fit)
-                            .frame(width: layout.size.width, height: layout.size.height)
+                        HCPlayingImageView(
+                            bitmap: shown,
+                            animatedData: animatedData,
+                            isAnimated: animatedData != nil,
+                            contentMode: .fit
+                        )
+                        .frame(width: layout.size.width, height: layout.size.height)
                     }
                 } else {
-                    HCPlayingImageView(bitmap: shown, animatedData: animatedData, contentMode: .fill)
+                    HCPlayingImageView(
+                        bitmap: shown,
+                        animatedData: animatedData,
+                        isAnimated: animatedData != nil,
+                        contentMode: .fill
+                    )
                 }
             } else {
                 Color.secondary.opacity(0.12)

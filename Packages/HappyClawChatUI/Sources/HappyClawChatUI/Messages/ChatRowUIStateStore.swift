@@ -26,7 +26,8 @@ public final class ChatRowUIStateStore {
         public var value = 0
     }
 
-    @ObservationIgnored private var flags: [String: Flag] = [:]
+    @ObservationIgnored private var flags: [String: (flag: Flag, used: Int)] = [:]
+    @ObservationIgnored private var flagClock = 0
     private let generation = Generation()
 
     public init() {}
@@ -36,25 +37,34 @@ public final class ChatRowUIStateStore {
         public var value: String?
     }
 
-    @ObservationIgnored private var choices: [String: ChoiceBox] = [:]
+    @ObservationIgnored private var choices: [String: (box: ChoiceBox, used: Int)] = [:]
+    @ObservationIgnored private var choiceClock = 0
     private let choiceGeneration = Generation()
-    /// Flags kept before switched-off ones are dropped; a long session never grows without bound.
+    /// Hard LRU ceiling per table (`flags`, `choices`, `codeScrolls`) so long sessions never grow without bound.
     public nonisolated static let flagLimit = 2_000
 
     public nonisolated static func key(scope: String, part: String) -> String { scope + "|" + part }
 
     public func flag(_ key: String) -> Flag {
-        if let existing = flags[key] { return existing }
-        if flags.count >= Self.flagLimit { prune() }
+        flagClock &+= 1
+        if let existing = flags[key] {
+            flags[key] = (existing.flag, flagClock)
+            return existing.flag
+        }
+        if flags.count >= Self.flagLimit { pruneFlags() }
         let created = Flag()
-        flags[key] = created
+        flags[key] = (created, flagClock)
         generation.value &+= 1
         return created
     }
 
     /// Reads without creating an entry: rendering a row never fills the store, only toggling does.
     public func isOn(_ key: String) -> Bool {
-        if let existing = flags[key] { return existing.isOn }
+        if let existing = flags[key] {
+            flagClock &+= 1
+            flags[key] = (existing.flag, flagClock)
+            return existing.flag.isOn
+        }
         _ = generation.value
         #if DEBUG
         // Perf runs of expanded huge code blocks (`--demo-expand-code`).
@@ -67,12 +77,16 @@ public final class ChatRowUIStateStore {
     public nonisolated static let expandsCodeByDefault = ProcessInfo.processInfo.arguments.contains("--demo-expand-code")
     #endif
 
-    /// Drops switched-off flags, except a code block's: a block that opens expanded by default
-    /// (it streamed) and that the reader collapsed is kept collapsed by its explicit `false`. Only
-    /// when those alone fill most of the store are they dropped too.
-    private func prune() {
-        flags = flags.filter { $0.value.isOn || Self.isCodeKey($0.key) }
-        if flags.count >= Self.flagLimit * 3 / 4 { flags = flags.filter { $0.value.isOn } }
+    /// Hard-capped LRU eviction: first drops switched-off non-code flags, then evicts the least
+    /// recently used entries (including `true` flags) down to 75% of `flagLimit` in amortized O(1).
+    private func pruneFlags() {
+        let target = Self.flagLimit * 3 / 4
+        flags = flags.filter { $0.value.flag.isOn || Self.isCodeKey($0.key) }
+        if flags.count > target {
+            let toDrop = flags.count - target
+            let stale = flags.sorted { $0.value.used < $1.value.used }.prefix(toDrop)
+            for (oldKey, _) in stale { flags.removeValue(forKey: oldKey) }
+        }
     }
 
     public nonisolated static func isCodeKey(_ key: String) -> Bool { key.contains("|code:") }
@@ -83,6 +97,41 @@ public final class ChatRowUIStateStore {
     }
 
     public var count: Int { flags.count }
+    public var choiceCount: Int { choices.count }
+
+    /// Evicts all UI state entries (flags, choices, code scrolls) belonging to a single message/scope.
+    public func removeEntries(forScope scope: String) {
+        guard !scope.isEmpty else { return }
+        let prefix = scope + "|"
+        removeEntries(matchingPrefix: prefix)
+    }
+
+    /// Evicts all UI state entries whose key starts with `prefix` (useful when clearing an old session).
+    public func removeEntries(matchingPrefix prefix: String) {
+        guard !prefix.isEmpty else { return }
+        let beforeFlags = flags.count
+        let beforeChoices = choices.count
+        flags = flags.filter { !$0.key.hasPrefix(prefix) }
+        choices = choices.filter { !$0.key.hasPrefix(prefix) }
+        codeScrolls = codeScrolls.filter { !$0.key.hasPrefix(prefix) }
+        if flags.count != beforeFlags { generation.value &+= 1 }
+        if choices.count != beforeChoices { choiceGeneration.value &+= 1 }
+    }
+
+    /// Retains only UI state entries whose scope (substring before the first `|`) is in `activeScopes`.
+    public func pruneScopes(keeping activeScopes: Set<String>) {
+        let beforeFlags = flags.count
+        let beforeChoices = choices.count
+        func isKept(_ key: String) -> Bool {
+            guard let sep = key.firstIndex(of: "|") else { return false }
+            return activeScopes.contains(String(key[..<sep]))
+        }
+        flags = flags.filter { isKept($0.key) }
+        choices = choices.filter { isKept($0.key) }
+        codeScrolls = codeScrolls.filter { isKept($0.key) }
+        if flags.count != beforeFlags { generation.value &+= 1 }
+        if choices.count != beforeChoices { choiceGeneration.value &+= 1 }
+    }
 
     // MARK: Code block folds
 
@@ -136,7 +185,11 @@ public final class ChatRowUIStateStore {
     /// else expanded when it is a block the reader watched stream. `fingerprint` is computed only
     /// when there is no flag and some block was watched.
     public func isCodeExpanded(_ key: String, fingerprint: () -> Int?) -> Bool {
-        if let existing = flags[key] { return existing.isOn }
+        if let existing = flags[key] {
+            flagClock &+= 1
+            flags[key] = (existing.flag, flagClock)
+            return existing.flag.isOn
+        }
         // Observed before any answer: the reader's first toggle creates the flag, and the list
         // and the block must re-render then, also when the answer came from the fingerprint.
         _ = generation.value
@@ -245,24 +298,34 @@ public final class ChatRowUIStateStore {
     }
 
     public func choiceValue(_ key: String) -> String? {
-        if let box = choices[key] { return box.value }
+        if let entry = choices[key] {
+            choiceClock &+= 1
+            choices[key] = (entry.box, choiceClock)
+            return entry.box.value
+        }
         _ = choiceGeneration.value
         return nil
     }
 
     public func setChoiceValue(_ key: String, _ value: String?) {
+        choiceClock &+= 1
         if let existing = choices[key] {
-            existing.value = value
+            existing.box.value = value
+            choices[key] = (existing.box, choiceClock)
             return
         }
         guard let value else { return }
         if choices.count >= Self.flagLimit {
-            choices = choices.filter { $0.value.value != nil }
-            if choices.count >= Self.flagLimit { choices.removeAll(keepingCapacity: true) }
+            let target = Self.flagLimit * 3 / 4
+            choices = choices.filter { $0.value.box.value != nil }
+            if choices.count > target {
+                let stale = choices.sorted { $0.value.used < $1.value.used }.prefix(choices.count - target)
+                for (oldKey, _) in stale { choices.removeValue(forKey: oldKey) }
+            }
         }
         let created = ChoiceBox()
         created.value = value
-        choices[key] = created
+        choices[key] = (created, choiceClock)
         choiceGeneration.value &+= 1
     }
 

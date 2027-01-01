@@ -265,7 +265,7 @@ struct ShareCardRenderTests {
         for style in HCShareCardLayout.Style.allCases {
             for markdown in [content, Self.sample] {
                 let document = HCShareCardDocument.make(content: markdown, header: header, theme: theme(), style: style, images: [:])
-                for case .table(let id, let headers, let rows) in document.blocks {
+                for case .table(let id, let headers, let rows, _) in document.blocks {
                     let columns = try #require(document.tableColumns[id])
                     let planned = columns.reduce(0, +) + HCShareCardLayout.tableRuleWidth(columns: columns.count)
                     #expect(planned <= document.contentWidth, "\(style)")

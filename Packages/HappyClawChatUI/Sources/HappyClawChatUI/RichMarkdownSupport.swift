@@ -479,7 +479,7 @@ public struct HCLaTeXBlockView: View {
                 .fill(palette.surface)
                 .overlay(
                     RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .strokeBorder(palette.border.opacity(palette.borderOpacity), lineWidth: 0.7)
+                        .strokeBorder(palette.border.opacity(palette.borderOpacity), lineWidth: 0.5)
                 )
         )
     }

@@ -57,4 +57,35 @@ struct ChatRowStabilityTests {
         #expect(hugeParsed.edges.isEmpty)
         #expect(hugeParsed.isOversized)
     }
+
+    @Test func rowUIStateStoreEnforcesHardLRUCapIncludingTrueFlagsAndCleansOldScopes() {
+        let store = ChatRowUIStateStore()
+        // Insert more than flagLimit all-true flags; count must never exceed flagLimit and
+        // recently touched keys must survive while oldest entries are evicted.
+        let total = ChatRowUIStateStore.flagLimit + 250
+        for i in 0 ..< total {
+            let k = ChatRowUIStateStore.key(scope: "msg-\(i)", part: "details:0")
+            store.set(k, true)
+        }
+        #expect(store.count <= ChatRowUIStateStore.flagLimit)
+        #expect(store.isOn(ChatRowUIStateStore.key(scope: "msg-\(total - 1)", part: "details:0")))
+        #expect(!store.isOn(ChatRowUIStateStore.key(scope: "msg-0", part: "details:0")))
+
+        // Prune scopes cleans out old sessions across flags, choices, and code scrolls.
+        let keepScope = "msg-\(total - 1)"
+        store.setChoiceValue(ChatRowUIStateStore.key(scope: keepScope, part: "wrap"), "wrapped")
+        store.setChoiceValue(ChatRowUIStateStore.key(scope: "old-session-msg", part: "wrap"), "wrapped")
+        _ = store.codeScroll(ChatRowUIStateStore.key(scope: keepScope, part: "code:0"))
+        _ = store.codeScroll(ChatRowUIStateStore.key(scope: "old-session-msg", part: "code:0"))
+
+        store.pruneScopes(keeping: [keepScope])
+        #expect(store.count == 1)
+        #expect(store.choiceCount == 1)
+        #expect(store.codeScrollCount == 1)
+        #expect(store.isOn(ChatRowUIStateStore.key(scope: keepScope, part: "details:0")))
+
+        // `<details>` state part stays unique across block IDs and answer fold parts.
+        #expect(HCMarkdownDetailsBlockView.statePart(blockID: 3, foldPart: nil) == "details:3")
+        #expect(HCMarkdownDetailsBlockView.statePart(blockID: 3, foldPart: 2) == "details:2:3")
+    }
 }

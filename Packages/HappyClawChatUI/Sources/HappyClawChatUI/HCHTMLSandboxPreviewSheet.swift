@@ -38,16 +38,13 @@ public enum HCHTMLSandboxPreviewPolicy {
     }
 
     /// True only when language is `html` or `svg` AND content contains a complete HTML/SVG root
-    /// marker (`<html`, `<!doctype`, `<svg`, or `<body`).
+    /// marker (`<html`, `<!doctype`, `<svg`, or `<body`). Scans without copying or lowercasing the entire string.
     public static func isPreviewable(language: String, code: String) -> Bool {
-        guard isPreviewableLanguage(language) else { return false }
-        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        let lower = trimmed.lowercased()
-        return lower.contains("<html")
-            || lower.contains("<!doctype")
-            || lower.contains("<svg")
-            || lower.contains("<body")
+        guard isPreviewableLanguage(language), code.utf8.contains(UInt8(ascii: "<")) else { return false }
+        return code.range(of: "<html", options: .caseInsensitive) != nil
+            || code.range(of: "<!doctype", options: .caseInsensitive) != nil
+            || code.range(of: "<svg", options: .caseInsensitive) != nil
+            || code.range(of: "<body", options: .caseInsensitive) != nil
     }
 
     /// Strict navigation allowlist: only `about:blank` in the main frame may load.

@@ -3,6 +3,7 @@ import Foundation
 import HappyClawCore
 import HappyClawKit
 import HappyClawSession
+import ImageIO
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -115,11 +116,74 @@ public final class MarkdownImageStore {
 
     /// Last decoded image per rendered slot (session + source), so a recycled row restores its
     /// bitmap synchronously instead of flashing the placeholder and changing height.
-    public final class Decoded {
+    /// Carries precomputed SHA-256 `fingerprint` and `isAnimated` flag calculated off the main actor.
+    public final class Decoded: @unchecked Sendable {
         public let data: Data
         public let bitmap: ChatBitmap
-        public init(data: Data, bitmap: ChatBitmap) { self.data = data; self.bitmap = bitmap }
+        public let fingerprint: String
+        public let isAnimated: Bool
+
+        public init(data: Data, bitmap: ChatBitmap, fingerprint: String? = nil, isAnimated: Bool = false) {
+            self.data = data
+            self.bitmap = bitmap
+            self.fingerprint = fingerprint ?? FileETagDiskCache.digest(data)
+            self.isAnimated = isAnimated
+        }
+
+        /// Computes SHA-256 fingerprint and animated-image header detection off the main actor
+        /// alongside bitmap decoding so `@MainActor` `storeDecoded` and SwiftUI `body` stay O(1).
+        public nonisolated static func makeOffMain(data: Data, bitmap: ChatBitmap) -> Decoded {
+            let fingerprint = FileETagDiskCache.digest(data)
+            let animated = MarkdownImageStore.detectAnimatedImage(data)
+            return Decoded(data: data, bitmap: bitmap, fingerprint: fingerprint, isAnimated: animated)
+        }
     }
+
+    /// Maximum pixels per animation frame (4M = ~16 MB RGBA) decoded on demand to prevent OOM.
+    public nonisolated static let maximumAnimatedFramePixels = 4_194_304
+
+    /// Uniform type identifiers that can carry timed animation frames.
+    public nonisolated static let supportedAnimatedTypeIdentifiers: Set<String> = [
+        "com.compuserve.gif",
+        "org.webmproject.webp",
+        "public.png",
+    ]
+
+    /// Pure header-only detection for animated GIF / WebP / APNG within the 4M-pixel budget.
+    /// Safe to run off the main actor alongside image decoding.
+    public nonisolated static func detectAnimatedImage(_ data: Data) -> Bool {
+        guard hasAnimatedCandidateHeader(data),
+              let source = CGImageSourceCreateWithData(
+                  data as CFData,
+                  [kCGImageSourceShouldCache: false] as CFDictionary
+              ),
+              let type = CGImageSourceGetType(source) as String?,
+              supportedAnimatedTypeIdentifiers.contains(type),
+              CGImageSourceGetCount(source) > 1,
+              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = info[kCGImagePropertyPixelWidth] as? Int,
+              let height = info[kCGImagePropertyPixelHeight] as? Int,
+              width > 0,
+              height > 0 else {
+            return false
+        }
+        let (pixels, overflow) = width.multipliedReportingOverflow(by: height)
+        return !overflow && pixels <= maximumAnimatedFramePixels
+    }
+
+    private nonisolated static func hasAnimatedCandidateHeader(_ data: Data) -> Bool {
+        guard data.count >= 4 else { return false }
+        let bytes = [UInt8](data.prefix(12))
+        if bytes[0] == 0x47, bytes[1] == 0x49, bytes[2] == 0x46 { return true }
+        if bytes[0] == 0x89, bytes[1] == 0x50, bytes[2] == 0x4E, bytes[3] == 0x47 { return true }
+        if bytes.count >= 12,
+           bytes[0] == 0x52, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x46,
+           bytes[8] == 0x57, bytes[9] == 0x45, bytes[10] == 0x42, bytes[11] == 0x50 {
+            return true
+        }
+        return false
+    }
+
     private let decodedCache: NSCache<NSString, Decoded> = {
         let cache = NSCache<NSString, Decoded>()
         cache.countLimit = 60
@@ -141,16 +205,64 @@ public final class MarkdownImageStore {
     #endif
     public private(set) var resetGeneration: UInt64 = 0
     public func decoded(forKey key: String) -> Decoded? { decodedCache.object(forKey: key as NSString) }
-    public func evictDecoded(forKey key: String) { decodedCache.removeObject(forKey: key as NSString) }
+    public func evictDecoded(forKey key: String) {
+        decodedCache.removeObject(forKey: key as NSString)
+        if let fp = fingerprintByDecodedKey.removeValue(forKey: key), var entry = decodedKeysByFingerprint[fp] {
+            entry.keys.remove(key)
+            if entry.keys.isEmpty {
+                decodedKeysByFingerprint.removeValue(forKey: fp)
+            } else {
+                decodedKeysByFingerprint[fp] = entry
+            }
+        }
+    }
     public func storeDecoded(_ decoded: Decoded, forKey key: String, expectedResetGeneration: UInt64? = nil) {
         if let expectedResetGeneration, expectedResetGeneration != resetGeneration { return }
         let cost = decoded.data.count + decoded.bitmap.cgImage.bytesPerRow * decoded.bitmap.cgImage.height
         decodedCache.setObject(decoded, forKey: key as NSString, cost: cost)
-        decodedKeysByFingerprint[FileETagDiskCache.digest(decoded.data), default: []].insert(key)
+        recordDecodedFingerprint(decoded.fingerprint, forKey: key)
         recordPixelSize(CGSize(width: decoded.bitmap.cgImage.width, height: decoded.bitmap.cgImage.height), forKey: key)
     }
 
-    private var decodedKeysByFingerprint: [String: Set<String>] = [:]
+    /// Hard LRU cap on `decodedKeysByFingerprint` so long sessions never accumulate unbounded
+    /// reverse-index entries after `NSCache` evicts older decoded bitmaps.
+    public nonisolated static let decodedFingerprintLimit = 256
+    private var decodedKeysByFingerprint: [String: (keys: Set<String>, used: Int)] = [:]
+    private var fingerprintByDecodedKey: [String: String] = [:]
+    private var decodedFingerprintClock = 0
+
+    public var decodedFingerprintCount: Int { decodedKeysByFingerprint.count }
+
+    private func recordDecodedFingerprint(_ fingerprint: String, forKey key: String) {
+        if let previousFP = fingerprintByDecodedKey[key], previousFP != fingerprint,
+           var prevEntry = decodedKeysByFingerprint[previousFP] {
+            prevEntry.keys.remove(key)
+            if prevEntry.keys.isEmpty {
+                decodedKeysByFingerprint.removeValue(forKey: previousFP)
+            } else {
+                decodedKeysByFingerprint[previousFP] = prevEntry
+            }
+        }
+        decodedFingerprintClock &+= 1
+        if var existing = decodedKeysByFingerprint[fingerprint] {
+            existing.keys.insert(key)
+            existing.used = decodedFingerprintClock
+            decodedKeysByFingerprint[fingerprint] = existing
+        } else {
+            if decodedKeysByFingerprint.count >= Self.decodedFingerprintLimit {
+                let dropCount = max(1, Self.decodedFingerprintLimit / 4)
+                let stale = decodedKeysByFingerprint.sorted { $0.value.used < $1.value.used }.prefix(dropCount)
+                for (oldFP, oldEntry) in stale {
+                    decodedKeysByFingerprint.removeValue(forKey: oldFP)
+                    for oldKey in oldEntry.keys where fingerprintByDecodedKey[oldKey] == oldFP {
+                        fingerprintByDecodedKey.removeValue(forKey: oldKey)
+                    }
+                }
+            }
+            decodedKeysByFingerprint[fingerprint] = ([key], decodedFingerprintClock)
+        }
+        fingerprintByDecodedKey[key] = fingerprint
+    }
 
     /// Pixel size of every image decoded for a slot. Outlives the decoded bitmap (a few bytes
     /// each), so a row whose bitmap was evicted still reserves the final height while it reloads.
@@ -195,6 +307,7 @@ public final class MarkdownImageStore {
         decodedCache.removeAllObjects()
         workspaceFetchedAt.removeAll()
         decodedKeysByFingerprint.removeAll()
+        fingerprintByDecodedKey.removeAll()
     }
 
     /// Clears all in-memory bytes, decoded bitmaps, size hints, and in-flight downloads
@@ -511,10 +624,21 @@ public final class MarkdownImageStore {
             } else {
                 cache.removeObject(forKey: key as NSString)
                 workspaceFetchedAt.removeValue(forKey: key)
-                let fp = FileETagDiskCache.digest(fetched.data)
-                // Evict any previously cached decoded bitmaps for these bytes immediately (e.g. 304 no-store).
-                for slot in decodedKeysByFingerprint.removeValue(forKey: fp) ?? [] {
-                    decodedCache.removeObject(forKey: slot as NSString)
+                if !decodedKeysByFingerprint.isEmpty {
+                    let bytes = fetched.data
+                    let fp = await OffMainWork.run(priority: .utility) {
+                        FileETagDiskCache.digest(bytes)
+                    }
+                    guard !Task.isCancelled, resetGeneration == startGen else { return nil }
+                    // Evict any previously cached decoded bitmaps for these bytes immediately (e.g. 304 no-store).
+                    if let removed = decodedKeysByFingerprint.removeValue(forKey: fp) {
+                        for slot in removed.keys {
+                            decodedCache.removeObject(forKey: slot as NSString)
+                            if fingerprintByDecodedKey[slot] == fp {
+                                fingerprintByDecodedKey.removeValue(forKey: slot)
+                            }
+                        }
+                    }
                 }
             }
             return fetched

@@ -21,19 +21,20 @@ struct MarkdownTableHardeningTests {
                 rows: [
                     ["Parser", "Core", "Ready"],
                     ["Planner", "Layout", "`a|b`"],
-                ]
+                ],
+                alignments: [.leading, .center, .trailing]
             ),
         ])
 
         // Leading-only, trailing-only, and trailing empty cell variants
         let leadingOnly = MarkdownReader.parse("| a | b\n| --- | ---\n| 1 | 2", cacheResult: false)
-        #expect(leadingOnly == [.table(id: 0, headers: ["a", "b"], rows: [["1", "2"]])])
+        #expect(leadingOnly == [.table(id: 0, headers: ["a", "b"], rows: [["1", "2"]], alignments: [.leading, .leading])])
 
         let trailingOnly = MarkdownReader.parse("a | b |\n--- | --- |\n1 | 2 |", cacheResult: false)
-        #expect(trailingOnly == [.table(id: 0, headers: ["a", "b"], rows: [["1", "2"]])])
+        #expect(trailingOnly == [.table(id: 0, headers: ["a", "b"], rows: [["1", "2"]], alignments: [.leading, .leading])])
 
         let emptyTrailingCell = MarkdownReader.parse("| a | b |\n| --- | --- |\n| 1 | |", cacheResult: false)
-        #expect(emptyTrailingCell == [.table(id: 0, headers: ["a", "b"], rows: [["1", ""]])])
+        #expect(emptyTrailingCell == [.table(id: 0, headers: ["a", "b"], rows: [["1", ""]], alignments: [.leading, .leading])])
     }
 
     @Test("Preserves escaped pipes, trailing escaped backslashes, and unescaped pipes inside code spans")

@@ -31,7 +31,7 @@ struct ShareCardTrimTests {
     @Test func tablesKeepWholeRowsWithinTheBudget() {
         let rows = (0..<100).map { ["第 \($0) 行", String(repeating: "x", count: 50)] }
         let result = Trim.trim(.table(id: 1, headers: ["A", "B"], rows: rows), maxBytes: 600)
-        guard case .table(_, let headers, let kept) = result.block else { Issue.record("not a table"); return }
+        guard case .table(_, let headers, let kept, _) = result.block else { Issue.record("not a table"); return }
         #expect(result.cut && headers == ["A", "B"])
         #expect(!kept.isEmpty && kept.count < 100)
         #expect(kept == Array(rows.prefix(kept.count)))

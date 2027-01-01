@@ -39,11 +39,14 @@ public struct HCCodeChunk: Equatable, Sendable {
     public let firstLine: Int
     /// Code lines in the whole block.
     public let totalLines: Int
+    /// Precomputed at chunking time so collapsed/expanded HTML/SVG headers never concatenate
+    /// and lowercase every chunk on SwiftUI `body` evaluation.
+    public let isHTMLPreviewable: Bool
     let openingFence: String
     let closingFence: String?
 
     public init(language: String, block: Int, index: Int, count: Int, firstLine: Int, totalLines: Int,
-                openingFence: String = "```", closingFence: String? = "```") {
+                openingFence: String = "```", closingFence: String? = "```", isHTMLPreviewable: Bool = false) {
         self.language = language
         self.block = block
         self.index = index
@@ -52,6 +55,7 @@ public struct HCCodeChunk: Equatable, Sendable {
         self.totalLines = totalLines
         self.openingFence = openingFence
         self.closingFence = closingFence
+        self.isHTMLPreviewable = isHTMLPreviewable
     }
 
     public var isFirst: Bool { index == 0 }
@@ -200,6 +204,8 @@ public enum HCAnswerParts {
         let language = fenceLanguage(opening)
         let bodyStart = range.lowerBound + 1
         let bodyCount = range.count - 1 - (closed ? 1 : 0)
+        let bodyEnd = bodyStart + max(0, bodyCount)
+        let htmlPreviewable = isHTMLPreviewableCodeLines(language: language, lines: lines[bodyStart..<bodyEnd])
         let chunkRanges = HCCodeChunking.ranges(lineCount: bodyCount)
         return chunkRanges.enumerated().map { index, chunk in
             let isFirst = index == 0, isLast = index == chunkRanges.count - 1
@@ -208,9 +214,31 @@ public enum HCAnswerParts {
             return PartLayout(lines: lower..<upper, code: HCCodeChunk(
                 language: language, block: block, index: index, count: chunkRanges.count,
                 firstLine: chunk.lowerBound, totalLines: bodyCount,
-                openingFence: opening, closingFence: closed ? lines[range.upperBound - 1] : nil
+                openingFence: opening, closingFence: closed ? lines[range.upperBound - 1] : nil,
+                isHTMLPreviewable: htmlPreviewable
             ))
         }
+    }
+
+    /// Scans code lines once at chunking time (zero full-block concatenation) to determine whether
+    /// an HTML/SVG block contains a complete previewable root tag (`<html`, `<!doctype`, `<svg`, `<body`).
+    static func isHTMLPreviewableCodeLines(language: String, lines: ArraySlice<String>) -> Bool {
+        let canonical = language
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: \.isWhitespace)
+            .first?
+            .lowercased() ?? ""
+        guard canonical == "html" || canonical == "svg" else { return false }
+        for line in lines {
+            guard line.utf8.contains(UInt8(ascii: "<")) else { continue }
+            if line.range(of: "<html", options: .caseInsensitive) != nil
+                || line.range(of: "<!doctype", options: .caseInsensitive) != nil
+                || line.range(of: "<svg", options: .caseInsensitive) != nil
+                || line.range(of: "<body", options: .caseInsensitive) != nil {
+                return true
+            }
+        }
+        return false
     }
 
     /// Which part of `split(content)` holds the first case-insensitive match of `query` (a search

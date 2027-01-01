@@ -8,349 +8,10 @@ import HappyClawFeatureSupport
 import HappyClawKit
 import HappyClawSession
 
-/// Per-page decoded media cache for one lightbox gallery session.
-private struct ChatImageGalleryPageState {
-    var thumbnailBitmap: ChatBitmap?
-    var fullBitmap: ChatBitmap?
-    var fullData: Data?
-    var isLoadingFull = false
-    var hasAttemptedLoad = false
-
-    var displayedBitmap: ChatBitmap? {
-        fullBitmap ?? thumbnailBitmap
-    }
-}
-
-/// Screen-scoped `@Observable` state owning per-page decoded bitmaps and bytes so swiping back
-/// to a previously viewed page renders immediately without refetching.
-@MainActor
-@Observable
-private final class ChatImageGalleryModel {
-    private var statesByID: [String: ChatImageGalleryPageState] = [:]
-
-    func seedInitialPages(from collection: HCImageGalleryCollection, markdownStore: MarkdownImageStore?) {
-        for item in collection.items {
-            guard statesByID[item.id] == nil else { continue }
-            var state = ChatImageGalleryPageState()
-            switch item {
-            case let .attachment(_, _, _, attachment):
-                state.thumbnailBitmap = ChatImageCodec.cachedAttachmentBitmap(attachment)
-            case let .markdown(_, _, sessionKey, _, preloadedData, preloadedBitmap, identity, _):
-                if let preloadedBitmap, let preloadedData {
-                    state.fullBitmap = preloadedBitmap
-                    state.fullData = preloadedData
-                    state.hasAttemptedLoad = true
-                } else {
-                    let slot = HCImageGalleryPolicy.markdownSlot(sessionKey: sessionKey, identity: identity)
-                    if let hit = markdownStore?.decoded(forKey: slot) {
-                        state.fullBitmap = hit.bitmap
-                        state.fullData = hit.data
-                        state.hasAttemptedLoad = true
-                    }
-                }
-            }
-            statesByID[item.id] = state
-        }
-    }
-
-    func pageState(for item: HCImageGalleryItem, markdownStore: MarkdownImageStore?) -> ChatImageGalleryPageState {
-        if let existing = statesByID[item.id] {
-            return existing
-        }
-        var state = ChatImageGalleryPageState()
-        switch item {
-        case let .attachment(_, _, _, attachment):
-            state.thumbnailBitmap = ChatImageCodec.cachedAttachmentBitmap(attachment)
-        case let .markdown(_, _, sessionKey, _, preloadedData, preloadedBitmap, identity, _):
-            if let preloadedBitmap, let preloadedData {
-                state.fullBitmap = preloadedBitmap
-                state.fullData = preloadedData
-                state.hasAttemptedLoad = true
-            } else {
-                let slot = HCImageGalleryPolicy.markdownSlot(sessionKey: sessionKey, identity: identity)
-                if let hit = markdownStore?.decoded(forKey: slot) {
-                    state.fullBitmap = hit.bitmap
-                    state.fullData = hit.data
-                    state.hasAttemptedLoad = true
-                }
-            }
-        }
-        return state
-    }
-
-    func clearAll() {
-        statesByID.removeAll()
-    }
-
-    func loadIfNeeded(
-        _ item: HCImageGalleryItem,
-        store: AppStore,
-        host: (any ChatUIHostContext)?,
-        expectedUserEpoch: UInt64
-    ) async {
-        switch item {
-        case let .attachment(chatJid, messageId, attachmentIndex, attachment):
-            await loadAttachment(
-                id: item.id,
-                chatJid: chatJid,
-                messageId: messageId,
-                attachmentIndex: attachmentIndex,
-                attachment: attachment,
-                store: store,
-                expectedUserEpoch: expectedUserEpoch
-            )
-        case let .markdown(source, _, sessionKey, baseDirectory, preloadedData, preloadedBitmap, identity, _):
-            await loadMarkdown(
-                id: item.id,
-                source: source,
-                sessionKey: sessionKey,
-                baseDirectory: baseDirectory,
-                preloadedData: preloadedData,
-                preloadedBitmap: preloadedBitmap,
-                identity: identity,
-                store: store,
-                host: host,
-                expectedUserEpoch: expectedUserEpoch
-            )
-        }
-    }
-
-    private func loadAttachment(
-        id: String,
-        chatJid: String,
-        messageId: String,
-        attachmentIndex: Int,
-        attachment: MessageAttachment,
-        store: AppStore,
-        expectedUserEpoch: UInt64
-    ) async {
-        let needsOriginal = attachment.hasOriginal == true || attachment.ref != nil
-        var state = statesByID[id] ?? ChatImageGalleryPageState()
-        if state.fullBitmap != nil, state.fullData != nil { return }
-        if !needsOriginal, state.hasAttemptedLoad, state.thumbnailBitmap != nil { return }
-
-        if state.thumbnailBitmap == nil {
-            state.thumbnailBitmap = ChatImageCodec.cachedAttachmentBitmap(attachment)
-        }
-        statesByID[id] = state
-
-        let scope = store.taskScope
-        if state.thumbnailBitmap == nil, !attachment.data.isEmpty {
-            let decodedThumbnail = await OffMainWork.run(priority: .userInitiated) {
-                ChatImageCodec.attachmentBitmap(attachment)
-            }
-            guard !Task.isCancelled, scope.isActive,
-                  store.sharedData.messageCacheUserEpoch == expectedUserEpoch else { return }
-            if let decodedThumbnail {
-                state.thumbnailBitmap = decodedThumbnail
-                statesByID[id] = state
-            }
-        }
-
-        guard needsOriginal else {
-            state.hasAttemptedLoad = true
-            statesByID[id] = state
-            return
-        }
-
-        let userTag = store.currentUser?.id ?? ""
-        let originalKey = "original:\(store.identityNamespace):\(userTag):\(chatJid):\(messageId):\(attachmentIndex)"
-        if state.fullBitmap == nil, let hit = ChatImageMemoryCache.shared.image(forKey: originalKey) {
-            state.fullBitmap = ChatBitmap(cgImage: hit)
-        }
-        state.isLoadingFull = true
-        statesByID[id] = state
-
-        var finishedWithoutCancel = false
-        defer {
-            var latest = statesByID[id] ?? state
-            latest.isLoadingFull = false
-            if finishedWithoutCancel {
-                latest.hasAttemptedLoad = true
-            }
-            statesByID[id] = latest
-        }
-
-        guard let loaded = await loadOriginalAttachmentBytesWithPolicy(
-            store: store,
-            chatJid: chatJid,
-            messageId: messageId,
-            index: attachmentIndex,
-            attachment: attachment,
-            expectedUserEpoch: expectedUserEpoch
-        ) else {
-            finishedWithoutCancel = !Task.isCancelled
-            return
-        }
-
-        let data = loaded.data
-        let cacheable = loaded.cacheable
-        let bitmap = await OffMainWork.run(priority: .userInitiated) {
-            ChatImageCodec.bitmap(from: data, cacheKey: nil)
-        }
-        guard !Task.isCancelled, scope.isActive,
-              store.sharedData.messageCacheUserEpoch == expectedUserEpoch else { return }
-
-        if !cacheable {
-            ChatImageMemoryCache.shared.remove(forKey: originalKey)
-        }
-        var latest = statesByID[id] ?? state
-        if let bitmap {
-            if cacheable {
-                ChatImageMemoryCache.shared.store(
-                    bitmap.cgImage,
-                    forKey: originalKey,
-                    byteCost: bitmap.cgImage.bytesPerRow * bitmap.cgImage.height
-                )
-            }
-            latest.fullBitmap = bitmap
-        }
-        latest.fullData = data
-        statesByID[id] = latest
-        finishedWithoutCancel = true
-    }
-
-    private func loadMarkdown(
-        id: String,
-        source: MarkdownImageSource,
-        sessionKey: String?,
-        baseDirectory: String?,
-        preloadedData: Data?,
-        preloadedBitmap: ChatBitmap?,
-        identity: String,
-        store: AppStore,
-        host: (any ChatUIHostContext)?,
-        expectedUserEpoch: UInt64
-    ) async {
-        var state = statesByID[id] ?? ChatImageGalleryPageState()
-        if state.fullBitmap != nil, state.fullData != nil { return }
-
-        if let preloadedBitmap, let preloadedData {
-            state.fullBitmap = preloadedBitmap
-            state.fullData = preloadedData
-            state.hasAttemptedLoad = true
-            statesByID[id] = state
-            return
-        }
-
-        let markdownStore = host?.markdownImageStore ?? store.accountSession?.markdownImageStore
-        let slot = HCImageGalleryPolicy.markdownSlot(sessionKey: sessionKey, identity: identity)
-        if let hit = markdownStore?.decoded(forKey: slot) {
-            state.fullBitmap = hit.bitmap
-            state.fullData = hit.data
-            state.hasAttemptedLoad = true
-            statesByID[id] = state
-            return
-        }
-
-        let scope = store.taskScope
-        switch source {
-        case .remote(let url):
-            // Never initiate an unapproved remote fetch from the gallery; only decode already-cached bytes.
-            guard MarkdownImageStore.allowsRemoteURL(url),
-                  let cachedBytes = markdownStore?.cachedData(forKey: MarkdownImageStore.remoteCacheKey(url)) else {
-                state.hasAttemptedLoad = true
-                statesByID[id] = state
-                return
-            }
-            state.isLoadingFull = true
-            statesByID[id] = state
-            let bitmap = await OffMainWork.run(priority: .userInitiated) {
-                ChatImageCodec.bitmap(from: cachedBytes, cacheKey: nil, maxDimension: 2048)
-            }
-            guard !Task.isCancelled, scope.isActive,
-                  store.sharedData.messageCacheUserEpoch == expectedUserEpoch else {
-                state.isLoadingFull = false
-                statesByID[id] = state
-                return
-            }
-            state.isLoadingFull = false
-            state.hasAttemptedLoad = true
-            if let bitmap {
-                state.fullBitmap = bitmap
-                state.fullData = cachedBytes
-                markdownStore?.storeDecoded(.init(data: cachedBytes, bitmap: bitmap), forKey: slot)
-            }
-            statesByID[id] = state
-
-        case .workspace(let path):
-            guard MarkdownImageStore.isImagePath(path), let markdownStore else {
-                state.hasAttemptedLoad = true
-                statesByID[id] = state
-                return
-            }
-            let effectiveSource: MarkdownImageSource = {
-                guard let base = baseDirectory?.trimmingCharacters(in: CharacterSet(charactersIn: "/ ")),
-                      !base.isEmpty,
-                      !path.hasPrefix(base + "/"),
-                      let combined = MarkdownImageSource.resolve(base + "/" + path) else {
-                    return source
-                }
-                return combined
-            }()
-
-            let resetGen = markdownStore.resetGeneration
-            state.isLoadingFull = true
-            statesByID[id] = state
-
-            var finishedWithoutCancel = false
-            defer {
-                var latest = statesByID[id] ?? state
-                latest.isLoadingFull = false
-                if finishedWithoutCancel {
-                    latest.hasAttemptedLoad = true
-                }
-                statesByID[id] = latest
-            }
-
-            let fetchResult: (MarkdownImageSource) async -> MarkdownImageStore.CachedDownloadResult? = { target in
-                if let host {
-                    return await host.loadMarkdownImageWithPolicy(target, sessionKey: sessionKey)
-                }
-                return await markdownStore.loadWithPolicy(target, sessionKey: sessionKey, for: store)
-            }
-
-            var fetched = await fetchResult(effectiveSource)
-            if fetched == nil, effectiveSource != source, !Task.isCancelled {
-                fetched = await fetchResult(source)
-            }
-            guard let fetched else {
-                finishedWithoutCancel = !Task.isCancelled
-                return
-            }
-            guard !Task.isCancelled, scope.isActive,
-                  store.sharedData.messageCacheUserEpoch == expectedUserEpoch,
-                  markdownStore.resetGeneration == resetGen else { return }
-
-            if !fetched.cacheable {
-                markdownStore.evictDecoded(forKey: slot)
-            }
-            let bitmap = await OffMainWork.run(priority: .userInitiated) {
-                ChatImageCodec.bitmap(from: fetched.data, cacheKey: nil, maxDimension: 2048)
-            }
-            guard !Task.isCancelled, scope.isActive,
-                  store.sharedData.messageCacheUserEpoch == expectedUserEpoch,
-                  markdownStore.resetGeneration == resetGen else { return }
-
-            var latest = statesByID[id] ?? state
-            if let bitmap {
-                if fetched.cacheable {
-                    markdownStore.storeDecoded(
-                        .init(data: fetched.data, bitmap: bitmap),
-                        forKey: slot,
-                        expectedResetGeneration: resetGen
-                    )
-                }
-                latest.fullBitmap = bitmap
-                latest.fullData = fetched.data
-            }
-            statesByID[id] = latest
-            finishedWithoutCancel = true
-        }
-    }
-}
-
-/// Full-screen swipeable image gallery lightbox supporting attachments and Markdown images.
+/// Full-screen swipeable image gallery lightbox supporting attachments and Markdown images
+/// with Alma-grade interactions: pull-down dismiss + backdrop fade, single-tap Chrome toggle,
+/// auto-hide Chrome on zoom, animated GIF/WebP/APNG playback, zoom-in sharpening, and
+/// neighbor-only (`index-1...index+1`) memory pruning.
 struct ChatImageGalleryLightboxView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.chatUIHost) private var chatUIHost
@@ -361,6 +22,9 @@ struct ChatImageGalleryLightboxView: View {
     @State private var currentIndex: Int
     @State private var model = ChatImageGalleryModel()
     @State private var ownerUserEpoch: UInt64?
+    @State private var chromeHidden = false
+    @State private var zoomScale: CGFloat = 1.0
+    @State private var dragOffset: CGSize = .zero
     #if canImport(AppKit)
     @FocusState private var isGalleryFocused: Bool
     #endif
@@ -385,6 +49,26 @@ struct ChatImageGalleryLightboxView: View {
 
     private var pageIndicator: String? {
         collection.pageIndicatorText(at: currentIndex)
+    }
+
+    private var showsChrome: Bool {
+        HCLightboxInteractionPolicy.shouldShowChrome(
+            manuallyHidden: chromeHidden,
+            zoomScale: zoomScale,
+            dragHeight: dragOffset.height
+        )
+    }
+
+    private struct SharpenKey: Equatable {
+        let itemID: String?
+        let isZoomed: Bool
+    }
+
+    private var sharpenKey: SharpenKey {
+        SharpenKey(
+            itemID: currentItem?.id,
+            isZoomed: HCLightboxInteractionPolicy.shouldSharpenForZoom(zoomScale: zoomScale)
+        )
     }
 
     private var currentStatus: HCLightboxStatus? {
@@ -431,14 +115,37 @@ struct ChatImageGalleryLightboxView: View {
         }
     }
 
+    private func handlePullDismissChanged(_ offset: CGSize) {
+        dragOffset = offset
+    }
+
+    private func handlePullDismissEnded(_ offset: CGSize, velocity: CGPoint) {
+        if HCLightboxInteractionPolicy.shouldDismiss(translationY: offset.height, velocityY: velocity.y) {
+            HCHaptics.light()
+            dismiss()
+        } else {
+            withAnimation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion)) {
+                dragOffset = .zero
+            }
+        }
+    }
+
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            Color.black
+                .opacity(HCLightboxInteractionPolicy.backdropOpacity(forDragHeight: dragOffset.height))
+                .ignoresSafeArea()
+                .onTapGesture {
+                    chromeHidden.toggle()
+                }
             galleryContent
+                .scaleEffect(HCLightboxInteractionPolicy.contentScale(forDragHeight: dragOffset.height))
+                .offset(dragOffset)
         }
         .hcLightboxChrome(
             status: currentStatus,
             pageIndicator: pageIndicator,
+            isChromeVisible: showsChrome,
             dismiss: { HCHaptics.light(); dismiss() }
         ) {
             chromeActions
@@ -462,10 +169,15 @@ struct ChatImageGalleryLightboxView: View {
             if ownerUserEpoch == nil {
                 ownerUserEpoch = store.sharedData.messageCacheUserEpoch
             }
-            model.seedInitialPages(from: collection, markdownStore: markdownStore)
+            model.seedNeighborPages(from: collection, around: currentIndex, markdownStore: markdownStore)
             #if canImport(AppKit)
             isGalleryFocused = true
             #endif
+        }
+        .onChange(of: currentIndex) { _, newIndex in
+            zoomScale = 1.0
+            dragOffset = .zero
+            model.seedNeighborPages(from: collection, around: newIndex, markdownStore: markdownStore)
         }
         .onChange(of: store.loginGeneration) { _, _ in
             model.clearAll()
@@ -489,6 +201,11 @@ struct ChatImageGalleryLightboxView: View {
                 host: chatUIHost,
                 expectedUserEpoch: capturedEpoch
             )
+            model.pruneOutsideNeighbors(items: collection.items, currentIndex: currentIndex)
+        }
+        .task(id: sharpenKey) {
+            guard let item = currentItem else { return }
+            await model.updateSharpening(for: item, isZoomed: sharpenKey.isZoomed)
         }
     }
 
@@ -497,15 +214,26 @@ struct ChatImageGalleryLightboxView: View {
         if collection.items.count == 1, let single = collection.items.first {
             ChatImageGalleryPageView(
                 pageState: model.pageState(for: single, markdownStore: markdownStore),
-                isActivePage: true
+                isActivePage: true,
+                onSingleTap: { chromeHidden.toggle() },
+                onZoomScaleChanged: { zoomScale = $0 },
+                onPullDismissChanged: handlePullDismissChanged,
+                onPullDismissEnded: handlePullDismissEnded
             )
         } else if collection.isMultiImage {
             #if canImport(UIKit)
             TabView(selection: $currentIndex) {
                 ForEach(Array(collection.items.enumerated()), id: \.element.id) { index, item in
+                    let isActive = index == currentIndex
                     ChatImageGalleryPageView(
                         pageState: model.pageState(for: item, markdownStore: markdownStore),
-                        isActivePage: index == currentIndex
+                        isActivePage: isActive,
+                        onSingleTap: { chromeHidden.toggle() },
+                        onZoomScaleChanged: { if isActive { zoomScale = $0 } },
+                        onPullDismissChanged: { if isActive { handlePullDismissChanged($0) } },
+                        onPullDismissEnded: { offset, velocity in
+                            if isActive { handlePullDismissEnded(offset, velocity: velocity) }
+                        }
                     )
                     .tag(index)
                 }
@@ -516,7 +244,11 @@ struct ChatImageGalleryLightboxView: View {
                 if let currentItem {
                     ChatImageGalleryPageView(
                         pageState: model.pageState(for: currentItem, markdownStore: markdownStore),
-                        isActivePage: true
+                        isActivePage: true,
+                        onSingleTap: { chromeHidden.toggle() },
+                        onZoomScaleChanged: { zoomScale = $0 },
+                        onPullDismissChanged: nil,
+                        onPullDismissEnded: nil
                     )
                     .id(currentItem.id)
                 }
@@ -530,26 +262,30 @@ struct ChatImageGalleryLightboxView: View {
 
     #if !canImport(UIKit)
     private var macNavigationOverlay: some View {
-        HStack {
-            if collection.canGoPrevious(from: currentIndex) {
-                Button(action: goPrevious) {
-                    HCLightboxIconLabel(systemName: "chevron.left")
+        HCGlassEffectGroup(spacing: 12) {
+            HStack {
+                if collection.canGoPrevious(from: currentIndex) {
+                    Button(action: goPrevious) {
+                        HCLightboxIconLabel(systemName: "chevron.left")
+                    }
+                    .hcLightboxGlassButtonStyle()
+                    .accessibilityLabel("上一张图片")
+                    .accessibilityIdentifier("hc-lightbox-prev")
                 }
-                .buttonStyle(HCTactileButtonStyle(.icon))
-                .accessibilityLabel("上一张图片")
-                .accessibilityIdentifier("hc-lightbox-prev")
-            }
-            Spacer(minLength: 0)
-            if collection.canGoNext(from: currentIndex) {
-                Button(action: goNext) {
-                    HCLightboxIconLabel(systemName: "chevron.right")
+                Spacer(minLength: 0)
+                if collection.canGoNext(from: currentIndex) {
+                    Button(action: goNext) {
+                        HCLightboxIconLabel(systemName: "chevron.right")
+                    }
+                    .hcLightboxGlassButtonStyle()
+                    .accessibilityLabel("下一张图片")
+                    .accessibilityIdentifier("hc-lightbox-next")
                 }
-                .buttonStyle(HCTactileButtonStyle(.icon))
-                .accessibilityLabel("下一张图片")
-                .accessibilityIdentifier("hc-lightbox-next")
             }
         }
         .padding(.horizontal, 16)
+        .opacity(showsChrome ? 1 : 0)
+        .allowsHitTesting(showsChrome)
     }
     #endif
 
@@ -594,7 +330,7 @@ struct ChatImageGalleryLightboxView: View {
                 store.showToast("复制图片失败")
             }
         } label: { HCLightboxIconLabel(systemName: "doc.on.doc") }
-        .buttonStyle(HCTactileButtonStyle(.icon))
+        .hcLightboxGlassButtonStyle()
         .accessibilityLabel("复制图片")
 
         if HCPhotoLibrarySaver.isSupported {
@@ -613,7 +349,7 @@ struct ChatImageGalleryLightboxView: View {
                     )
                 }
             } label: { HCLightboxIconLabel(systemName: "square.and.arrow.down") }
-            .buttonStyle(HCTactileButtonStyle(.icon))
+            .hcLightboxGlassButtonStyle()
             .accessibilityLabel("保存到相册")
         }
 
@@ -629,6 +365,7 @@ struct ChatImageGalleryLightboxView: View {
         ) {
             HCLightboxIconLabel(systemName: "square.and.arrow.up")
         }
+        .hcLightboxGlassButtonStyle()
         .accessibilityLabel("分享图片")
     }
 
@@ -650,7 +387,7 @@ struct ChatImageGalleryLightboxView: View {
                 store.showToast("复制图片失败")
             }
         } label: { HCLightboxIconLabel(systemName: "doc.on.doc") }
-        .buttonStyle(HCTactileButtonStyle(.icon))
+        .hcLightboxGlassButtonStyle()
         .disabled(data == nil)
         .accessibilityLabel("复制图片")
 
@@ -665,7 +402,7 @@ struct ChatImageGalleryLightboxView: View {
                     await HCPhotoLibrarySaver.saveOnce(key: saveKey, toast: showToast) { (data, false) }
                 }
             } label: { HCLightboxIconLabel(systemName: "square.and.arrow.down") }
-            .buttonStyle(HCTactileButtonStyle(.icon))
+            .hcLightboxGlassButtonStyle()
             .disabled(data == nil)
             .accessibilityLabel("保存到相册")
         }
@@ -677,9 +414,10 @@ struct ChatImageGalleryLightboxView: View {
             ) {
                 HCLightboxIconLabel(systemName: "square.and.arrow.up")
             }
+            .hcLightboxGlassButtonStyle()
             .accessibilityLabel("分享图片")
         } else {
-            HCLightboxIconLabel(systemName: "square.and.arrow.up")
+            HCLightboxIconLabel(systemName: "square.and.arrow.up", includesGlassSurface: true)
                 .opacity(0.45)
                 .accessibilityLabel("分享图片")
         }
@@ -738,10 +476,23 @@ struct ChatImageGalleryLightboxView: View {
 private struct ChatImageGalleryPageView: View {
     let pageState: ChatImageGalleryPageState
     let isActivePage: Bool
+    let onSingleTap: (() -> Void)?
+    let onZoomScaleChanged: ((CGFloat) -> Void)?
+    let onPullDismissChanged: ((CGSize) -> Void)?
+    let onPullDismissEnded: ((CGSize, CGPoint) -> Void)?
 
     var body: some View {
         if let bitmap = pageState.displayedBitmap {
-            HCZoomableLightboxImage(bitmap: bitmap, isActivePage: isActivePage)
+            HCZoomableLightboxImage(
+                bitmap: bitmap,
+                isActivePage: isActivePage,
+                animatedData: pageState.isAnimated ? pageState.fullData : nil,
+                isAnimated: pageState.isAnimated,
+                onSingleTap: onSingleTap,
+                onZoomScaleChanged: onZoomScaleChanged,
+                onPullDismissChanged: onPullDismissChanged,
+                onPullDismissEnded: onPullDismissEnded
+            )
         } else if !pageState.hasAttemptedLoad || pageState.isLoadingFull {
             ProgressView()
                 .controlSize(.large)

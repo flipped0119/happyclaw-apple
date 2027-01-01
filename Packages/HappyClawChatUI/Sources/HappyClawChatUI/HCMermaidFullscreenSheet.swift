@@ -142,10 +142,7 @@ public struct HCMermaidFullscreenSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                        .frame(minHeight: 44)
-                }
+                HCSheetClose(doneOnMac: true) { dismiss() }
                 ToolbarItemGroup(placement: .primaryAction) {
                     if let activeDiagram {
                         if HCPhotoLibrarySaver.isSupported {
@@ -237,20 +234,12 @@ public struct HCMermaidFullscreenSheet: View {
             HCMermaidFullscreenZoomCanvas(diagram: diagram)
                 .background(palette.codeBackground)
         } else if let failure {
-            VStack(spacing: 14) {
-                Image(systemName: "exclamationmark.triangle")
-                    .font(.largeTitle)
-                    .foregroundStyle(palette.warning)
-                Text("图表渲染失败")
-                    .font(.headline)
-                    .foregroundStyle(palette.textPrimary)
+            ContentUnavailableView {
+                Label("图表渲染失败", systemImage: "exclamationmark.triangle")
+            } description: {
                 Text(failure.message)
-                    .font(.footnote)
-                    .foregroundStyle(palette.textSecondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 360)
-
-                HStack(spacing: 12) {
+            } actions: {
+                HStack(spacing: 10) {
                     Button {
                         HCHaptics.selection()
                         retryState = (themeSignature, retryNonce(for: themeSignature) + 1)
@@ -273,9 +262,7 @@ public struct HCMermaidFullscreenSheet: View {
                     }
                     .buttonStyle(.bordered)
                 }
-                .padding(.top, 4)
             }
-            .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(palette.canvas)
         } else {

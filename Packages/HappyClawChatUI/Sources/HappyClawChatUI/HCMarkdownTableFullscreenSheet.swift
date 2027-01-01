@@ -39,8 +39,12 @@ public enum HCMarkdownTableFullscreenPolicy {
         return clamped.map { $0 + extraPerColumn }
     }
 
-    /// Exports table content as a clean GFM pipe table.
-    public static func exportMarkdown(headers: [String], rows: [[String]]) -> String {
+    /// Exports table content as a clean GFM pipe table, preserving column alignments when provided.
+    public static func exportMarkdown(
+        headers: [String],
+        rows: [[String]],
+        alignments: [MarkdownTableAlignment] = []
+    ) -> String {
         let colCount = HCMarkdownTablePolicy.columnCount(headers: headers, rows: rows)
         guard colCount > 0 else { return "" }
 
@@ -60,10 +64,14 @@ public enum HCMarkdownTableFullscreenPolicy {
             return "| " + padded.joined(separator: " | ") + " |"
         }
 
+        let separators = (0 ..< colCount).map { idx in
+            idx < alignments.count ? alignments[idx].markdownSeparator : "---"
+        }
+
         var lines: [String] = []
         let effectiveHeaders = headers.isEmpty ? Array(repeating: "", count: colCount) : headers
         lines.append(formatRow(effectiveHeaders))
-        lines.append("| " + Array(repeating: "---", count: colCount).joined(separator: " | ") + " |")
+        lines.append("| " + separators.joined(separator: " | ") + " |")
         for row in rows {
             lines.append(formatRow(row))
         }
@@ -100,6 +108,51 @@ public enum HCMarkdownTableFullscreenPolicy {
         return lines.joined(separator: "\n")
     }
 
+    /// Exports table content as RFC 4180 CSV (quotes cells containing `,`, `"`, `\n`, or `\r`).
+    public static func exportCSV(headers: [String], rows: [[String]]) -> String {
+        let colCount = HCMarkdownTablePolicy.columnCount(headers: headers, rows: rows)
+        guard colCount > 0 else { return "" }
+
+        func escapeCSVCell(_ raw: String) -> String {
+            let rewritten = HCMarkdownInlineHTML.rewrite(raw, inTable: false)
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+                .trimmingCharacters(in: .whitespaces)
+            let needsQuotes = rewritten.contains(",") || rewritten.contains("\"") || rewritten.contains("\n")
+            guard needsQuotes else { return rewritten }
+            let doubled = rewritten.replacingOccurrences(of: "\"", with: "\"\"")
+            return "\"\(doubled)\""
+        }
+
+        func formatRow(_ cells: [String]) -> String {
+            (0 ..< colCount).map { idx in
+                idx < cells.count ? escapeCSVCell(cells[idx]) : ""
+            }.joined(separator: ",")
+        }
+
+        var lines: [String] = []
+        if !headers.isEmpty {
+            lines.append(formatRow(headers))
+        }
+        for row in rows {
+            lines.append(formatRow(row))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Plain readable text for single-cell copy.
+    public static func plainCellCopyText(_ raw: String) -> String {
+        let rewritten = HCMarkdownInlineHTML.rewrite(raw, inTable: true)
+        if let attr = InlineMarkdown.attributed(rewritten, cacheResult: true) {
+            return String(attr.characters).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return rewritten.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public static func alignment(at column: Int, in alignments: [MarkdownTableAlignment]) -> MarkdownTableAlignment {
+        column >= 0 && column < alignments.count ? alignments[column] : .leading
+    }
+
     public static func summaryLabel(headers: [String], rows: [[String]]) -> String {
         let cols = HCMarkdownTablePolicy.columnCount(headers: headers, rows: rows)
         return "\(rows.count) 行 · \(cols) 列"
@@ -114,6 +167,7 @@ public struct HCMarkdownExpandableTableContainer<TableContent: View>: View {
     @Environment(\.hcPalette) private var palette
     public let headers: [String]
     public let rows: [[String]]
+    public let alignments: [MarkdownTableAlignment]
     public var allowFullscreen: Bool = true
     @ViewBuilder public let content: () -> TableContent
     @State private var showingFullscreen = false
@@ -121,11 +175,13 @@ public struct HCMarkdownExpandableTableContainer<TableContent: View>: View {
     public init(
         headers: [String],
         rows: [[String]],
+        alignments: [MarkdownTableAlignment] = [],
         allowFullscreen: Bool = true,
         @ViewBuilder content: @escaping () -> TableContent
     ) {
         self.headers = headers
         self.rows = rows
+        self.alignments = alignments
         self.allowFullscreen = allowFullscreen
         self.content = content
     }
@@ -157,23 +213,71 @@ public struct HCMarkdownExpandableTableContainer<TableContent: View>: View {
             content()
         }
         .sheet(isPresented: $showingFullscreen) {
-            HCMarkdownTableFullscreenSheet(headers: headers, rows: rows)
+            HCMarkdownTableFullscreenSheet(headers: headers, rows: rows, alignments: alignments)
         }
     }
 }
 
-// MARK: - Fullscreen Table Sheet
+// MARK: - Natural Column Width Cache & Row-Level Column Lines
 
-/// Full-size Markdown table reader with sticky header, surplus column width distribution,
-/// Markdown / TSV copy actions, and native `HCSheetClose`.
-public struct HCMarkdownTableFullscreenSheet: View {
-    @Environment(\.hcPalette) private var palette
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+/// Reference-type measurement cache (Alma `FullTable.Read` parity) so toolbar feedback state
+/// changes or window rotations never re-measure up to 200 rows.
+@MainActor
+public final class HCFullscreenTableWidthCache {
+    public struct Key: Equatable {
+        public let headers: [String]
+        public let rows: [[String]]
+        public let dynamicTypeSize: DynamicTypeSize
+    }
+
+    private var cachedKey: Key?
+    private var cachedWidths: [CGFloat] = []
+    public private(set) var measurementCount = 0
+
+    public init() {}
+
+    public func widths(
+        for key: Key,
+        measure: () -> [CGFloat]
+    ) -> [CGFloat] {
+        if cachedKey == key {
+            return cachedWidths
+        }
+        let computed = measure()
+        cachedKey = key
+        cachedWidths = computed
+        measurementCount += 1
+        return computed
+    }
+}
+
+/// Draws pixel-snapped continuous vertical column dividers spanning the full row height (Alma
+/// `FullTable.ColumnLines` parity) so tall wrapped cells never leave vertical line gaps.
+private struct HCFullscreenTableColumnLines: Shape {
+    let widths: [CGFloat]
+    let scale: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        var x = rect.minX
+        let safeScale = max(1, scale)
+        for w in widths.dropLast() {
+            x += w
+            let from = ((x - 0.5) * safeScale).rounded() / safeScale
+            let to = (x * safeScale).rounded() / safeScale
+            let lineWidth = max(1.0 / safeScale, to - from)
+            path.addRect(CGRect(x: from, y: rect.minY, width: lineWidth, height: rect.height))
+        }
+        return path
+    }
+}
+
+/// Isolated toolbar copy menu leaf so toggling `copiedKind` never invalidates the 200-row table grid.
+private struct HCFullscreenTableCopyMenu: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dismiss) private var dismiss
-
-    public let headers: [String]
-    public let rows: [[String]]
+    let headers: [String]
+    let rows: [[String]]
+    let alignments: [MarkdownTableAlignment]
 
     @State private var copiedKind: CopyKind?
     @State private var copyResetTask: Task<Void, Never>?
@@ -181,11 +285,87 @@ public struct HCMarkdownTableFullscreenSheet: View {
     private enum CopyKind {
         case markdown
         case tsv
+        case csv
     }
 
-    public init(headers: [String], rows: [[String]]) {
+    var body: some View {
+        Menu {
+            Button {
+                copy(kind: .markdown)
+            } label: {
+                Label("复制 Markdown", systemImage: "doc.on.doc")
+            }
+            Button {
+                copy(kind: .tsv)
+            } label: {
+                Label("复制 TSV（表格数据）", systemImage: "tablecells")
+            }
+            Button {
+                copy(kind: .csv)
+            } label: {
+                Label("复制 CSV（逗号分隔）", systemImage: "doc.plaintext")
+            }
+        } label: {
+            Label(
+                copiedKind == nil ? "复制" : "已复制",
+                systemImage: copiedKind == nil ? "doc.on.doc" : "checkmark"
+            )
+        }
+        .accessibilityLabel("复制表格")
+        .onDisappear {
+            copyResetTask?.cancel()
+            copyResetTask = nil
+            copiedKind = nil
+        }
+    }
+
+    private func copy(kind: CopyKind) {
+        let payload = switch kind {
+        case .markdown:
+            HCMarkdownTableFullscreenPolicy.exportMarkdown(headers: headers, rows: rows, alignments: alignments)
+        case .tsv:
+            HCMarkdownTableFullscreenPolicy.exportTSV(headers: headers, rows: rows)
+        case .csv:
+            HCMarkdownTableFullscreenPolicy.exportCSV(headers: headers, rows: rows)
+        }
+        HCClipboard.copy(payload)
+        HCHaptics.success()
+        withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+            copiedKind = kind
+        }
+        copyResetTask?.cancel()
+        copyResetTask = Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
+                copiedKind = nil
+            }
+        }
+    }
+}
+
+// MARK: - Fullscreen Table Sheet
+
+/// Full-size Markdown table reader with sticky header, surplus column width distribution,
+/// column alignments, continuous row-level vertical rules, cached natural column widths,
+/// single-cell copy, Markdown / TSV / CSV copy actions, and native `HCSheetClose`.
+public struct HCMarkdownTableFullscreenSheet: View {
+    @Environment(\.hcPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.chatUIHost) private var chatUIHost
+    @Environment(\.dismiss) private var dismiss
+
+    public let headers: [String]
+    public let rows: [[String]]
+    public let alignments: [MarkdownTableAlignment]
+
+    @State private var widthCache = HCFullscreenTableWidthCache()
+
+    public init(headers: [String], rows: [[String]], alignments: [MarkdownTableAlignment] = []) {
         self.headers = headers
         self.rows = rows
+        self.alignments = alignments
     }
 
     private var columnCount: Int {
@@ -193,12 +373,40 @@ public struct HCMarkdownTableFullscreenSheet: View {
     }
 
     private var naturalColumnWidths: [CGFloat] {
-        Self.measureNaturalWidths(
-            headers: headers,
-            rows: rows,
-            columnCount: columnCount,
-            dynamicTypeSize: dynamicTypeSize
-        )
+        widthCache.widths(
+            for: .init(headers: headers, rows: rows, dynamicTypeSize: dynamicTypeSize)
+        ) {
+            Self.measureNaturalWidths(
+                headers: headers,
+                rows: rows,
+                columnCount: columnCount,
+                dynamicTypeSize: dynamicTypeSize
+            )
+        }
+    }
+
+    private func frameAlignment(for column: Int) -> Alignment {
+        switch HCMarkdownTableFullscreenPolicy.alignment(at: column, in: alignments) {
+        case .leading: .leading
+        case .center: .center
+        case .trailing: .trailing
+        }
+    }
+
+    private func textAlignment(for column: Int) -> TextAlignment {
+        switch HCMarkdownTableFullscreenPolicy.alignment(at: column, in: alignments) {
+        case .leading: .leading
+        case .center: .center
+        case .trailing: .trailing
+        }
+    }
+
+    private func stackAlignment(for column: Int) -> HorizontalAlignment {
+        switch HCMarkdownTableFullscreenPolicy.alignment(at: column, in: alignments) {
+        case .leading: .leading
+        case .center: .center
+        case .trailing: .trailing
+        }
     }
 
     public var body: some View {
@@ -243,34 +451,12 @@ public struct HCMarkdownTableFullscreenSheet: View {
             .toolbar {
                 HCSheetClose(doneOnMac: true) { dismiss() }
                 ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        Button {
-                            copy(kind: .markdown)
-                        } label: {
-                            Label("复制 Markdown", systemImage: "doc.on.doc")
-                        }
-                        Button {
-                            copy(kind: .tsv)
-                        } label: {
-                            Label("复制 TSV（表格数据）", systemImage: "tablecells")
-                        }
-                    } label: {
-                        Label(
-                            copiedKind == nil ? "复制" : "已复制",
-                            systemImage: copiedKind == nil ? "doc.on.doc" : "checkmark"
-                        )
-                    }
-                    .accessibilityLabel("复制表格")
+                    HCFullscreenTableCopyMenu(headers: headers, rows: rows, alignments: alignments)
                 }
             }
         }
         .presentationDetents([.large])
         .hcAdaptiveSheetFrame(minWidth: 560, idealWidth: 880, minHeight: 480, idealHeight: 680)
-        .onDisappear {
-            copyResetTask?.cancel()
-            copyResetTask = nil
-            copiedKind = nil
-        }
     }
 
     private func tableRowView(
@@ -289,21 +475,32 @@ public struct HCMarkdownTableFullscreenSheet: View {
         return HStack(alignment: .top, spacing: 0) {
             ForEach(0 ..< widths.count, id: \.self) { col in
                 let raw = col < cells.count ? cells[col] : ""
-                fullscreenCellView(raw: raw, isHeader: isHeader)
+                fullscreenCellView(raw: raw, column: col, isHeader: isHeader)
                     .padding(.horizontal, HCMarkdownTableFullscreenPolicy.cellHorizontalPadding)
                     .padding(.vertical, HCMarkdownTableFullscreenPolicy.cellVerticalPadding)
-                    .frame(width: widths[col], alignment: .leading)
-                    .overlay(alignment: .trailing) {
-                        if col + 1 < widths.count {
-                            Rectangle()
-                                .fill(palette.border.opacity(0.35))
-                                .frame(width: 0.5)
+                    .frame(width: widths[col], alignment: frameAlignment(for: col))
+                    .contentShape(Rectangle())
+                    .contextMenu {
+                        let copyText = HCMarkdownTableFullscreenPolicy.plainCellCopyText(raw)
+                        if !copyText.isEmpty {
+                            Button {
+                                HCClipboard.copy(copyText)
+                                HCHaptics.success()
+                                chatUIHost?.showToast("已复制单元格")
+                            } label: {
+                                Label("复制单元格", systemImage: "doc.on.doc")
+                            }
                         }
                     }
             }
         }
         .frame(minHeight: isHeader ? 42 : 38, alignment: .leading)
         .background(background)
+        .overlay {
+            HCFullscreenTableColumnLines(widths: widths, scale: displayScale)
+                .fill(palette.border.opacity(0.35))
+                .allowsHitTesting(false)
+        }
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(palette.border.opacity(isHeader ? 0.9 : 0.55))
@@ -312,14 +509,14 @@ public struct HCMarkdownTableFullscreenSheet: View {
     }
 
     @ViewBuilder
-    private func fullscreenCellView(raw: String, isHeader: Bool) -> some View {
+    private func fullscreenCellView(raw: String, column: Int, isHeader: Bool) -> some View {
         let extracted = MarkdownImageExtractor.extract(from: raw)
         if extracted.images.isEmpty {
-            fullscreenCellText(raw, isHeader: isHeader)
+            fullscreenCellText(raw, column: column, isHeader: isHeader)
         } else {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: stackAlignment(for: column), spacing: 6) {
                 if !extracted.cleanedText.isEmpty {
-                    fullscreenCellText(extracted.cleanedText, isHeader: isHeader)
+                    fullscreenCellText(extracted.cleanedText, column: column, isHeader: isHeader)
                 }
                 ForEach(Array(extracted.images.enumerated()), id: \.offset) { _, img in
                     MarkdownImageView(alt: img.alt, source: img.source, displayStyle: .tableCell)
@@ -328,35 +525,18 @@ public struct HCMarkdownTableFullscreenSheet: View {
         }
     }
 
-    private func fullscreenCellText(_ raw: String, isHeader: Bool) -> some View {
+    private func fullscreenCellText(_ raw: String, column: Int, isHeader: Bool) -> some View {
         let normalized = HCMarkdownInlineHTML.rewrite(raw, inTable: true)
-        return Text(ChatPlainLinkDetector.linkedInlineMarkdown(normalized, cacheResult: true))
+        let styled = HCFormulaMetrics.stylingInlineCodeSpans(
+            ChatPlainLinkDetector.linkedInlineMarkdown(normalized, cacheResult: true),
+            palette: palette
+        )
+        return Text(styled)
             .hcFont(isHeader ? .section : .meta, weight: isHeader ? .semibold : .regular)
             .foregroundStyle(palette.textPrimary)
+            .multilineTextAlignment(textAlignment(for: column))
             .lineSpacing(3)
             .textSelection(.enabled)
-    }
-
-    private func copy(kind: CopyKind) {
-        let payload = switch kind {
-        case .markdown:
-            HCMarkdownTableFullscreenPolicy.exportMarkdown(headers: headers, rows: rows)
-        case .tsv:
-            HCMarkdownTableFullscreenPolicy.exportTSV(headers: headers, rows: rows)
-        }
-        HCClipboard.copy(payload)
-        HCHaptics.success()
-        withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-            copiedKind = kind
-        }
-        copyResetTask?.cancel()
-        copyResetTask = Task {
-            try? await Task.sleep(for: .seconds(1.5))
-            guard !Task.isCancelled else { return }
-            withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
-                copiedKind = nil
-            }
-        }
     }
 
     private static func measureNaturalWidths(

@@ -105,12 +105,35 @@ public struct NativeMarkdownTable: View {
     @Environment(\.hcPalette) private var palette
     public let headers: [String]
     public let rows: [[String]]
+    public let alignments: [MarkdownTableAlignment]
     public let exportMode: Bool
     @State private var availableWidth: CGFloat?
-    public init(headers: [String], rows: [[String]], exportMode: Bool = false) {
+    public init(headers: [String], rows: [[String]], alignments: [MarkdownTableAlignment] = [], exportMode: Bool = false) {
         self.headers = headers
         self.rows = rows
+        self.alignments = alignments
         self.exportMode = exportMode
+    }
+    private func frameAlignment(for column: Int) -> Alignment {
+        switch HCMarkdownTableFullscreenPolicy.alignment(at: column, in: alignments) {
+        case .leading: .leading
+        case .center: .center
+        case .trailing: .trailing
+        }
+    }
+    private func textAlignment(for column: Int) -> TextAlignment {
+        switch HCMarkdownTableFullscreenPolicy.alignment(at: column, in: alignments) {
+        case .leading: .leading
+        case .center: .center
+        case .trailing: .trailing
+        }
+    }
+    private func stackAlignment(for column: Int) -> HorizontalAlignment {
+        switch HCMarkdownTableFullscreenPolicy.alignment(at: column, in: alignments) {
+        case .leading: .leading
+        case .center: .center
+        case .trailing: .trailing
+        }
     }
     public var body: some View {
         let columns = HCMarkdownTablePolicy.columnCount(headers: headers, rows: rows)
@@ -141,14 +164,27 @@ public struct NativeMarkdownTable: View {
             return max(HCMarkdownTablePolicy.defaultMinimumColumnWidth, ceil(CGFloat(longestLine) * charWidth) + 20)
         }
         for (col, header) in headers.enumerated() where col < columns {
-            natural[col] = max(natural[col], estimatedWidth(header, bold: true))
+            var width = estimatedWidth(header, bold: true)
+            if !MarkdownImageExtractor.extract(from: header).images.isEmpty {
+                width = max(width, HCMarkdownTableFullscreenPolicy.minimumImageColumnWidth)
+            }
+            natural[col] = max(natural[col], width)
         }
         for row in rows.prefix(200) {
             for (col, cell) in row.enumerated() where col < columns {
-                natural[col] = max(natural[col], estimatedWidth(cell, bold: false))
+                var width = estimatedWidth(cell, bold: false)
+                if !MarkdownImageExtractor.extract(from: cell).images.isEmpty {
+                    width = max(width, HCMarkdownTableFullscreenPolicy.minimumImageColumnWidth)
+                }
+                natural[col] = max(natural[col], width)
             }
         }
-        return HCMarkdownTablePolicy.columnWidths(naturalWidths: natural, availableWidth: availableWidth)
+        let hasImages = MarkdownImageExtractor.containsImage(in: headers, rows: rows)
+        return HCMarkdownTablePolicy.columnWidths(
+            naturalWidths: natural,
+            availableWidth: availableWidth,
+            narrowestCap: hasImages ? HCMarkdownTableFullscreenPolicy.minimumImageColumnWidth : HCMarkdownTablePolicy.defaultNarrowestCap
+        )
     }
     private func grid(columns: Int, widths: [CGFloat]?) -> some View {
         Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
@@ -156,29 +192,39 @@ public struct NativeMarkdownTable: View {
                 GridRow {
                     ForEach(0..<columns, id: \.self) { column in
                         let colWidth = widths.flatMap { column < $0.count ? $0[column] : nil }
-                        cellView(column < headers.count ? headers[column] : "", isHeader: true)
+                        cellView(column < headers.count ? headers[column] : "", column: column, isHeader: true)
                             .padding(10)
                             .frame(
                                 minWidth: colWidth ?? HCMarkdownTablePolicy.defaultMinimumColumnWidth,
                                 maxWidth: colWidth ?? HCMarkdownTablePolicy.defaultFallbackMaximumColumnWidth,
-                                alignment: .leading
+                                alignment: frameAlignment(for: column)
                             )
                     }
-                }.background(palette.surface)
+                }
+                .background(palette.surface)
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(palette.border.opacity(0.85)).frame(height: 1)
+                }
             }
             ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, cells in
                 GridRow {
                     ForEach(0..<columns, id: \.self) { column in
                         let colWidth = widths.flatMap { column < $0.count ? $0[column] : nil }
-                        cellView(column < cells.count ? cells[column] : "", isHeader: false)
+                        cellView(column < cells.count ? cells[column] : "", column: column, isHeader: false)
                             .padding(10)
                             .frame(
                                 minWidth: colWidth ?? HCMarkdownTablePolicy.defaultMinimumColumnWidth,
                                 maxWidth: colWidth ?? HCMarkdownTablePolicy.defaultFallbackMaximumColumnWidth,
-                                alignment: .leading
+                                alignment: frameAlignment(for: column)
                             )
                     }
-                }.background(rowIndex.isMultiple(of: 2) ? Color.clear : palette.surface.opacity(0.4))
+                }
+                .background(rowIndex.isMultiple(of: 2) ? Color.clear : palette.surface.opacity(0.4))
+                .overlay(alignment: .bottom) {
+                    if rowIndex + 1 < rows.count {
+                        Rectangle().fill(palette.border.opacity(0.45)).frame(height: 0.5)
+                    }
+                }
             }
         }.font(.caption)
     }
@@ -193,7 +239,7 @@ public struct NativeMarkdownTable: View {
                         ForEach(Array(headers.enumerated()), id: \.offset) { column, header in
                             HStack(alignment: .top) {
                                 cellText(header).bold().frame(width: 140, alignment: .leading)
-                                cellView(column < row.count ? row[column] : "", isHeader: false).frame(maxWidth: .infinity, alignment: .leading)
+                                cellView(column < row.count ? row[column] : "", column: column, isHeader: false).frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }
                     }.padding(10).background(palette.surface)
@@ -203,16 +249,16 @@ public struct NativeMarkdownTable: View {
         }
     }
     @ViewBuilder
-    private func cellView(_ value: String, isHeader: Bool) -> some View {
+    private func cellView(_ value: String, column: Int, isHeader: Bool) -> some View {
         let extracted = MarkdownImageExtractor.extract(from: value)
         if extracted.images.isEmpty || exportMode {
             let text = isHeader ? cellText(value).bold() : cellText(value)
-            text
+            text.multilineTextAlignment(textAlignment(for: column))
         } else {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: stackAlignment(for: column), spacing: 6) {
                 if !extracted.cleanedText.isEmpty {
                     let text = isHeader ? cellText(extracted.cleanedText).bold() : cellText(extracted.cleanedText)
-                    text
+                    text.multilineTextAlignment(textAlignment(for: column))
                 }
                 ForEach(Array(extracted.images.enumerated()), id: \.offset) { _, img in
                     MarkdownImageView(alt: img.alt, source: img.source, displayStyle: .tableCell)
@@ -222,6 +268,10 @@ public struct NativeMarkdownTable: View {
     }
     private func cellText(_ value: String) -> Text {
         let normalized = HCMarkdownInlineHTML.rewrite(value, inTable: true)
-        return Text(ChatPlainLinkDetector.linkedInlineMarkdown(normalized, cacheResult: true))
+        let styled = HCFormulaMetrics.stylingInlineCodeSpans(
+            ChatPlainLinkDetector.linkedInlineMarkdown(normalized, cacheResult: true),
+            palette: palette
+        )
+        return Text(styled)
     }
 }

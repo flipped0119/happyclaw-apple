@@ -41,7 +41,7 @@ public struct HCNativeProseStyle: Equatable {
         primary = UIColor(palette.textPrimary)
         secondary = UIColor(palette.textSecondary)
         accent = UIColor(palette.accent)
-        codeBackground = UIColor(palette.codeBackground)
+        codeBackground = UIColor(HCFormulaMetrics.inlineCodeBackgroundColor(for: palette))
         textScale = max(0.5, body.pointSize / HCMarkdownProseStyle.Level.body.basePointSize)
         layoutKey = ([body, quote] + headings + [bullet, number]).map { "\($0.fontName)@\($0.pointSize)" }.joined(separator: ",")
     }
@@ -249,6 +249,7 @@ public enum HCNativeProseText {
             if isCode {
                 runFont = HappyClawPalette.inlineCodeUIFont(matching: font)
                 attributes[.kern] = 0
+                attributes[.hcInlineCode] = style.codeBackground
             } else {
                 var traits: UIFontDescriptor.SymbolicTraits = []
                 if intent.contains(.stronglyEmphasized) { traits.insert(.traitBold) }
@@ -426,6 +427,8 @@ public final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate, UIC
         didSet {
             guard text != oldValue else { return }
             hitTester = nil
+            hasInlineCode = HCNativeInlineCodeBackgroundRenderer.containsInlineCode(in: text)
+            cachedInlinePills = nil
             accessibilityLabel = text.string.replacingOccurrences(of: "\u{2028}", with: "\n")
             links = HCNativeLinks.all(in: text)
             refreshAccessibilityActions()
@@ -441,6 +444,8 @@ public final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate, UIC
     }
     public private(set) var links: [(title: String, url: URL)] = []
     private var hitTester: HCNativeProseHitTester?
+    private var hasInlineCode = false
+    private var cachedInlinePills: (width: CGFloat, pills: [HCNativeInlineCodeBackgroundRenderer.PillRect])?
     private var activeContextMenuURL: URL?
     /// Coordinates share-sheet presentation across UIKit's variable callback ordering between
     /// `willEndFor` and `UIAction` handler execution (on iOS 14+, `willEndFor` typically fires
@@ -483,6 +488,7 @@ public final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate, UIC
         addGestureRecognizer(tap)
         addInteraction(UIContextMenuInteraction(delegate: self))
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) { (view: HCNativeProseUIView, _) in
+            view.cachedInlinePills = nil
             view.setNeedsDisplay()
         }
     }
@@ -490,6 +496,16 @@ public final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate, UIC
     public required init?(coder: NSCoder) { nil }
 
     public override func draw(_ rect: CGRect) {
+        if hasInlineCode, let ctx = UIGraphicsGetCurrentContext(), bounds.width > 0 {
+            let pills: [HCNativeInlineCodeBackgroundRenderer.PillRect]
+            if let cached = cachedInlinePills, abs(cached.width - bounds.width) <= 0.5 {
+                pills = cached.pills
+            } else {
+                pills = HCNativeInlineCodeBackgroundRenderer.pillRects(in: text, width: bounds.width)
+                cachedInlinePills = (bounds.width, pills)
+            }
+            HCNativeInlineCodeBackgroundRenderer.draw(pills, in: ctx)
+        }
         text.draw(with: bounds, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
     }
 

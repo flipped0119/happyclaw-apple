@@ -24,7 +24,7 @@ public struct StreamRevealText: View {
     }
 
     public var body: some View {
-        MarkdownProseText(content: driver.shown, allowSelection: false, isStreaming: true)
+        MarkdownProseText(content: driver.shown, allowSelection: false, isStreaming: isStreaming)
             .onChange(of: text, initial: true) { _, new in
                 driver.receive(new, revealing: isStreaming && !reduceMotion)
             }
@@ -50,8 +50,14 @@ public final class StreamRevealDriver {
     }
     @ObservationIgnored private var ticker: StreamFrameTicker?
     public var isTicking: Bool { ticker?.isRunning == true }
+    /// True while a streaming turn is actively delivering deltas (even after crossing `revealUpTo`).
+    public var isMonitoringPacer: Bool { monitorLease != nil }
+    public var isLongTextStreaming: Bool { reveal.isLongText }
     @ObservationIgnored private var publishedRevision: Int?
     @ObservationIgnored private var lastPublishAt: CFTimeInterval?
+    /// Held for the entire active streaming turn (`revealing == true`) and decoupled from `ticker`
+    /// so crossing `StreamReveal.revealUpTo` (32 KB) or briefly catching up between bursts never
+    /// tears down the RunLoop busy monitor or clears busy history.
     @ObservationIgnored private var monitorLease: PacerMonitorLease?
 
     public func receive(_ text: String, revealing: Bool, at now: CFTimeInterval = CACurrentMediaTime()) {
@@ -62,10 +68,18 @@ public final class StreamRevealDriver {
             stop()
             return
         }
-        if shown.isEmpty || pacer.shouldPublish(at: now, lastPublishAt: lastPublishAt) {
+        if monitorLease == nil {
+            monitorLease = PacerMonitorLease(pacer: pacer)
+        }
+        let isLong = reveal.isLongText
+        if shown.isEmpty || pacer.shouldPublish(at: now, lastPublishAt: lastPublishAt, isLongText: isLong) {
             publish(at: now)
         }
-        if reveal.caughtUp && reveal.revision == publishedRevision { stop() } else { start() }
+        if reveal.caughtUp && reveal.revision == publishedRevision {
+            stopTicker()
+        } else {
+            startTicker()
+        }
     }
 
     public func finish(at now: CFTimeInterval = CACurrentMediaTime()) {
@@ -75,8 +89,7 @@ public final class StreamRevealDriver {
     }
 
     public func stop() {
-        ticker?.invalidate()
-        ticker = nil
+        stopTicker()
         monitorLease?.release()
         monitorLease = nil
     }
@@ -97,7 +110,7 @@ public final class StreamRevealDriver {
         }
     }
 
-    private func start() {
+    private func startTicker() {
         guard ticker == nil else { return }
         if monitorLease == nil {
             monitorLease = PacerMonitorLease(pacer: pacer)
@@ -109,8 +122,14 @@ public final class StreamRevealDriver {
         }
     }
 
+    private func stopTicker() {
+        ticker?.invalidate()
+        ticker = nil
+    }
+
     private func tick(at time: CFTimeInterval) {
-        guard pacer.shouldPublish(at: time, lastPublishAt: lastPublishAt) else { return }
+        let isLong = reveal.isLongText
+        guard pacer.shouldPublish(at: time, lastPublishAt: lastPublishAt, isLongText: isLong) else { return }
         let perf = HCPerf.begin(.streamReveal)
         defer { HCPerf.end(perf) }
         let maxStep = pacer.isThrottled(at: time)
@@ -119,7 +138,9 @@ public final class StreamRevealDriver {
         if reveal.advance(to: time, maxStep: maxStep) || reveal.revision != publishedRevision {
             publish(at: time)
         }
-        if reveal.caughtUp && reveal.revision == publishedRevision { stop() }
+        if reveal.caughtUp && reveal.revision == publishedRevision {
+            stopTicker()
+        }
     }
 }
 

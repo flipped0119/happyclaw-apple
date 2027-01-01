@@ -2,6 +2,7 @@ import Foundation
 import ImageIO
 import SwiftUI
 import HappyClawFeatureSupport
+import HappyClawSession
 #if canImport(UIKit)
 import UIKit
 #elseif canImport(AppKit)
@@ -13,55 +14,14 @@ import AppKit
 /// Detects animated GIF, WebP, and APNG payloads via ImageIO headers without decoding pixels.
 public enum HCAnimatedImageDetector {
     /// Maximum pixels per frame (4M = ~16 MB RGBA) decoded repeatedly on demand to prevent OOM.
-    public nonisolated static let maximumFramePixels = 4_194_304
+    public nonisolated static let maximumFramePixels = MarkdownImageStore.maximumAnimatedFramePixels
 
     /// Uniform type identifiers that can carry timed animation frames (excluding multi-page TIFF/ICO/HEIC depth).
-    public nonisolated static let supportedTypeIdentifiers: Set<String> = [
-        "com.compuserve.gif",
-        "org.webmproject.webp",
-        "public.png",
-    ]
+    public nonisolated static let supportedTypeIdentifiers: Set<String> = MarkdownImageStore.supportedAnimatedTypeIdentifiers
 
     /// True when `data` is a multi-frame GIF, animated WebP, or APNG within the 4M-pixel frame budget.
     public nonisolated static func isAnimated(_ data: Data) -> Bool {
-        guard hasAnimatedCandidateHeader(data),
-              let source = CGImageSourceCreateWithData(
-                  data as CFData,
-                  [kCGImageSourceShouldCache: false] as CFDictionary
-              ),
-              let type = CGImageSourceGetType(source) as String?,
-              supportedTypeIdentifiers.contains(type),
-              CGImageSourceGetCount(source) > 1,
-              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = info[kCGImagePropertyPixelWidth] as? Int,
-              let height = info[kCGImagePropertyPixelHeight] as? Int,
-              width > 0,
-              height > 0 else {
-            return false
-        }
-        let (pixels, overflow) = width.multipliedReportingOverflow(by: height)
-        return !overflow && pixels <= maximumFramePixels
-    }
-
-    /// Fast O(1) magic-byte pre-check so JPEG/HEIC/BMP payloads never allocate a `CGImageSource`.
-    private nonisolated static func hasAnimatedCandidateHeader(_ data: Data) -> Bool {
-        guard data.count >= 4 else { return false }
-        let bytes = [UInt8](data.prefix(12))
-        // GIF ("GIF")
-        if bytes[0] == 0x47, bytes[1] == 0x49, bytes[2] == 0x46 {
-            return true
-        }
-        // PNG ("\x89PNG")
-        if bytes[0] == 0x89, bytes[1] == 0x50, bytes[2] == 0x4E, bytes[3] == 0x47 {
-            return true
-        }
-        // WebP ("RIFF....WEBP")
-        if bytes.count >= 12,
-           bytes[0] == 0x52, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x46,
-           bytes[8] == 0x57, bytes[9] == 0x45, bytes[10] == 0x42, bytes[11] == 0x50 {
-            return true
-        }
-        return false
+        MarkdownImageStore.detectAnimatedImage(data)
     }
 }
 
@@ -70,51 +30,81 @@ public enum HCAnimatedImageDetector {
 /// Renders a decoded `ChatBitmap`, playing frame-by-frame on demand when `animatedData` is a
 /// supported animated GIF/WebP/APNG and `@Environment(\.accessibilityPlayAnimatedImages)` is enabled.
 /// Falls back to the static first frame otherwise.
+///
+/// Never calls `CGImageSourceCreateWithData` synchronously in `body`: callers pass a precomputed
+/// `isAnimated` flag from off-main decoding; if omitted, detection runs once off the main actor.
 public struct HCPlayingImageView: View {
     public let bitmap: ChatBitmap
     public let animatedData: Data?
+    public let isAnimated: Bool?
     public var contentMode: ContentMode = .fit
     @Environment(\.accessibilityPlayAnimatedImages) private var playAnimatedImages
+    @State private var detectedAnimated: Bool?
 
-    public init(bitmap: ChatBitmap, animatedData: Data?, contentMode: ContentMode = .fit) {
+    public init(
+        bitmap: ChatBitmap,
+        animatedData: Data?,
+        isAnimated: Bool? = nil,
+        contentMode: ContentMode = .fit
+    ) {
         self.bitmap = bitmap
         self.animatedData = animatedData
+        self.isAnimated = isAnimated
         self.contentMode = contentMode
     }
 
+    private var resolvedIsAnimated: Bool {
+        if let isAnimated { return isAnimated }
+        return detectedAnimated ?? false
+    }
+
     public var body: some View {
-        if let animatedData,
-           playAnimatedImages,
-           bitmap.cgImage.width > 0,
-           bitmap.cgImage.height > 0,
-           HCAnimatedImageDetector.isAnimated(animatedData) {
-            Color.clear
-                .aspectRatio(
-                    CGSize(width: bitmap.cgImage.width, height: bitmap.cgImage.height),
-                    contentMode: contentMode
-                )
-                .overlay {
-                    HCAnimatedImageRepresentable(
-                        data: animatedData,
-                        still: bitmap.cgImage,
+        Group {
+            if let animatedData,
+               playAnimatedImages,
+               bitmap.cgImage.width > 0,
+               bitmap.cgImage.height > 0,
+               resolvedIsAnimated {
+                Color.clear
+                    .aspectRatio(
+                        CGSize(width: bitmap.cgImage.width, height: bitmap.cgImage.height),
                         contentMode: contentMode
                     )
-                }
-        } else if contentMode == .fill {
-            bitmap.image
-                .resizable()
-                .scaledToFill()
-        } else {
-            bitmap.image
-                .resizable()
-                .scaledToFit()
+                    .overlay {
+                        HCAnimatedImageRepresentable(
+                            data: animatedData,
+                            still: bitmap.cgImage,
+                            contentMode: contentMode
+                        )
+                    }
+            } else if contentMode == .fill {
+                bitmap.image
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                bitmap.image
+                    .resizable()
+                    .scaledToFit()
+            }
+        }
+        .task(id: isAnimated == nil ? (animatedData?.count ?? -1) : -2) {
+            guard isAnimated == nil else { return }
+            guard let animatedData else {
+                detectedAnimated = false
+                return
+            }
+            let moving = await OffMainWork.run(priority: .utility) {
+                HCAnimatedImageDetector.isAnimated(animatedData)
+            }
+            guard !Task.isCancelled else { return }
+            detectedAnimated = moving
         }
     }
 }
 
 // MARK: - Thread-Safe Playback Token
 
-private final class HCAnimationRunToken: @unchecked Sendable {
+final class HCAnimationRunToken: @unchecked Sendable {
     private let lock = NSLock()
     private var stopped = false
 

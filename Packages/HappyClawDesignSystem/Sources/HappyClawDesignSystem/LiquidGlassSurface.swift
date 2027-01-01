@@ -10,7 +10,20 @@ import HappyClawDesignTokens
 /// - Never apply to dense reading prose or stacked content lists (use `HCPaperCard` instead).
 public struct HCLiquidGlassModifier<S: Shape>: ViewModifier {
     @Environment(\.hcPalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    public struct SurfaceAppearance: Equatable, Sendable {
+        public let effectiveIsDark: Bool
+        public let usesDarkOverrideFallback: Bool
+        public let usesLightOverrideFallback: Bool
+
+        public init(effectiveIsDark: Bool, usesDarkOverrideFallback: Bool, usesLightOverrideFallback: Bool) {
+            self.effectiveIsDark = effectiveIsDark
+            self.usesDarkOverrideFallback = usesDarkOverrideFallback
+            self.usesLightOverrideFallback = usesLightOverrideFallback
+        }
+    }
 
     let shape: S
     let interactive: Bool
@@ -29,6 +42,28 @@ public struct HCLiquidGlassModifier<S: Shape>: ViewModifier {
         reduceTransparency || reduceGlassEffects
     }
 
+    public nonisolated static func resolveSurfaceAppearance(
+        environmentScheme: ColorScheme,
+        paletteIsDark: Bool
+    ) -> SurfaceAppearance {
+        let envIsDark = environmentScheme == .dark
+        return SurfaceAppearance(
+            effectiveIsDark: envIsDark,
+            usesDarkOverrideFallback: envIsDark && !paletteIsDark,
+            usesLightOverrideFallback: !envIsDark && paletteIsDark
+        )
+    }
+
+    private var surfaceAppearance: SurfaceAppearance {
+        Self.resolveSurfaceAppearance(environmentScheme: colorScheme, paletteIsDark: palette.isDark)
+    }
+
+    private var resolvedForeground: Color {
+        if surfaceAppearance.usesDarkOverrideFallback { return .white }
+        if surfaceAppearance.usesLightOverrideFallback { return .black }
+        return palette.textPrimary
+    }
+
     private var usesOpaqueFallback: Bool {
         Self.shouldUseOpaqueFallback(
             reduceTransparency: reduceTransparency,
@@ -40,8 +75,7 @@ public struct HCLiquidGlassModifier<S: Shape>: ViewModifier {
         #if compiler(>=6.2)
         if #available(iOS 26.0, macOS 26.0, *) {
             content
-                .environment(\.colorScheme, palette.isDark ? .dark : .light)
-                .foregroundStyle(palette.textPrimary)
+                .foregroundStyle(resolvedForeground)
                 .glassEffect(usesOpaqueFallback ? .identity : resolvedNativeGlass, in: shape)
                 .background {
                     if usesOpaqueFallback {
@@ -50,8 +84,7 @@ public struct HCLiquidGlassModifier<S: Shape>: ViewModifier {
                 }
         } else {
             content
-                .environment(\.colorScheme, palette.isDark ? .dark : .light)
-                .foregroundStyle(palette.textPrimary)
+                .foregroundStyle(resolvedForeground)
                 .background {
                     if usesOpaqueFallback {
                         opaqueFallbackBackground
@@ -62,8 +95,7 @@ public struct HCLiquidGlassModifier<S: Shape>: ViewModifier {
         }
         #else
         content
-            .environment(\.colorScheme, palette.isDark ? .dark : .light)
-            .foregroundStyle(palette.textPrimary)
+            .foregroundStyle(resolvedForeground)
             .background {
                 if usesOpaqueFallback {
                     opaqueFallbackBackground
@@ -88,38 +120,60 @@ public struct HCLiquidGlassModifier<S: Shape>: ViewModifier {
     }
     #endif
 
+    private var fallbackSurfaceFill: Color {
+        if surfaceAppearance.usesDarkOverrideFallback {
+            return Color(white: 0.14)
+        }
+        if surfaceAppearance.usesLightOverrideFallback {
+            return Color(white: 0.96)
+        }
+        return palette.elevated
+    }
+
+    private var fallbackBorderColor: Color {
+        if surfaceAppearance.usesDarkOverrideFallback {
+            return Color.white.opacity(0.22)
+        }
+        if surfaceAppearance.usesLightOverrideFallback {
+            return Color.black.opacity(0.14)
+        }
+        return palette.border
+    }
+
     private var opaqueFallbackBackground: some View {
-        shape.fill(palette.elevated)
+        let isDark = surfaceAppearance.effectiveIsDark
+        return shape.fill(fallbackSurfaceFill)
             .overlay { shape.fill(tinted ? palette.accentSoft : Color.clear) }
-            .overlay { shape.stroke(palette.border, lineWidth: 0.75) }
-            .shadow(color: Color.black.opacity(palette.isDark ? 0.35 : 0.08), radius: 12, y: 4)
+            .overlay { shape.stroke(fallbackBorderColor, lineWidth: 0.5) }
+            .shadow(color: Color.black.opacity(isDark ? 0.35 : 0.08), radius: 12, y: 4)
     }
 
     private var legacyGlassBackground: some View {
-        shape
+        let isDark = surfaceAppearance.effectiveIsDark
+        return shape
             .fill(.ultraThinMaterial)
             .overlay {
                 shape.fill(
                     tinted
-                        ? palette.accent.opacity(palette.isDark ? 0.22 : 0.12)
-                        : palette.elevated.opacity(palette.isDark ? 0.38 : 0.56)
+                        ? palette.accent.opacity(isDark ? 0.22 : 0.12)
+                        : fallbackSurfaceFill.opacity(isDark ? 0.38 : 0.56)
                 )
             }
             .overlay {
                 shape.stroke(
                     LinearGradient(
                         colors: [
-                            Color.white.opacity(palette.isDark ? 0.12 : 0.72),
-                            palette.border.opacity(0.65),
+                            Color.white.opacity(isDark ? 0.14 : 0.72),
+                            fallbackBorderColor.opacity(0.65),
                         ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ),
-                    lineWidth: 0.9
+                    lineWidth: 0.75
                 )
             }
             .shadow(
-                color: Color.black.opacity(palette.isDark ? 0.36 : 0.09),
+                color: Color.black.opacity(isDark ? 0.36 : 0.09),
                 radius: 16,
                 y: 6
             )
@@ -268,55 +322,67 @@ public extension View {
     }
 
     /// Clean warm paper surface for content cards, lists, and settings groups (non-glass layer).
-    func hcPaperCard(cornerRadius: CGFloat = HappyClawMetrics.cornerMedium) -> some View {
-        modifier(HCPaperCardModifier(cornerRadius: cornerRadius))
+    /// Flat 0.5pt hairline without drop shadow; pass `borderColor` to tint the card border directly
+    /// without stacking a second outline overlay.
+    func hcPaperCard(
+        cornerRadius: CGFloat = HappyClawMetrics.cornerMedium,
+        borderColor: Color? = nil
+    ) -> some View {
+        modifier(HCPaperCardModifier(cornerRadius: cornerRadius, borderColor: borderColor))
     }
 
     /// Paper card using iOS 26 `ConcentricRectangle` so hero cards (such as login) align
     /// cleanly with outer/unfolded container corner radii on iPhone Duo.
     @ViewBuilder
-    func hcConcentricPaperCard(radius: HCConcentricRadius = .large) -> some View {
+    func hcConcentricPaperCard(
+        radius: HCConcentricRadius = .large,
+        borderColor: Color? = nil
+    ) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, macOS 26.0, *) {
             switch radius {
             case .medium:
                 modifier(HCConcentricPaperCardModifier(
-                    shape: ConcentricRectangle(corners: .concentric(minimum: 18), isUniform: true)
+                    shape: ConcentricRectangle(corners: .concentric(minimum: 18), isUniform: true),
+                    borderColor: borderColor
                 ))
             case .large:
                 modifier(HCConcentricPaperCardModifier(
-                    shape: ConcentricRectangle(corners: .concentric(minimum: 22), isUniform: true)
+                    shape: ConcentricRectangle(corners: .concentric(minimum: 22), isUniform: true),
+                    borderColor: borderColor
                 ))
             case .composer:
                 modifier(HCConcentricPaperCardModifier(
-                    shape: ConcentricRectangle(corners: .concentric(minimum: 24), isUniform: true)
+                    shape: ConcentricRectangle(corners: .concentric(minimum: 24), isUniform: true),
+                    borderColor: borderColor
                 ))
             }
         } else {
-            modifier(HCPaperCardModifier(cornerRadius: radius.fallbackCornerRadius))
+            modifier(HCPaperCardModifier(cornerRadius: radius.fallbackCornerRadius, borderColor: borderColor))
         }
         #else
-        modifier(HCPaperCardModifier(cornerRadius: radius.fallbackCornerRadius))
+        modifier(HCPaperCardModifier(cornerRadius: radius.fallbackCornerRadius, borderColor: borderColor))
         #endif
     }
+}
+
+public enum HCPaperCardMetrics {
+    public static let borderLineWidth: CGFloat = 0.5
 }
 
 private struct HCConcentricPaperCardModifier<S: Shape>: ViewModifier {
     @Environment(\.hcPalette) private var palette
     let shape: S
+    let borderColor: Color?
 
     func body(content: Content) -> some View {
+        let resolvedBorder = borderColor ?? palette.border.opacity(palette.isDark ? 0.55 : 0.85)
         content
             .background(
                 shape
                     .fill(palette.elevated)
                     .overlay(
-                        shape.stroke(palette.border.opacity(palette.isDark ? 0.55 : 0.85), lineWidth: 0.75)
-                    )
-                    .shadow(
-                        color: Color.black.opacity(palette.isDark ? 0.14 : 0.035),
-                        radius: 8,
-                        y: 2
+                        shape.stroke(resolvedBorder, lineWidth: HCPaperCardMetrics.borderLineWidth)
                     )
             )
     }
@@ -358,20 +424,17 @@ private struct HCTopScrollEdgeOverlay: View {
 private struct HCPaperCardModifier: ViewModifier {
     @Environment(\.hcPalette) private var palette
     let cornerRadius: CGFloat
+    let borderColor: Color?
 
     func body(content: Content) -> some View {
+        let resolvedBorder = borderColor ?? palette.border.opacity(palette.isDark ? 0.55 : 0.85)
         content
             .background(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(palette.elevated)
                     .overlay(
                         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .strokeBorder(palette.border.opacity(palette.isDark ? 0.55 : 0.85), lineWidth: 0.75)
-                    )
-                    .shadow(
-                        color: Color.black.opacity(palette.isDark ? 0.14 : 0.035),
-                        radius: 8,
-                        y: 2
+                            .strokeBorder(resolvedBorder, lineWidth: HCPaperCardMetrics.borderLineWidth)
                     )
             )
     }

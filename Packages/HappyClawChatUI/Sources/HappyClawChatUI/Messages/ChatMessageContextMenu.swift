@@ -270,7 +270,7 @@ public struct ChatMessageContextMenuProvider: Equatable {
             switch block {
             case let .image(_, _, .workspace(path)):
                 if MarkdownImageStore.isImagePath(path) { out.insert(path) }
-            case let .table(_, headers, rows):
+            case let .table(_, headers, rows, _):
                 for cell in headers + rows.flatMap({ $0 }) where cell.contains("![") {
                     for ref in MarkdownImageExtractor.extract(from: cell).images {
                         if case let .workspace(path) = ref.source, MarkdownImageStore.isImagePath(path) {

@@ -510,8 +510,9 @@ public struct HCFormulaMetrics: Sendable, Equatable {
         cacheResult: Bool
     ) -> AttributedString {
         guard let initialMasked = maskInlineMath(raw) else {
-            return resettingInlineCodeTracking(
-                ChatPlainLinkDetector.linkedInlineMarkdown(raw, cacheResult: cacheResult)
+            return stylingInlineCodeSpans(
+                ChatPlainLinkDetector.linkedInlineMarkdown(raw, cacheResult: cacheResult),
+                palette: palette
             )
         }
         let metrics = resolve(
@@ -521,8 +522,9 @@ public struct HCFormulaMetrics: Sendable, Equatable {
             isBlock: false
         )
         var masked = initialMasked
-        var combined = resettingInlineCodeTracking(
-            ChatPlainLinkDetector.linkedInlineMarkdown(masked.maskedMarkdown, cacheResult: cacheResult)
+        var combined = stylingInlineCodeSpans(
+            ChatPlainLinkDetector.linkedInlineMarkdown(masked.maskedMarkdown, cacheResult: cacheResult),
+            palette: palette
         )
         var located = locateUniquePlaceholders(
             in: combined.unicodeScalars,
@@ -533,8 +535,9 @@ public struct HCFormulaMetrics: Sendable, Equatable {
             let firstPlain = String(combined.characters)
             if let retried = maskInlineMath(raw, avoiding: firstPlain) {
                 masked = retried
-                combined = resettingInlineCodeTracking(
-                    ChatPlainLinkDetector.linkedInlineMarkdown(masked.maskedMarkdown, cacheResult: false)
+                combined = stylingInlineCodeSpans(
+                    ChatPlainLinkDetector.linkedInlineMarkdown(masked.maskedMarkdown, cacheResult: false),
+                    palette: palette
                 )
                 located = locateUniquePlaceholders(
                     in: combined.unicodeScalars,
@@ -543,8 +546,9 @@ public struct HCFormulaMetrics: Sendable, Equatable {
                 )
             }
             guard located != nil else {
-                return resettingInlineCodeTracking(
-                    ChatPlainLinkDetector.linkedInlineMarkdown(raw, cacheResult: cacheResult)
+                return stylingInlineCodeSpans(
+                    ChatPlainLinkDetector.linkedInlineMarkdown(raw, cacheResult: cacheResult),
+                    palette: palette
                 )
             }
         }
@@ -557,8 +561,14 @@ public struct HCFormulaMetrics: Sendable, Equatable {
         )
     }
 
-    /// Ensures inline code spans never inherit surrounding prose letter-spacing.
-    static func resettingInlineCodeTracking(_ source: AttributedString) -> AttributedString {
+    /// Resolved inline code pill fill color (subtle translucent tint in dark mode, warm code surface in light mode).
+    public static func inlineCodeBackgroundColor(for palette: HappyClawPalette) -> Color {
+        palette.isDark ? palette.textPrimary.opacity(0.11) : palette.codeBackground
+    }
+
+    /// Ensures inline code spans never inherit surrounding prose letter-spacing and carry the
+    /// palette's subtle inline code background highlight.
+    static func stylingInlineCodeSpans(_ source: AttributedString, palette: HappyClawPalette? = nil) -> AttributedString {
         var hasCode = false
         for run in source.runs {
             if run.inlinePresentationIntent?.contains(.code) == true {
@@ -567,13 +577,22 @@ public struct HCFormulaMetrics: Sendable, Equatable {
             }
         }
         guard hasCode else { return source }
+        let codeBG = palette.map(inlineCodeBackgroundColor(for:))
         var out = source
         for run in out.runs {
             if run.inlinePresentationIntent?.contains(.code) == true {
                 out[run.range].tracking = 0
+                if let codeBG {
+                    out[run.range].backgroundColor = codeBG
+                }
             }
         }
         return out
+    }
+
+    /// Backward-compatible helper retained for unit tests checking inline code tracking reset.
+    static func resettingInlineCodeTracking(_ source: AttributedString) -> AttributedString {
+        stylingInlineCodeSpans(source, palette: nil)
     }
 
     #if canImport(UIKit)

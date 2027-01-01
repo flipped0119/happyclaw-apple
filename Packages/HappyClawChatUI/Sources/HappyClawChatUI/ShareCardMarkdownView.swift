@@ -175,7 +175,7 @@ private struct HCShareCardBlock: View {
             alertBlock(kind: kind, text: text)
         case .details(_, let summary, let body):
             detailsBlock(summary: summary, body: body)
-        case .table(let id, let headers, let rows):
+        case .table(let id, let headers, let rows, _):
             HCShareCardTable(headers: headers, rows: rows, widths: document.tableColumns[id] ?? [], theme: theme)
         case .codeBlock(let id, let language, let code):
             if HCMermaidParser.isMermaidLanguage(language), let diagram = document.mermaidDiagrams[id] {

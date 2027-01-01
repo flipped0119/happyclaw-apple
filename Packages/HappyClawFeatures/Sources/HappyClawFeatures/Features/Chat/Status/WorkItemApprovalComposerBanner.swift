@@ -238,10 +238,9 @@ struct WorkItemApprovalComposerBanner: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .hcPaperCard(cornerRadius: 14)
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(palette.warning.opacity(palette.isDark ? 0.45 : 0.35), lineWidth: 1)
+        .hcPaperCard(
+            cornerRadius: 14,
+            borderColor: palette.warning.opacity(palette.isDark ? 0.45 : 0.35)
         )
         .frame(maxWidth: HCReadingColumnPolicy.composerMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
         .padding(.horizontal, horizontalPadding)
