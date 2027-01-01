@@ -5,7 +5,7 @@ metric appstore_external_ext_lines 1654
 metric shared_app_data_lines 317
 metric unguarded_json_serialization 0
 metric env_appstore_views 62
-metric row_inline_openurl_env 1
+metric row_inline_openurl_env 0
 metric is_demo_mode 0
 metric is_current_generation 0
 metric view_api_client 0
