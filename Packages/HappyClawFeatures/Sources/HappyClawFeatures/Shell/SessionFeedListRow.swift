@@ -30,7 +30,7 @@ enum SessionFeedListRowStyle {
                 return EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16)
             }
             if isSidebarColumn {
-                return EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 14)
+                return EdgeInsets(top: cardVerticalInset, leading: 16, bottom: cardVerticalInset, trailing: 16)
             }
             return EdgeInsets(top: cardVerticalInset, leading: 12, bottom: cardVerticalInset, trailing: 16)
         case .workItem:
