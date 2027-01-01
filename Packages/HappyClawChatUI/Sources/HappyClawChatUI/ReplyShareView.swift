@@ -184,6 +184,7 @@ public struct NativeMarkdownTable: View {
         }
     }
     private func cellText(_ value: String) -> Text {
-        Text(ChatPlainLinkDetector.linkedInlineMarkdown(value, cacheResult: true))
+        let normalized = HCMarkdownInlineHTML.rewrite(value, inTable: true)
+        return Text(ChatPlainLinkDetector.linkedInlineMarkdown(normalized, cacheResult: true))
     }
 }

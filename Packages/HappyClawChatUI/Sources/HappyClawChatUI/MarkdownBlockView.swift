@@ -115,12 +115,16 @@ public struct MarkdownProseText: View {
                     if !HCMarkdownTablePolicy.hasRenderableColumns(headers: headers, rows: rows) {
                         NativeMarkdownTable(headers: headers, rows: rows, exportMode: false)
                     } else if MarkdownImageExtractor.containsImage(in: headers, rows: rows) {
-                        NativeMarkdownTable(headers: headers, rows: rows, exportMode: false)
+                        HCMarkdownExpandableTableContainer(headers: headers, rows: rows) {
+                            NativeMarkdownTable(headers: headers, rows: rows, exportMode: false)
+                        }
                     } else {
                         // A wide table scrolls sideways itself: swipe-to-quote must leave drags on it alone.
-                        ScrollView(.horizontal) { HCNativeTable(headers: headers, rows: rows) }
-                            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                            .hcExcludedFromSwipeToQuote()
+                        HCMarkdownExpandableTableContainer(headers: headers, rows: rows) {
+                            ScrollView(.horizontal) { HCNativeTable(headers: headers, rows: rows) }
+                                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                                .hcExcludedFromSwipeToQuote()
+                        }
                     }
                 case let .block(block):
                     MarkdownBlockView(
@@ -371,12 +375,36 @@ public struct MarkdownBlockView: View, Equatable {
                     .fill(palette.surface.opacity(0.6))
             )
             .hcProseMeasure(enabled: !exportMode)
+        case .alert(_, let kind, let text):
+            HCMarkdownAlertBlockView(
+                kind: kind,
+                text: text,
+                allowSelection: allowSelection,
+                browserURL: browserURL,
+                exportMode: exportMode,
+                isStreaming: isStreaming,
+                foldPart: foldPart,
+                quoteDepth: quoteDepth
+            )
+        case .details(_, let summary, let body):
+            HCMarkdownDetailsBlockView(
+                summary: summary,
+                bodyText: body,
+                allowSelection: allowSelection,
+                browserURL: browserURL,
+                exportMode: exportMode,
+                isStreaming: isStreaming,
+                foldPart: foldPart,
+                quoteDepth: quoteDepth
+            )
         case .table(_, let headers, let rows):
-            if allowSelection && !exportMode {
-                NativeMarkdownTable(headers: headers, rows: rows, exportMode: exportMode)
-                    .textSelection(.enabled)
-            } else {
-                NativeMarkdownTable(headers: headers, rows: rows, exportMode: exportMode)
+            HCMarkdownExpandableTableContainer(headers: headers, rows: rows, allowFullscreen: !exportMode) {
+                if allowSelection && !exportMode {
+                    NativeMarkdownTable(headers: headers, rows: rows, exportMode: exportMode)
+                        .textSelection(.enabled)
+                } else {
+                    NativeMarkdownTable(headers: headers, rows: rows, exportMode: exportMode)
+                }
             }
         case .codeBlock(_, let language, let code):
             if exportMode {
@@ -587,7 +615,7 @@ public struct MarkdownCodeBlockView: View {
         let foldable = Self.folds(lineCount: lineCount, isStreaming: isStreaming, exportMode: exportMode)
         let collapsed = foldable && !expanded.wrappedValue
         VStack(alignment: .leading, spacing: 0) {
-            HCCodeBlockHeader(language: language, code: { code }, accessory: {
+            HCCodeBlockHeader(language: language, code: { code }, allowHTMLPreview: !isStreaming && !exportMode, accessory: {
                 if foldable, !collapsed {
                     HCCodeFoldButton(totalLines: lineCount, isExpanded: true, compact: true) { toggle(expanding: false) }
                 }

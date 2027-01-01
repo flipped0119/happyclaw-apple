@@ -189,7 +189,8 @@ public struct HCNativeTableLayout {
         paragraph.lineBreakStrategy = []
         let columns = max(headers.count, rows.map(\.count).max() ?? 0)
         func cell(_ raw: String, _ cellFont: UIFont) -> NSAttributedString {
-            HCNativeProseText.inline(raw, font: cellFont, color: style.primary, paragraph: paragraph, style: style)
+            let normalized = HCMarkdownInlineHTML.rewrite(raw, inTable: true)
+            return HCNativeProseText.inline(normalized, font: cellFont, color: style.primary, paragraph: paragraph, style: style)
         }
         let hasHeader = !headers.isEmpty
         // Keep a single empty row when both `headers` and `rows` are empty (`emptyTableHasHeaderOnly`),

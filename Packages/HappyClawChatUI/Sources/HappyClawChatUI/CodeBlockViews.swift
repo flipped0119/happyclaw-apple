@@ -15,19 +15,37 @@ public struct HCCodeBlockHeader<Accessory: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     public let language: String
     public let code: () -> String
+    public var allowHTMLPreview: Bool = true
     @ViewBuilder public var accessory: () -> Accessory
     @State private var copied = false
+    @State private var showingHTMLPreview = false
 
-    public init(language: String, code: @escaping () -> String, @ViewBuilder accessory: @escaping () -> Accessory) {
+    public init(
+        language: String,
+        code: @escaping () -> String,
+        allowHTMLPreview: Bool = true,
+        @ViewBuilder accessory: @escaping () -> Accessory
+    ) {
         self.language = language
         self.code = code
+        self.allowHTMLPreview = allowHTMLPreview
         self.accessory = accessory
+    }
+
+    private var canPreviewHTML: Bool {
+        guard allowHTMLPreview, HCHTMLSandboxPreviewPolicy.isPreviewableLanguage(language) else {
+            return false
+        }
+        return HCHTMLSandboxPreviewPolicy.isPreviewable(language: language, code: code())
     }
 
     public var body: some View {
         VStack(spacing: 0) {
             bar
             Divider().overlay(palette.border.opacity(0.45))
+        }
+        .sheet(isPresented: $showingHTMLPreview) {
+            HCHTMLSandboxPreviewSheet(language: language, code: code())
         }
     }
 
@@ -38,6 +56,25 @@ public struct HCCodeBlockHeader<Accessory: View>: View {
                 .foregroundStyle(palette.textMuted)
             Spacer()
             accessory()
+            if canPreviewHTML {
+                Button {
+                    HCHaptics.light()
+                    showingHTMLPreview = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "eye")
+                            .hcScaledFont(size: 10, weight: .semibold)
+                        Text("预览")
+                            .font(.caption2.weight(.medium))
+                    }
+                    .foregroundStyle(palette.textSecondary)
+                    .padding(.horizontal, 8)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("预览 \(language.uppercased()) 内容")
+            }
             Button {
                 HCClipboard.copy(code())
                 HCHaptics.success()
@@ -69,8 +106,8 @@ public struct HCCodeBlockHeader<Accessory: View>: View {
 }
 
 extension HCCodeBlockHeader where Accessory == EmptyView {
-    public init(language: String, code: @escaping () -> String) {
-        self.init(language: language, code: code) { EmptyView() }
+    public init(language: String, code: @escaping () -> String, allowHTMLPreview: Bool = true) {
+        self.init(language: language, code: code, allowHTMLPreview: allowHTMLPreview) { EmptyView() }
     }
 }
 
