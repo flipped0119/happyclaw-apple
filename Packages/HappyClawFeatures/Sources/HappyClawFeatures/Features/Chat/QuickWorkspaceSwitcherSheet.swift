@@ -49,7 +49,8 @@ enum QuickWorkspaceSwitcherLayoutPolicy {
         matchedSessions: (WorkspaceGroup) -> [SessionInfo],
         visibleLimit: (String) -> Int,
         unloadedCount: (String) -> Int,
-        initialSessionsPerWorkspace: Int
+        initialSessionsPerWorkspace: Int,
+        selectedSession: HCSessionReference? = nil
     ) -> [FlatRow] {
         var rows: [FlatRow] = []
         for ws in workspaces {
@@ -64,7 +65,14 @@ enum QuickWorkspaceSwitcherLayoutPolicy {
             ))
             guard isExpanded else { continue }
             let limit = isSearching ? allSessions.count : visibleLimit(ws.jid)
-            let visible = Array(allSessions.prefix(limit))
+            var visible = Array(allSessions.prefix(limit))
+            if !isSearching,
+               let selectedSession,
+               selectedSession.workspaceJid == ws.jid,
+               !visible.contains(where: { $0.id == selectedSession.sessionId }),
+               let selectedInfo = allSessions.first(where: { $0.id == selectedSession.sessionId }) {
+                visible.append(selectedInfo)
+            }
             let remaining = max(0, allSessions.count - visible.count) + (isSearching ? 0 : unloadedCount(ws.jid))
             if visible.isEmpty {
                 rows.append(.emptyNewSession(workspace: ws))
@@ -83,6 +91,23 @@ enum QuickWorkspaceSwitcherLayoutPolicy {
     }
 }
 
+/// Lightweight pulsing dot for running / pending quick-switch rows (zero Timers / TimelineView).
+private struct QuickSwitcherStatusDot: View {
+    let status: QuickWorkspaceSwitcherQuickSectionsPolicy.ActiveStatus
+    let palette: HappyClawPalette
+    let reduceMotion: Bool
+
+    var body: some View {
+        let color = status == .pending ? palette.warning : palette.success
+        Image(systemName: "circle.fill")
+            .hcScaledFont(size: 8)
+            .foregroundStyle(color)
+            .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion)
+            .frame(width: 14, height: 14)
+            .accessibilityLabel(status == .pending ? "待处理" : "运行中")
+    }
+}
+
 struct QuickWorkspaceSwitcherSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
@@ -97,27 +122,81 @@ struct QuickWorkspaceSwitcherSheet: View {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
+    private var currentReference: HCSessionReference? {
+        guard let wsJid = scene.selectedWorkspaceJid,
+              let sid = scene.selectedSessionId else { return nil }
+        return HCSessionReference(workspaceJid: wsJid, sessionId: sid)
+    }
+
     var body: some View {
         let avatars = HCWorkspaceIconResolver.avatarJids(in: store.workspaces)
         let query = trimmedQuery
+        let isSearching = !query.isEmpty
+        let currentRef = currentReference
+        let signals = HCSessionQuickSwitchSignals.collect(from: store)
+        let quickSections: QuickWorkspaceSwitcherQuickSectionsPolicy.Sections = isSearching
+            ? QuickWorkspaceSwitcherQuickSectionsPolicy.Sections(activeEntries: [], recentEntries: [])
+            : QuickWorkspaceSwitcherQuickSectionsPolicy.buildSections(
+                workspaces: store.workspaces,
+                sessionsByWorkspace: store.sessionsByWorkspace,
+                current: currentRef,
+                mru: HCSessionSwitchHistoryStore.shared.history(for: scene),
+                runningKeys: signals.runningKeys,
+                pendingKeys: signals.pendingKeys
+            )
         let workspaces = filteredWorkspaces
         let flatRows = QuickWorkspaceSwitcherLayoutPolicy.flattenedRows(
             workspaces: workspaces,
-            isSearching: !query.isEmpty,
+            isSearching: isSearching,
             isWorkspaceExpanded: { scene.isWorkspaceExpanded($0) },
             matchedSessions: { matchedSessions(in: $0) },
             visibleLimit: { store.visibleSessionLimit(for: $0) },
             unloadedCount: { store.unloadedSessionCount(in: $0) },
-            initialSessionsPerWorkspace: AppStore.initialSessionsPerWorkspace
+            initialSessionsPerWorkspace: AppStore.initialSessionsPerWorkspace,
+            selectedSession: currentRef
         )
+        let hasQuickSections = !quickSections.activeEntries.isEmpty || !quickSections.recentEntries.isEmpty
         NavigationStack {
             List {
+                if !isSearching, !quickSections.activeEntries.isEmpty {
+                    Section {
+                        ForEach(quickSections.activeEntries) { entry in
+                            activeQuickRow(entry)
+                        }
+                    } header: {
+                        Text("运行中与待处理")
+                            .hcFont(.micro, weight: .semibold)
+                            .foregroundStyle(palette.textSecondary)
+                            .textCase(nil)
+                    }
+                }
+
+                if !isSearching, !quickSections.recentEntries.isEmpty {
+                    Section {
+                        ForEach(quickSections.recentEntries) { entry in
+                            recentQuickRow(entry)
+                        }
+                    } header: {
+                        Text("最近切换")
+                            .hcFont(.micro, weight: .semibold)
+                            .foregroundStyle(palette.textSecondary)
+                            .textCase(nil)
+                    }
+                }
+
                 if !flatRows.isEmpty {
                     // Single compact section eliminates the ~70–80pt empty-section voids between
                     // collapsed workspaces under `.insetGrouped` while preserving smooth expansion.
                     Section {
                         ForEach(flatRows) { row in
-                            switcherFlatRowView(row, avatars: avatars)
+                            switcherFlatRowView(row, avatars: avatars, signals: signals)
+                        }
+                    } header: {
+                        if !isSearching && hasQuickSections {
+                            Text("工作区")
+                                .hcFont(.micro, weight: .semibold)
+                                .foregroundStyle(palette.textSecondary)
+                                .textCase(nil)
                         }
                     }
                 }
@@ -125,7 +204,7 @@ struct QuickWorkspaceSwitcherSheet: View {
             .hcGroupedListStyle()
             .accessibilityIdentifier("quick-workspace-switcher-list")
             .overlay {
-                if !query.isEmpty && workspaces.isEmpty {
+                if isSearching && workspaces.isEmpty {
                     ContentUnavailableView(
                         "没有匹配「\(searchText.trimmingCharacters(in: .whitespacesAndNewlines))」的工作区或会话",
                         systemImage: "magnifyingglass",
@@ -139,6 +218,16 @@ struct QuickWorkspaceSwitcherSheet: View {
             #else
             .searchable(text: $searchText, prompt: "搜索工作区或会话")
             #endif
+            .onSubmit(of: .search) {
+                submitFirstSearchMatch(in: flatRows)
+            }
+            .onAppear {
+                HCSessionSwitchHistoryStore.shared.recordActiveSession(for: scene)
+                if let currentWs = scene.selectedWorkspaceJid,
+                   !scene.isWorkspaceExpanded(currentWs) {
+                    scene.expandedWorkspaces.insert(currentWs)
+                }
+            }
             .task(id: !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
                 // Search must cover sessions on server pages that are not loaded yet.
                 if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -167,6 +256,129 @@ struct QuickWorkspaceSwitcherSheet: View {
         }
     }
 
+    private func selectSessionAndDismiss(workspaceJid: String, sessionId: String) {
+        HCHaptics.selection()
+        HCSessionSwitchHistoryStore.shared.recordTransition(
+            in: scene,
+            toWorkspaceJid: workspaceJid,
+            sessionId: sessionId
+        )
+        dismiss()
+        scene.openSessionFromUserAction(
+            workspaceJid: workspaceJid,
+            sessionId: sessionId,
+            switchToChat: true
+        )
+    }
+
+    private func submitFirstSearchMatch(in flatRows: [QuickWorkspaceSwitcherLayoutPolicy.FlatRow]) {
+        guard !trimmedQuery.isEmpty,
+              let target = QuickWorkspaceSwitcherQuickSectionsPolicy.firstSearchMatch(in: flatRows) else {
+            return
+        }
+        selectSessionAndDismiss(workspaceJid: target.workspaceJid, sessionId: target.sessionId)
+    }
+
+    private func activeQuickRow(
+        _ entry: QuickWorkspaceSwitcherQuickSectionsPolicy.ActiveEntry
+    ) -> some View {
+        let statusText = entry.status == .pending ? "待处理" : "运行中"
+        let statusTint = entry.status == .pending ? palette.warning : palette.success
+        return Button {
+            selectSessionAndDismiss(workspaceJid: entry.workspace.jid, sessionId: entry.session.id)
+        } label: {
+            HStack(spacing: 10) {
+                QuickSwitcherStatusDot(
+                    status: entry.status,
+                    palette: palette,
+                    reduceMotion: reduceMotion
+                )
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.session.name)
+                        .hcFont(.section, weight: entry.isCurrent ? .semibold : .medium)
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(entry.workspace.name)
+                            .hcFont(.micro, weight: .medium)
+                            .foregroundStyle(palette.workspaceColor(for: entry.workspace.jid))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(
+                                Capsule().fill(palette.workspaceColor(for: entry.workspace.jid).opacity(0.12))
+                            )
+                            .lineLimit(1)
+                        Text(statusText)
+                            .hcFont(.micro, weight: .medium)
+                            .foregroundStyle(statusTint)
+                        if entry.isPreviousSession {
+                            Text("上一会话")
+                                .hcFont(.micro, weight: .medium)
+                                .foregroundStyle(palette.accent)
+                        }
+                    }
+                }
+                Spacer(minLength: 8)
+                if entry.isCurrent {
+                    Image(systemName: "checkmark")
+                        .hcFont(.caption, weight: .semibold)
+                        .foregroundStyle(palette.accent)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+        .listRowBackground(entry.isCurrent ? palette.accent.opacity(0.08) : nil)
+        .accessibilityLabel("\(entry.session.name)，\(entry.workspace.name)，\(statusText)")
+        .accessibilityIdentifier("quick-switcher-active-\(entry.workspace.jid)-\(entry.session.id)")
+    }
+
+    private func recentQuickRow(
+        _ entry: QuickWorkspaceSwitcherQuickSectionsPolicy.RecentEntry
+    ) -> some View {
+        return Button {
+            selectSessionAndDismiss(workspaceJid: entry.workspace.jid, sessionId: entry.session.id)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: entry.isPreviousSession ? "arrow.uturn.backward.circle.fill" : "clock")
+                    .hcFont(.caption, weight: .medium)
+                    .foregroundStyle(entry.isPreviousSession ? palette.accent : palette.textMuted)
+                    .frame(width: 14, height: 14)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.session.name)
+                        .hcFont(.section, weight: .medium)
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                    Text(entry.workspace.name)
+                        .hcFont(.micro)
+                        .foregroundStyle(palette.textMuted)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                if entry.isPreviousSession {
+                    Text("上一会话")
+                        .hcFont(.micro, weight: .medium)
+                        .foregroundStyle(palette.accent)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(palette.accent.opacity(0.12)))
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+        .accessibilityLabel(
+            entry.isPreviousSession
+                ? "上一会话，\(entry.session.name)，\(entry.workspace.name)"
+                : "\(entry.session.name)，\(entry.workspace.name)"
+        )
+        .accessibilityIdentifier("quick-switcher-recent-\(entry.workspace.jid)-\(entry.session.id)")
+    }
+
     private var filteredWorkspaces: [WorkspaceGroup] {
         guard !trimmedQuery.isEmpty else { return store.workspaces }
         return store.workspaces.filter { ws in
@@ -183,7 +395,8 @@ struct QuickWorkspaceSwitcherSheet: View {
 
     private func switcherFlatRowView(
         _ row: QuickWorkspaceSwitcherLayoutPolicy.FlatRow,
-        avatars: Set<String>
+        avatars: Set<String>,
+        signals: HCSessionQuickSwitchSignals
     ) -> some View {
         let isHeader: Bool = {
             if case .workspaceHeader = row { return true }
@@ -192,6 +405,12 @@ struct QuickWorkspaceSwitcherSheet: View {
         let swipeSession: (WorkspaceGroup, SessionInfo)? = {
             if case let .session(ws, sess) = row { return (ws, sess) }
             return nil
+        }()
+        let isSelectedSession: Bool = {
+            if case let .session(ws, sess) = row {
+                return scene.selectedWorkspaceJid == ws.jid && scene.selectedSessionId == sess.id
+            }
+            return false
         }()
         return HStack(spacing: 0) {
             switch row {
@@ -217,7 +436,7 @@ struct QuickWorkspaceSwitcherSheet: View {
                 }
                 .buttonStyle(.plain)
             case let .session(ws, sess):
-                switcherSessionRow(workspace: ws, session: sess)
+                switcherSessionRow(workspace: ws, session: sess, signals: signals)
                     .padding(.leading, QuickWorkspaceSwitcherLayoutPolicy.childSessionLeadingIndent)
             case let .showMore(ws, remaining):
                 Button {
@@ -264,6 +483,7 @@ struct QuickWorkspaceSwitcherSheet: View {
                 ? EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 10)
                 : EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16)
         )
+        .listRowBackground(isSelectedSession ? palette.accent.opacity(0.08) : nil)
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             if let (ws, sess) = swipeSession {
                 Button {
@@ -282,7 +502,7 @@ struct QuickWorkspaceSwitcherSheet: View {
     private func matchedSessions(in ws: WorkspaceGroup) -> [SessionInfo] {
         let sessions = store.sessionsByWorkspace[ws.jid] ?? []
         guard !trimmedQuery.isEmpty else { return sessions }
-        if ws.name.lowercased().contains(trimmedQuery) {
+        if ws.name.lowercased().contains(trimmedQuery) || ws.folder.lowercased().contains(trimmedQuery) {
             return sessions
         }
         return sessions.filter {
@@ -414,12 +634,18 @@ struct QuickWorkspaceSwitcherSheet: View {
         }
     }
 
-    private func switcherSessionRow(workspace ws: WorkspaceGroup, session sess: SessionInfo) -> some View {
+    private func switcherSessionRow(
+        workspace ws: WorkspaceGroup,
+        session sess: SessionInfo,
+        signals: HCSessionQuickSwitchSignals
+    ) -> some View {
         let isSelected = scene.selectedWorkspaceJid == ws.jid && scene.selectedSessionId == sess.id
         let draft = store.draftText(for: ws.jid, sessionId: sess.id)
+        let runtimeKey = SessionAddress.runtimeJid(workspaceJid: ws.jid, sessionId: sess.id)
+        let isPending = signals.pendingKeys.contains(runtimeKey)
+        let isRunning = signals.runningKeys.contains(runtimeKey)
         return Button {
-            dismiss()
-            scene.openSessionFromUserAction(workspaceJid: ws.jid, sessionId: sess.id, switchToChat: true)
+            selectSessionAndDismiss(workspaceJid: ws.jid, sessionId: sess.id)
         } label: {
             HStack(spacing: 8) {
                 if sess.isPinned {
@@ -446,15 +672,22 @@ struct QuickWorkspaceSwitcherSheet: View {
                     }
                 }
                 Spacer(minLength: 8)
-                if store.isSessionRunning(workspaceJid: ws.jid, sessionId: sess.id) {
+                if isPending {
+                    Circle()
+                        .fill(palette.warning)
+                        .frame(width: 7, height: 7)
+                        .accessibilityLabel("待处理")
+                } else if isRunning {
                     Circle()
                         .fill(palette.success)
                         .frame(width: 7, height: 7)
                         .accessibilityLabel("运行中")
-                } else if isSelected {
+                }
+                if isSelected {
                     Image(systemName: "checkmark")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.accent)
+                        .accessibilityLabel("当前会话")
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)

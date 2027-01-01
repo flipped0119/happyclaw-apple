@@ -112,6 +112,18 @@ enum HCWindowCommandPolicy: Equatable, Sendable {
     ) -> Bool {
         (isMac || hardwareKeyboardAttached) && !modal.anyNonSearchModalPresented
     }
+
+    /// Zero-conflict shortcut key (`⌘\`) for cross-workspace toggle back to the previous MRU session.
+    static let previousSessionShortcutKey: Character = "\\"
+
+    /// `⌘\` switches back to the most recently visited prior session across workspaces unless a
+    /// non-search modal overlay is presented or no valid previous session exists in MRU history.
+    static func canSwitchToPreviousSession(
+        hasPreviousSession: Bool,
+        modal: HCEscapeStopPolicy.ModalState
+    ) -> Bool {
+        hasPreviousSession && !modal.anyNonSearchModalPresented
+    }
 }
 
 public struct HappyClawWindowCommands: Commands {
@@ -137,6 +149,9 @@ public struct HappyClawWindowCommands: Commands {
             Group {
                 guardedButton("快速切换工作区与会话…") { scene?.requestOpenQuickSwitcher() }
                     .keyboardShortcut("k", modifiers: [.command, .shift])
+                asyncButton("切回上一会话") { await switchToPreviousSession() }
+                    .keyboardShortcut(KeyEquivalent(HCWindowCommandPolicy.previousSessionShortcutKey), modifiers: .command)
+                    .disabled(!canSwitchToPreviousSession)
                 asyncButton("刷新工作区与会话") { await store?.refreshWorkspaces() }
                     .keyboardShortcut("r", modifiers: .command)
                 guardedButton("显示或隐藏会话详情") { scene?.inspectorPresented.toggle() }
@@ -280,11 +295,85 @@ public struct HappyClawWindowCommands: Commands {
         }
     }
 
+    private var previousSessionTarget: HCSessionReference? {
+        guard let scene, let store else { return nil }
+        return Self.resolvePreviousSessionTarget(
+            scene: scene,
+            store: store,
+            historyStore: HCSessionSwitchHistoryStore.shared
+        )
+    }
+
+    private var canSwitchToPreviousSession: Bool {
+        guard let scene else { return false }
+        return HCWindowCommandPolicy.canSwitchToPreviousSession(
+            hasPreviousSession: previousSessionTarget != nil,
+            modal: scene.escapeModalState
+        )
+    }
+
+    @MainActor
+    static func resolvePreviousSessionTarget(
+        scene: SceneSession,
+        store: AppStore,
+        historyStore: HCSessionSwitchHistoryStore = .shared
+    ) -> HCSessionReference? {
+        historyStore.previousSession(for: scene) { ref in
+            store.sessionsByWorkspace[ref.workspaceJid]?.contains(where: { $0.id == ref.sessionId }) == true
+        }
+    }
+
+    /// Executes `⌘\` cross-workspace toggle back to the prior MRU session and records the round-trip
+    /// transition so repeating `⌘\` alternates cleanly between A and B.
+    @MainActor
+    @discardableResult
+    static func performSwitchToPreviousSession(
+        scene: SceneSession,
+        store: AppStore,
+        historyStore: HCSessionSwitchHistoryStore = .shared
+    ) async -> HCSessionReference? {
+        guard let target = resolvePreviousSessionTarget(scene: scene, store: store, historyStore: historyStore),
+              HCWindowCommandPolicy.canSwitchToPreviousSession(
+                  hasPreviousSession: true,
+                  modal: scene.escapeModalState
+              ) else {
+            return nil
+        }
+        historyStore.recordTransition(
+            in: scene,
+            toWorkspaceJid: target.workspaceJid,
+            sessionId: target.sessionId
+        )
+        await scene.selectSession(
+            workspaceJid: target.workspaceJid,
+            sessionId: target.sessionId,
+            switchToChat: true
+        )
+        if HCWindowCommandPolicy.shouldRestoreComposerFocusAfterSessionCycle(
+            isMac: HCPlatform.isMac,
+            hardwareKeyboardAttached: HCComposerFocusPolicy.hardwareKeyboardAttached,
+            modal: scene.escapeModalState
+        ) {
+            scene.pendingComposerFocusRequest = true
+        }
+        return target
+    }
+
+    private func switchToPreviousSession() async {
+        guard let scene, let store else { return }
+        _ = await Self.performSwitchToPreviousSession(scene: scene, store: store)
+    }
+
     /// ⌘[ / ⌘]: previous / next session of the current workspace, in sidebar order (#189).
     private func cycleSession(_ offset: Int) async {
         guard let scene, let store, let jid = scene.selectedWorkspaceJid,
               let ids = store.sessionsByWorkspace[jid]?.map(\.id),
               let next = HCSessionCycle.adjacent(in: ids, current: scene.selectedSessionId, offset: offset) else { return }
+        HCSessionSwitchHistoryStore.shared.recordTransition(
+            in: scene,
+            toWorkspaceJid: jid,
+            sessionId: next
+        )
         await scene.selectSession(workspaceJid: jid, sessionId: next, switchToChat: true)
         if HCWindowCommandPolicy.shouldRestoreComposerFocusAfterSessionCycle(
             isMac: HCPlatform.isMac,
@@ -335,6 +424,19 @@ struct CommandPaletteView: View {
     private var entries: [Entry] {
         var result: [Entry] = []
         if !scene.commandPaletteSearchOnly {
+            if let prev = HappyClawWindowCommands.resolvePreviousSessionTarget(scene: scene, store: store),
+               let prevWs = store.workspaces.first(where: { $0.jid == prev.workspaceJid }),
+               let prevSess = store.sessionsByWorkspace[prev.workspaceJid]?.first(where: { $0.id == prev.sessionId }) {
+                let subtitle = prevWs.jid == scene.selectedWorkspaceJid ? "⌘\\" : "\(prevWs.name) · ⌘\\"
+                result.append(Entry(id: "prev-session", title: "切回上一会话：\(prevSess.name)", subtitle: subtitle) {
+                    HCSessionSwitchHistoryStore.shared.recordTransition(
+                        in: scene,
+                        toWorkspaceJid: prev.workspaceJid,
+                        sessionId: prev.sessionId
+                    )
+                    Task { await scene.selectSession(workspaceJid: prev.workspaceJid, sessionId: prev.sessionId, switchToChat: true) }
+                })
+            }
             result += [
                 Entry(id: "new", title: "新建会话", subtitle: "⌘N", defersUntilDismiss: true) {
                     if let jid = scene.selectedWorkspaceJid ?? store.workspaces.first?.jid {
@@ -355,6 +457,11 @@ struct CommandPaletteView: View {
                 result.append(Entry(id: "ws:" + ws.jid, title: ws.name, subtitle: "工作区") {
                     scene.selectedTab = .chat
                     if let first = store.sessionsByWorkspace[ws.jid]?.first {
+                        HCSessionSwitchHistoryStore.shared.recordTransition(
+                            in: scene,
+                            toWorkspaceJid: ws.jid,
+                            sessionId: first.id
+                        )
                         let scope = store.taskScope
                         store.taskScope.spawn {
                             guard scope.isActive else { return }
@@ -369,6 +476,11 @@ struct CommandPaletteView: View {
             }
             for session in store.sessionsByWorkspace[ws.jid] ?? [] {
                 result.append(Entry(id: ws.jid + "#" + session.id, title: session.name, subtitle: ws.name) {
+                    HCSessionSwitchHistoryStore.shared.recordTransition(
+                        in: scene,
+                        toWorkspaceJid: ws.jid,
+                        sessionId: session.id
+                    )
                     Task { await scene.selectSession(workspaceJid: ws.jid, sessionId: session.id, switchToChat: true) }
                 })
             }
