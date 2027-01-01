@@ -82,9 +82,11 @@ struct SidebarOnDemandSearchBar: View {
     }
 }
 
-/// Minimalist single-line header row at the top of the expanded sidebar (FLP-498):
+/// Minimalist single-line header row at the top of the expanded sidebar (FLP-498 / FLP-502):
+/// optional inline `sidebar.leading` collapse button (in floating overlay drawer mode),
 /// leading scope switcher, optional dismissible active workspace/status filter pills, and trailing compact filter menu.
 struct SidebarMinimalHeaderRow<ScopeTitle: View>: View {
+    @Environment(\.hcSidebarCollapseAction) private var collapseSidebarAction
     let palette: HappyClawPalette
     let leadingInset: CGFloat
     let grouped: Bool
@@ -109,6 +111,22 @@ struct SidebarMinimalHeaderRow<ScopeTitle: View>: View {
 
     var body: some View {
         HStack(spacing: 6) {
+            if let collapseSidebarAction {
+                Button {
+                    HCHaptics.light()
+                    collapseSidebarAction.perform()
+                } label: {
+                    Image(systemName: HCDuoHomeLayoutPolicy.sidebarToggleSymbolName)
+                        .hcScaledFont(size: 16, weight: .medium)
+                        .foregroundStyle(palette.textSecondary)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("隐藏边栏")
+                .accessibilityLabel("隐藏边栏")
+                .accessibilityIdentifier("sidebar-collapse-button")
+            }
             scopeTitle()
                 .buttonStyle(.borderless)
             if !grouped && isWorkspaceFiltered {

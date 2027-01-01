@@ -104,6 +104,7 @@ struct UnifiedRegularSplitShell: View {
     @State private var foldBlurSettleTask: Task<Void, Never>?
     @State private var bookPostureReconcileTask: Task<Void, Never>?
     @State private var interactiveSidebarWidth: CGFloat?
+    @State private var isDrawerInteractivelyRevealing = false
     @State private var modalProbe = HCDuoWindowModalProbeBox()
     /// Launch arguments apply once per process.
     @MainActor private static var didApplyLaunchArgs = false
@@ -168,26 +169,55 @@ struct UnifiedRegularSplitShell: View {
         )
 
         Group {
-            #if canImport(UIKit) && compiler(>=6.4)
-            if isBookPosture, #available(iOS 27.1, *) {
-                let crease = HCDuoAdaptiveLayoutPolicy.creaseInsets(
-                    isBookPosture: true,
-                    containerWidth: layoutMetrics.usesCompactCreaseInset ? 680 : 960
-                )
-                HCDuoBookArrangementHost(
-                    primary: NavigationStack {
-                        sidebarColumn(isBookMode: true)
-                    },
-                    secondary: detailColumn(policy: policy),
-                    creaseInsets: crease
-                )
-                .ignoresSafeArea()
-            } else {
-                standardSplitShell(policy: policy)
-            }
+            #if canImport(UIKit)
+            let crease = HCDuoAdaptiveLayoutPolicy.creaseInsets(
+                isBookPosture: isBookPosture,
+                containerWidth: layoutMetrics.usesCompactCreaseInset ? 680 : 960
+            )
+            let homeConfig = HCDuoHomeController.Configuration(
+                isBookPosture: isBookPosture,
+                isSidebarCollapsed: isSidebarCollapsed,
+                preferredPrimaryColumnWidth: effectiveSidebarIdealWidth,
+                minPrimaryColumnWidth: HCDuoHomeLayoutPolicy.defaultMinColumnWidth,
+                maxPrimaryColumnWidth: HCDuoHomeLayoutPolicy.defaultMaxColumnWidth,
+                creaseInsets: crease
+            )
+            HCDuoHomeHost(
+                store: store,
+                scene: scene,
+                primary: NavigationStack {
+                    sidebarColumn(isBookMode: isBookPosture)
+                },
+                secondary: detailColumn(policy: policy),
+                configuration: homeConfig,
+                modalProbe: modalProbe,
+                onHingeStateChange: { next in
+                    handleHingeStateChange(next)
+                },
+                onSidebarCollapsedChange: { collapsed in
+                    syncSidebarCollapsedFromContainer(collapsed)
+                },
+                onDrawerInteractiveRevealChange: { revealing in
+                    if isDrawerInteractivelyRevealing != revealing {
+                        isDrawerInteractivelyRevealing = revealing
+                    }
+                    if revealing {
+                        scene.conversationFeedModel?.setSidebarVisible(true)
+                    }
+                }
+            )
+            .ignoresSafeArea()
             #else
             standardSplitShell(policy: policy)
             #endif
+        }
+        .overlay(alignment: .topLeading) {
+            if showsCollapsedExpandButton {
+                collapsedSidebarExpandButton
+                    .padding(.leading, 18)
+                    .padding(.top, 20)
+                    .transition(.opacity)
+            }
         }
         .overlay {
             // FLP-498: zero stationary offscreen `.blur(radius:)` layer on the root split view;
@@ -206,14 +236,6 @@ struct UnifiedRegularSplitShell: View {
                     .accessibilityHidden(true)
                     .transition(.opacity)
             }
-        }
-        .background {
-            HCDuoHingeObserverView(modalProbe: modalProbe) { next in
-                handleHingeStateChange(next)
-            }
-            .frame(width: 0, height: 0)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
         }
         .environment(\.hcDuoHingeState, duoHingeState)
         .environment(\.hcSidebarTransientState, scene.sidebarTransientState)
@@ -290,6 +312,18 @@ struct UnifiedRegularSplitShell: View {
             if scene.chatInboxPresented {
                 scene.chatInboxPresented = false
             }
+            // Picking a conversation dismisses the floating overlay drawer so the full-width chat canvas is clear.
+            #if canImport(UIKit)
+            if !isBookPosture, scene.chatSplitVisibility != .detailOnly {
+                collapseSidebar()
+            }
+            #else
+            if !isBookPosture,
+               layoutMetrics.posture == .tallRegular,
+               scene.chatSplitVisibility != .detailOnly {
+                collapseSidebar()
+            }
+            #endif
         }
         .onChange(of: scene.inspectorPresented) { _, _ in
             enforceInspectorSidebarProtectionIfNeeded()
@@ -334,6 +368,7 @@ struct UnifiedRegularSplitShell: View {
         }
     }
 
+    #if !canImport(UIKit)
     @ViewBuilder
     private func standardSplitShell(policy: HCSectionKeepAlivePolicy) -> some View {
         @Bindable var bindableScene = scene
@@ -342,64 +377,26 @@ struct UnifiedRegularSplitShell: View {
             preferredCompactColumn: $preferredCompactColumn
         ) {
             sidebarColumn(isBookMode: false)
-                #if canImport(UIKit)
-                // FLP-499 (4th defense): NEVER pass (min:ideal:max:) range to NavigationSplitView on UIKit.
-                // During Duo fold (951x669 -> 466x678), UIKit runs `viewWillTransitionToSize:` before SwiftUI
-                // swaps out the split view; a min..max range triggers `_UISplitViewControllerAdaptiveImpl._solveLayout`
-                // infinite 4 GB array growth. Single fixed width eliminates the solver loop.
-                .navigationSplitViewColumnWidth(effectiveSidebarIdealWidth)
-                // FLP-498: replace any platform-dependent `.sidebarToggle` with one consistent
-                // top-leading 44pt native `.glass` circular `≡` button while collapsed (so iPhone Duo
-                // always shows a single clean expand button and iPad never shows duplicate toggles).
-                .toolbar(removing: isSidebarCollapsed ? .sidebarToggle : nil)
-                #else
                 .navigationSplitViewColumnWidth(
                     min: layoutMetrics.sidebarWidth.min,
                     ideal: effectiveSidebarIdealWidth,
                     max: layoutMetrics.sidebarWidth.max
                 )
-                #endif
         } detail: {
             detailColumn(policy: policy)
-                .hcSidebarInteractiveSwipeCollapse(
-                    isEnabled: !isBookPosture,
-                    isCollapsed: isSidebarCollapsed,
-                    minSidebarWidth: layoutMetrics.sidebarWidth.min,
-                    maxSidebarWidth: layoutMetrics.sidebarWidth.max,
-                    preferredSidebarWidth: effectiveSidebarIdealWidth,
-                    railWidth: HCShellChromePolicy.collapsedLeadingRailWidth,
-                    accentColor: palette.accent,
-                    sidebarSurfaceColor: palette.groupedBackground,
-                    onCollapse: { collapseSidebar() },
-                    onExpand: { expandSidebar() },
-                    onCommitWidth: { width in
-                        guard width.isFinite else { return }
-                        interactiveSidebarWidth = min(
-                            max(width.rounded(), layoutMetrics.sidebarWidth.min),
-                            layoutMetrics.sidebarWidth.max
-                        )
-                    }
-                )
         }
         .navigationSplitViewStyle(.balanced)
-        .overlay(alignment: .topLeading) {
-            if showsCollapsedExpandButton {
-                collapsedSidebarExpandButton
-                    .padding(.leading, 12)
-                    .padding(.top, 8)
-                    .transition(.opacity)
-            }
-        }
     }
+    #endif
 
-    /// Single floating 44pt native `.glass` circular `≡` button shown in the top-leading safe area
-    /// when the regular sidebar is collapsed (`.detailOnly`) — zero 56pt vertical rail (FLP-498).
+    /// Single floating 44pt native `.glass` circular `sidebar.leading` button shown in the top-leading
+    /// safe area when the regular overlay drawer is collapsed (`.detailOnly`) — zero 56pt vertical rail (FLP-498 / FLP-502).
     private var collapsedSidebarExpandButton: some View {
         Button {
             HCHaptics.light()
             expandSidebar()
         } label: {
-            Image(systemName: "line.3.horizontal")
+            Image(systemName: HCDuoHomeLayoutPolicy.sidebarToggleSymbolName)
                 .hcScaledFont(size: 16, weight: .medium)
                 .foregroundStyle(palette.textPrimary)
                 .frame(width: 24, height: 24)
@@ -414,11 +411,21 @@ struct UnifiedRegularSplitShell: View {
 
     @ViewBuilder
     private func sidebarColumn(isBookMode: Bool) -> some View {
+        let collapseAction: HCSidebarCollapseAction? = isBookMode
+            ? nil
+            : HCSidebarCollapseAction { [scene] in
+                scene.hasConfiguredChatSplitVisibility = true
+                scene.chatSplitVisibility = .detailOnly
+            }
         WorkspaceSessionSidebarView(
             preferredCompactColumn: $preferredCompactColumn,
             onOpenCompactSession: nil
         )
-        .environment(\.hcIsSidebarVisible, isBookMode || !isSidebarCollapsed)
+        .environment(\.hcIsSidebarVisible, isBookMode || !isSidebarCollapsed || isDrawerInteractivelyRevealing)
+        #if canImport(UIKit)
+        .environment(\.hcSidebarCollapseAction, collapseAction)
+        .toolbarVisibility(.hidden, for: .navigationBar)
+        #endif
         .hcSafeAreaBar(edge: .bottom, spacing: 0) {
             UnifiedSidebarFooterRow(
                 activeSection: activeDetailSection,
@@ -492,6 +499,11 @@ struct UnifiedRegularSplitShell: View {
             scene.settingsSheetPresented = false
         }
         scene.selectedTab = normalized
+        #if canImport(UIKit)
+        if !isBookPosture, scene.chatSplitVisibility != .detailOnly {
+            collapseSidebar()
+        }
+        #endif
     }
 
     private func reconcileSelectedTabForRegular(from oldTab: AppTab, to newTab: AppTab) {
@@ -523,6 +535,16 @@ struct UnifiedRegularSplitShell: View {
         dismissInspectorForSidebarExpansionIfNeeded()
         scene.hasConfiguredChatSplitVisibility = true
         scene.chatSplitVisibility = .all
+    }
+
+    private func syncSidebarCollapsedFromContainer(_ collapsed: Bool) {
+        if collapsed {
+            if !scene.hasConfiguredChatSplitVisibility || scene.chatSplitVisibility != .detailOnly {
+                collapseSidebar()
+            }
+        } else if !scene.hasConfiguredChatSplitVisibility || scene.chatSplitVisibility == .detailOnly {
+            expandSidebar()
+        }
     }
 
     private func handleHingeStateChange(_ next: HCDuoHingeState) {

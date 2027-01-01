@@ -17,18 +17,27 @@ struct PlatformHubView: View {
     /// Comfortable centered readable width inside an embedded Settings Sheet (540–600pt target).
     static let sheetReadableMaxContentWidth: CGFloat = 580
 
-    /// Resolves the actual container mounted by `PlatformHubView` (FLP-505):
-    /// - Sheet-embedded Settings ALWAYS uses single-column `NavigationStack` (never `NavigationSplitView`,
-    ///   preserving FLP-499 crash safety, and never the cramped custom two-column `HStack`).
-    ///   Kept local to `PlatformHubView` to stay decoupled from shared shell posture files while
-    ///   remaining strictly stricter than `HCShellChromePolicy`'s non-split sheet guarantee.
-    /// - Standalone Settings still uses `NavigationSplitView` on regular containers `>= 640pt`.
+    /// Platform default forbidding UIKit `UISplitViewController` / `NavigationSplitView` everywhere on
+    /// iOS/iPadOS/Duo to eliminate iOS 27.3.1 `_UISplitViewControllerAdaptiveImpl._solveLayout` 4 GB loops (FLP-502).
+    nonisolated static var defaultForbidsSplitView: Bool {
+        #if canImport(UIKit)
+        true
+        #else
+        false
+        #endif
+    }
+
+    /// Resolves the actual container mounted by `PlatformHubView` (FLP-505 / FLP-502):
+    /// - Sheet-embedded Settings AND all UIKit (`forbidsSplitView == true`) paths ALWAYS use single-column
+    ///   `NavigationStack` (zero `NavigationSplitView` / `UISplitViewController` anywhere on iOS/iPadOS/Duo).
+    /// - macOS standalone Settings retains `NavigationSplitView` on regular containers `>= 640pt`.
     nonisolated static func effectiveLayoutMode(
         isEmbeddedInSheet: Bool,
         isRegularWidth: Bool,
-        containerWidth: CGFloat
+        containerWidth: CGFloat,
+        forbidsSplitView: Bool = defaultForbidsSplitView
     ) -> EffectiveLayoutMode {
-        guard !isEmbeddedInSheet else { return .singleStack }
+        guard !isEmbeddedInSheet, !forbidsSplitView else { return .singleStack }
         let policyMode = HCShellChromePolicy.platformHubLayoutMode(
             isEmbeddedInSheet: false,
             isRegularWidth: isRegularWidth,
@@ -40,9 +49,10 @@ struct PlatformHubView: View {
     nonisolated static func resolvedTwoColumnState(
         isEmbeddedInSheet: Bool,
         isRegularWidth: Bool,
-        measuredWidth: CGFloat
+        measuredWidth: CGFloat,
+        forbidsSplitView: Bool = defaultForbidsSplitView
     ) -> Bool? {
-        if isEmbeddedInSheet { return false }
+        if isEmbeddedInSheet || forbidsSplitView { return false }
         return HCShellChromePolicy.resolvedPlatformTwoColumnState(
             isEmbeddedInSheet: false,
             isRegularWidth: isRegularWidth,
@@ -94,23 +104,53 @@ struct PlatformHubView: View {
 
     var body: some View {
         @Bindable var bindableScene = scene
-        let splitSelectionBinding = Binding<PlatformDestination?>(
-            get: { scene.selectedPlatformDestination },
-            set: { next in
-                let changed = scene.selectedPlatformDestination != next
-                scene.selectedPlatformDestination = next
-                if changed {
-                    if !scene.platformDetailPath.isEmpty {
-                        scene.platformDetailPath = []
-                    }
-                    if !scene.platformPath.isEmpty {
-                        scene.platformPath = []
-                    }
-                }
-            }
-        )
 
         Group {
+            #if canImport(UIKit)
+            NavigationStack(path: $bindableScene.platformPath) {
+                hubCompactList
+                    .hcReadableDetailMargins(maxContentWidth: readableMaxContentWidth)
+                    .toolbar {
+                        if isEmbeddedInSheet, let onDismissSheet {
+                            HCSheetClose(
+                                id: "settings-sheet-close",
+                                doneOnMac: true,
+                                placement: .confirmationAction,
+                                action: onDismissSheet
+                            )
+                        }
+                    }
+                    .navigationDestination(for: PlatformDestination.self) { destination in
+                        destinationView(for: destination)
+                            .toolbar {
+                                if isEmbeddedInSheet, let onDismissSheet {
+                                    HCSheetClose(
+                                        id: "settings-sheet-close",
+                                        doneOnMac: true,
+                                        placement: .confirmationAction,
+                                        action: onDismissSheet
+                                    )
+                                }
+                            }
+                            .toolbar(.hidden, for: .tabBar)
+                    }
+            }
+            #else
+            let splitSelectionBinding = Binding<PlatformDestination?>(
+                get: { scene.selectedPlatformDestination },
+                set: { next in
+                    let changed = scene.selectedPlatformDestination != next
+                    scene.selectedPlatformDestination = next
+                    if changed {
+                        if !scene.platformDetailPath.isEmpty {
+                            scene.platformDetailPath = []
+                        }
+                        if !scene.platformPath.isEmpty {
+                            scene.platformPath = []
+                        }
+                    }
+                }
+            )
             switch layoutMode {
             case .singleStack:
                 NavigationStack(path: $bindableScene.platformPath) {
@@ -138,19 +178,12 @@ struct PlatformHubView: View {
                                         )
                                     }
                                 }
-                                #if canImport(UIKit)
-                                .toolbar(.hidden, for: .tabBar)
-                                #endif
                         }
                 }
             case .splitView:
                 NavigationSplitView {
                     hubSplitList(selection: splitSelectionBinding)
-                        #if canImport(UIKit)
-                        .navigationSplitViewColumnWidth(HCShellChromePolicy.fixedUIKitSecondarySplitColumnWidth)
-                        #else
                         .navigationSplitViewColumnWidth(min: 270, ideal: 310, max: 380)
-                        #endif
                 } detail: {
                     NavigationStack(path: $bindableScene.platformDetailPath) {
                         destinationView(for: scene.selectedPlatformDestination ?? .appearance)
@@ -161,6 +194,7 @@ struct PlatformHubView: View {
                 }
                 .navigationSplitViewStyle(.balanced)
             }
+            #endif
         }
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width

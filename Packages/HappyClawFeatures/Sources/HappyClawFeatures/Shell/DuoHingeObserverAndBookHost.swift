@@ -18,6 +18,13 @@ extension EnvironmentValues {
     /// True only when an enclosing regular shell (`UnifiedRegularSplitShell`) mounts a hoisted
     /// `SessionsListModalsHost`; compact shells leave this `false` so `SessionsListContentView` mounts its own host.
     @Entry var hcSidebarModalsHoisted = false
+    /// Inline sidebar collapse action injected into `SidebarMinimalHeaderRow` by the floating
+    /// overlay drawer so the `sidebar.leading` button aligns on the same header row without a blank nav bar.
+    @Entry var hcSidebarCollapseAction: HCSidebarCollapseAction? = nil
+}
+
+struct HCSidebarCollapseAction: Sendable {
+    let perform: @MainActor @Sendable () -> Void
 }
 
 /// Pure policy ensuring compact shells always retain a sidebar modal host even when `hcSidebarTransientState` is shared.
@@ -27,7 +34,7 @@ enum HCSidebarModalsHostPolicy: Equatable, Sendable {
     }
 }
 
-/// Lifted transient UI state for `SessionsListContentView` so folding between flat `NavigationSplitView`
+/// Lifted transient UI state for `SessionsListContentView` so folding between flat `UISplitViewController`
 /// and Duo Book Posture (`UIArrangementViewController`) never discards in-progress rename drafts,
 /// workspace directory filters, or disclosure states.
 @MainActor
@@ -134,7 +141,7 @@ final class HCDuoWindowModalProbeBox {
 
     /// True when any view inside this scene's window currently holds text-input first responder
     /// focus or has active IME marked text (`markedTextRange != nil`), preventing slight hinge
-    /// flexing while typing from tearing down `ChatFeatureView` and losing Pinyin composition.
+    /// flexing while typing from disrupting active text entry or Pinyin composition.
     /// Scoped strictly to `self.window` so typing in a sibling window never blocks this window.
     var hasActiveTextInputOrIME: Bool {
         if let textInputActiveOverride { return textInputActiveOverride() }
@@ -190,120 +197,36 @@ final class HCDuoWindowModalProbeBox {
 
 #if canImport(UIKit)
 
-/// Zero-size UIKit probe mounting the public iOS 27.1+ `UIHingeInteraction` to observe real-time
-/// foldable hinge status and angle (radians) without interfering with hit-testing or layout.
-struct HCDuoHingeObserverView: UIViewRepresentable {
-    let modalProbe: HCDuoWindowModalProbeBox
-    let onChange: @MainActor (HCDuoHingeState) -> Void
-
-    func makeUIView(context: Context) -> HingeProbeView {
-        let probe = HingeProbeView()
-        probe.modalProbe = modalProbe
-        probe.onChange = onChange
-        return probe
-    }
-
-    func updateUIView(_ uiView: HingeProbeView, context: Context) {
-        uiView.modalProbe = modalProbe
-        uiView.onChange = onChange
-        modalProbe.window = uiView.window
-    }
-
-    final class HingeProbeView: UIView {
-        weak var modalProbe: HCDuoWindowModalProbeBox?
-        var onChange: @MainActor (HCDuoHingeState) -> Void = { _ in }
-        private var lastReported: HCDuoHingeState?
-        private var didInstallInteraction = false
-
-        override init(frame: CGRect) {
-            super.init(frame: frame)
-            isUserInteractionEnabled = true
-            backgroundColor = .clear
-            isAccessibilityElement = false
-        }
-
-        required init?(coder: NSCoder) {
-            nil
-        }
-
-        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-            nil
-        }
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            modalProbe?.window = window
-            if window != nil {
-                installHingeInteractionIfSupported()
-            }
-        }
-
-        func installHingeInteractionIfSupported() {
-            guard !didInstallInteraction else { return }
-            didInstallInteraction = true
-            #if compiler(>=6.4)
-            guard #available(iOS 27.1, *) else { return }
-            let interaction = UIHingeInteraction { [weak self] _, update in
-                guard let self else { return }
-                let mapped: HCDuoHingeState
-                if let hinge = update.hinge {
-                    let status: HCDuoHingeStatus = switch hinge.status {
-                    case .unknown: .unknown
-                    case .closed: .closed
-                    case .partiallyOpen: .partiallyOpen
-                    case .fullyOpen: .fullyOpen
-                    @unknown default: .unknown
-                    }
-                    mapped = HCDuoHingeState(status: status, angleRadians: Double(hinge.angle))
-                } else {
-                    mapped = .unavailable
-                }
-                self.report(mapped)
-            }
-            addInteraction(interaction)
-            #endif
-        }
-
-        private func report(_ state: HCDuoHingeState) {
-            guard HCDuoFoldPosturePolicy.shouldReportHingeChange(from: lastReported, to: state) else { return }
-            lastReported = state
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.onChange(state)
-            }
-        }
-    }
-}
-
-/// Presentation-layer spring glide for foldable posture pane transitions (Alma pattern).
+/// Presentation-layer spring glide for foldable posture pane transitions (Alma `DuoHome.glide` pattern).
 ///
-/// Animates `CALayer.transform` strictly on the presentation layer so the view's own `bounds`
-/// and `transform` stay untouched across rapid multi-pass foldable display transitions.
+/// Animates `CALayer.transform` strictly on the presentation layer so each pane view's own `bounds`
+/// and `transform` stay identity across rapid multi-pass foldable display transitions.
 @MainActor
 enum HCDuoBookGlideAnimator {
     static let springMass: CGFloat = 1.0
     static let springStiffness: CGFloat = 280
     static let springDamping: CGFloat = 33.5
-    private static let animationKey = "hcDuoBookPaneGlide"
+    static let animationKey = "hcDuoBookPaneGlide"
 
-    static func glide(_ previousFrames: [(UIView, CGRect)], in container: UIView) {
-        guard !previousFrames.isEmpty, !UIAccessibility.isReduceMotionEnabled else { return }
+    /// Applies presentation-layer spring glide animations to all panes whose frame shifted cleanly
+    /// between containers. Returns the number of live panes animated.
+    @discardableResult
+    static func glide(
+        _ previousFrames: [(UIView, CGRect)],
+        in container: UIView,
+        reduceMotionEnabled: Bool = UIAccessibility.isReduceMotionEnabled
+    ) -> Int {
+        guard !previousFrames.isEmpty, !reduceMotionEnabled else { return 0 }
+        var animatedCount = 0
         for (pane, previous) in previousFrames {
             guard pane.window != nil else { continue }
             let target = pane.convert(pane.bounds, to: container)
-            guard target.width > 0, target.height > 0 else { continue }
-            let deltaX = previous.midX - target.midX
-            let deltaY = previous.midY - target.midY
-            let scaleX = previous.width / target.width
-            let scaleY = previous.height / target.height
-            let hasMeaningfulDelta = abs(deltaX) > 0.5
-                || abs(deltaY) > 0.5
-                || abs(scaleX - 1) > 0.005
-                || abs(scaleY - 1) > 0.005
-            guard hasMeaningfulDelta else { continue }
+            guard let delta = HCDuoHomeLayoutPolicy.glideTransformDelta(from: previous, to: target) else {
+                continue
+            }
 
-            let from = CGAffineTransform(translationX: deltaX, y: deltaY)
-                .scaledBy(x: scaleX, y: scaleY)
+            let from = CGAffineTransform(translationX: delta.dx, y: delta.dy)
+                .scaledBy(x: delta.scaleX, y: delta.scaleY)
             let spring = CASpringAnimation(keyPath: "transform")
             spring.fromValue = CATransform3DMakeAffineTransform(from)
             spring.toValue = CATransform3DIdentity
@@ -313,22 +236,106 @@ enum HCDuoBookGlideAnimator {
             spring.initialVelocity = 0
             spring.duration = spring.settlingDuration
             pane.layer.add(spring, forKey: animationKey)
+            animatedCount += 1
         }
+        return animatedCount
+    }
+}
+
+/// Book Posture container wrapper around iOS 27.1+ `UIArrangementViewController(.split)`
+/// and direct root-view `UIHingeInteraction` attachment (Alma `DuoFoldHost` pattern).
+@MainActor
+final class HCDuoFoldHost {
+    let controller: UIViewController
+    private let place: @MainActor (UIViewController?, UIViewController?) -> Void
+
+    init(
+        controller: UIViewController,
+        place: @escaping @MainActor (UIViewController?, UIViewController?) -> Void
+    ) {
+        self.controller = controller
+        self.place = place
+    }
+
+    static func make(onLayout: @escaping @MainActor () -> Void) -> HCDuoFoldHost? {
+        #if compiler(>=6.4)
+        guard #available(iOS 27.1, *) else { return nil }
+        let arrangement = HCDuoArrangementController()
+        arrangement.onLayout = onLayout
+        arrangement.updateArrangement(.split)
+        return HCDuoFoldHost(controller: arrangement) { leading, trailing in
+            arrangement.setViewController(leading, for: .primary)
+            arrangement.setViewController(trailing, for: .secondary)
+        }
+        #else
+        return nil
+        #endif
+    }
+
+    /// Attaches iOS 27.1+ `UIHingeInteraction` directly onto the full-bounds root container `UIView`
+    /// (replacing the legacy 0×0 background probe) and reports every physical hinge status/angle update.
+    static func installHingeInteraction(
+        on view: UIView,
+        onUpdate: @escaping @MainActor (HCDuoHingeState) -> Void
+    ) {
+        #if compiler(>=6.4)
+        guard #available(iOS 27.1, *) else { return }
+        let interaction = UIHingeInteraction { _, update in
+            let mapped: HCDuoHingeState
+            if let hinge = update.hinge {
+                let status: HCDuoHingeStatus = switch hinge.status {
+                case .unknown: .unknown
+                case .closed: .closed
+                case .partiallyOpen: .partiallyOpen
+                case .fullyOpen: .fullyOpen
+                @unknown default: .unknown
+                }
+                mapped = HCDuoHingeState(status: status, angleRadians: Double(hinge.angle))
+            } else {
+                mapped = .unavailable
+            }
+            onUpdate(mapped)
+        }
+        view.addInteraction(interaction)
+        #else
+        _ = (view, onUpdate)
+        #endif
+    }
+
+    func show(leading: UIViewController?, trailing: UIViewController?) {
+        place(leading, trailing)
     }
 }
 
 #if compiler(>=6.4)
-/// Book Posture container backed by iOS 27.1+ public `UIArrangementViewController` (`updateArrangement(.split)`),
-/// splitting the primary sidebar and secondary detail cleanly along the physical Duo hinge crease with
-/// presentation-layer `CASpringAnimation` pane glide.
 @available(iOS 27.1, *)
-struct HCDuoBookArrangementHost<Primary: View, Secondary: View>: UIViewControllerRepresentable {
+@MainActor
+final class HCDuoArrangementController: UIArrangementViewController {
+    var onLayout: (@MainActor () -> Void)?
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        onLayout?()
+    }
+}
+#endif
+
+/// SwiftUI bridge hosting the single persistent UIKit foldable home container (`HCDuoHomeController`)
+/// across all regular-width UIKit windows (iPhone Duo tall / wide / Book Posture, iPad, iPad on Mac).
+///
+/// Never declares `@Environment(AppStore.self)` (takes `store` and `scene` explicitly from the owning
+/// shell so `env_appstore_views` never grows).
+struct HCDuoHomeHost<Primary: View, Secondary: View>: UIViewControllerRepresentable {
+    let store: AppStore
+    let scene: SceneSession
     let primary: Primary
     let secondary: Secondary
-    var creaseInsets: HCDuoCreaseInsets = .zero
+    let configuration: HCDuoHomeController.Configuration
+    let modalProbe: HCDuoWindowModalProbeBox
+    let onHingeStateChange: @MainActor (HCDuoHingeState) -> Void
+    let onSidebarCollapsedChange: @MainActor (Bool) -> Void
+    let onDrawerInteractiveRevealChange: @MainActor (Bool) -> Void
 
-    @Environment(AppStore.self) private var store
-    @Environment(SceneSession.self) private var scene
     @Environment(AppEnvironment.self) private var appEnvironment: AppEnvironment?
     @Environment(\.chatUIHost) private var chatUIHost
     @Environment(\.hcPalette) private var palette
@@ -360,140 +367,41 @@ struct HCDuoBookArrangementHost<Primary: View, Secondary: View>: UIViewControlle
         return AnyView(base)
     }
 
-    func makeUIViewController(context: Context) -> HCDuoBookArrangementController {
-        let controller = HCDuoBookArrangementController(
+    func makeUIViewController(context: Context) -> HCDuoHomeController {
+        let controller = HCDuoHomeController(
             primary: hosted(primary),
-            secondary: hosted(secondary)
+            secondary: hosted(secondary),
+            configuration: configuration
         )
-        controller.applyCreaseInsets(creaseInsets)
+        controller.modalProbe = modalProbe
+        controller.onHingeStateChange = onHingeStateChange
+        controller.onSidebarCollapsedChange = onSidebarCollapsedChange
+        controller.onDrawerInteractiveRevealChange = onDrawerInteractiveRevealChange
         controller.applyPaletteBackgrounds(
             sidebar: UIColor(palette.groupedBackground),
-            detail: UIColor(palette.canvas)
+            detail: UIColor(palette.canvas),
+            isDark: palette.isDark,
+            reduceGlassEffects: palette.reduceGlassEffects
         )
         return controller
     }
 
-    func updateUIViewController(_ controller: HCDuoBookArrangementController, context: Context) {
-        controller.updateContent(primary: hosted(primary), secondary: hosted(secondary))
-        controller.applyCreaseInsets(creaseInsets)
+    func updateUIViewController(_ controller: HCDuoHomeController, context: Context) {
+        controller.modalProbe = modalProbe
+        controller.onHingeStateChange = onHingeStateChange
+        controller.onSidebarCollapsedChange = onSidebarCollapsedChange
+        controller.onDrawerInteractiveRevealChange = onDrawerInteractiveRevealChange
+        controller.updateContent(
+            primary: hosted(primary),
+            secondary: hosted(secondary)
+        )
         controller.applyPaletteBackgrounds(
             sidebar: UIColor(palette.groupedBackground),
-            detail: UIColor(palette.canvas)
+            detail: UIColor(palette.canvas),
+            isDark: palette.isDark,
+            reduceGlassEffects: palette.reduceGlassEffects
         )
-    }
-}
-
-@available(iOS 27.1, *)
-@MainActor
-final class HCDuoBookArrangementController: UIArrangementViewController {
-    private let primaryHost: UIHostingController<AnyView>
-    private let secondaryHost: UIHostingController<AnyView>
-    private var lastPrimaryFrame: CGRect?
-    private var lastSecondaryFrame: CGRect?
-    private var pendingCreaseInsets: HCDuoCreaseInsets = .zero
-
-    init(primary: AnyView, secondary: AnyView) {
-        self.primaryHost = UIHostingController(rootView: primary)
-        self.secondaryHost = UIHostingController(rootView: secondary)
-        super.init()
-    }
-
-    required init?(coder: NSCoder) {
-        nil
-    }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        primaryHost.view.clipsToBounds = true
-        secondaryHost.view.clipsToBounds = true
-        updateArrangement(.split)
-        setViewController(primaryHost, for: .primary)
-        setViewController(secondaryHost, for: .secondary)
-        applyCreaseInsets(pendingCreaseInsets)
-    }
-
-    func updateContent(primary: AnyView, secondary: AnyView) {
-        primaryHost.rootView = primary
-        secondaryHost.rootView = secondary
-    }
-
-    /// Applies Book Posture physical-hinge safe insets via `additionalSafeAreaInsets` so
-    /// navigation bars remain full-bleed across each pane while safe-area content clears the crease.
-    func applyCreaseInsets(_ crease: HCDuoCreaseInsets) {
-        pendingCreaseInsets = crease
-        let isRTL = viewIfLoaded?.effectiveUserInterfaceLayoutDirection == .rightToLeft
-        let primaryInsets = isRTL
-            ? UIEdgeInsets(top: 0, left: crease.primaryTrailing, bottom: 0, right: 0)
-            : UIEdgeInsets(top: 0, left: 0, bottom: 0, right: crease.primaryTrailing)
-        let secondaryInsets = isRTL
-            ? UIEdgeInsets(top: 0, left: 0, bottom: 0, right: crease.secondaryLeading)
-            : UIEdgeInsets(top: 0, left: crease.secondaryLeading, bottom: 0, right: 0)
-        if primaryHost.additionalSafeAreaInsets != primaryInsets {
-            primaryHost.additionalSafeAreaInsets = primaryInsets
-        }
-        if secondaryHost.additionalSafeAreaInsets != secondaryInsets {
-            secondaryHost.additionalSafeAreaInsets = secondaryInsets
-        }
-    }
-
-    func applyPaletteBackgrounds(sidebar: UIColor, detail: UIColor) {
-        view.backgroundColor = detail
-        primaryHost.view.backgroundColor = sidebar
-        secondaryHost.view.backgroundColor = detail
-    }
-
-    override func viewDidLayoutSubviews() {
-        applyCreaseInsets(pendingCreaseInsets)
-        let previousFrames = capturedPreviousFrames()
-        super.viewDidLayoutSubviews()
-        if !previousFrames.isEmpty {
-            HCDuoBookGlideAnimator.glide(previousFrames, in: view)
-        }
-        recordCurrentFrames()
-    }
-
-    private func capturedPreviousFrames() -> [(UIView, CGRect)] {
-        guard view.window != nil, !UIAccessibility.isReduceMotionEnabled else { return [] }
-        var frames: [(UIView, CGRect)] = []
-        if let lastPrimaryFrame, primaryHost.view.window != nil, !primaryHost.view.isHidden {
-            frames.append((primaryHost.view, lastPrimaryFrame))
-        }
-        if let lastSecondaryFrame, secondaryHost.view.window != nil, !secondaryHost.view.isHidden {
-            frames.append((secondaryHost.view, lastSecondaryFrame))
-        }
-        return frames
-    }
-
-    private func recordCurrentFrames() {
-        guard view.window != nil else { return }
-        if primaryHost.view.window != nil {
-            let frame = primaryHost.view.convert(primaryHost.view.bounds, to: view)
-            if frame.width > 0, frame.height > 0 {
-                lastPrimaryFrame = frame
-            }
-        }
-        if secondaryHost.view.window != nil {
-            let frame = secondaryHost.view.convert(secondaryHost.view.bounds, to: view)
-            if frame.width > 0, frame.height > 0 {
-                lastSecondaryFrame = frame
-            }
-        }
-    }
-}
-#endif
-
-#else
-
-/// macOS fallback: no physical hinge sensor.
-struct HCDuoHingeObserverView: View {
-    let modalProbe: HCDuoWindowModalProbeBox
-    let onChange: @MainActor (HCDuoHingeState) -> Void
-
-    var body: some View {
-        Color.clear
-            .frame(width: 0, height: 0)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+        controller.applyConfiguration(configuration)
     }
 }
 

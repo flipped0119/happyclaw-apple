@@ -194,13 +194,15 @@ enum HCShellChromePolicy: Equatable, Sendable {
     }
 
     /// Resolves whether `AgentsFeatureView` must force single-column `NavigationStack`
-    /// (true when embedded in the unified split shell, compact width, or measured width `< 640pt`).
+    /// (true when `forbidsSplitView` is enabled on UIKit, embedded in the unified shell,
+    /// compact width, or measured width `< 640pt`).
     static func agentsUsesSingleStack(
         isRegularWidth: Bool,
         embeddedInUnifiedSplit: Bool,
-        containerWidth: CGFloat
+        containerWidth: CGFloat,
+        forbidsSplitView: Bool = false
     ) -> Bool {
-        if embeddedInUnifiedSplit || !isRegularWidth { return true }
+        if forbidsSplitView || embeddedInUnifiedSplit || !isRegularWidth { return true }
         guard containerWidth.isFinite else { return true }
         return containerWidth < minEmbeddedTwoColumnWidth
     }
