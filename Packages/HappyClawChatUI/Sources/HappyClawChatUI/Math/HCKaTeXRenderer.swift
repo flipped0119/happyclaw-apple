@@ -22,7 +22,25 @@ import UIKit
 ///   preserving baseline metadata; automatically evicts memory cache on `didReceiveMemoryWarningNotification`.
 @MainActor
 public final class HCKaTeXRenderer {
+    #if DEBUG
+    private static let defaultShared = HCKaTeXRenderer()
+    private static var testSharedOverride: HCKaTeXRenderer?
+    public static var shared: HCKaTeXRenderer { testSharedOverride ?? defaultShared }
+
+    /// Temporarily redirects `HCKaTeXRenderer.shared` for a synchronous `@MainActor` call in tests
+    /// so teardown integration tests stay isolated from the host cache directory and sibling tasks.
+    public static func withSharedForTests<T>(
+        _ renderer: HCKaTeXRenderer,
+        operation: () throws -> T
+    ) rethrows -> T {
+        let previous = testSharedOverride
+        testSharedOverride = renderer
+        defer { testSharedOverride = previous }
+        return try operation()
+    }
+    #else
     public static let shared = HCKaTeXRenderer()
+    #endif
 
     public struct Failure: Error, LocalizedError, Equatable, Sendable {
         public enum Kind: Equatable, Sendable {

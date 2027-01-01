@@ -314,6 +314,96 @@ struct KaTeXMathRendererTests {
         #expect(abs(reloaded.baselineFromBottom - 6.0) < 0.01)
     }
 
+    @Test("clearAllCaches fences in-flight and queued renders, discards page, wipes disk, and serializes before new account writes")
+    func katexClearAllCachesFencesInFlightAndSerializesDiskTeardown() async throws {
+        let dir = Self.makeTempCacheDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var pages: [MockKaTeXRenderPage] = []
+        var firstRenderStartedCont: CheckedContinuation<Void, Never>?
+        var firstRenderPaused = false
+        let renderer = HCKaTeXRenderer(
+            cacheDirectory: dir,
+            makePage: {
+                let page = MockKaTeXRenderPage()
+                if pages.isEmpty {
+                    page.onRender = { _ in
+                        firstRenderPaused = true
+                        firstRenderStartedCont?.resume()
+                        firstRenderStartedCont = nil
+                    }
+                }
+                pages.append(page)
+                return page
+            },
+            observeMemoryWarnings: false
+        )
+
+        let accountAFormula = "\\text{secret-account-a} + \\frac{1}{2}"
+        let accountAQueued = "\\text{queued-account-a} + x^2"
+        let accountBFormula = "\\text{account-b} + \\sqrt{2}"
+
+        let renderStarted = Task<Void, Never> { @MainActor in
+            await withCheckedContinuation { cont in
+                if firstRenderPaused { cont.resume() } else { firstRenderStartedCont = cont }
+            }
+        }
+        let accountATask = Task {
+            try await renderer.render(latex: accountAFormula, isDisplay: false, fontSize: 17, isDark: false, scale: 2)
+        }
+        await renderStarted.value
+
+        var queuedContinuation: CheckedContinuation<Void, Never>?
+        var queuedObserved = false
+        renderer.onJobQueued = { normalized in
+            if normalized == accountAQueued {
+                queuedObserved = true
+                queuedContinuation?.resume()
+                queuedContinuation = nil
+            }
+        }
+        let queuedReady = Task<Void, Never> { @MainActor in
+            await withCheckedContinuation { cont in
+                if queuedObserved { cont.resume() } else { queuedContinuation = cont }
+            }
+        }
+        let queuedTask = Task {
+            try await renderer.render(latex: accountAQueued, isDisplay: false, fontSize: 17, isDark: false, scale: 2)
+        }
+        await queuedReady.value
+        renderer.onJobQueued = nil
+
+        // Account teardown while Account A is mid-render and another formula is queued.
+        renderer.clearAllCaches(clearDisk: true)
+        #expect(pages.count == 1)
+        #expect(pages[0].discardCalls == 1)
+
+        do {
+            _ = try await accountATask.value
+            Issue.record("In-flight Account A formula render must fail when page is discarded on teardown")
+        } catch let failure as HCKaTeXRenderer.Failure {
+            #expect(failure == .unavailable)
+        }
+        do {
+            _ = try await queuedTask.value
+            Issue.record("Queued Account A formula render must fail when cleared on teardown")
+        } catch let failure as HCKaTeXRenderer.Failure {
+            #expect(failure == .unavailable)
+        }
+        #expect(renderer.cachedFormula(latex: accountAFormula, isDisplay: false, fontSize: 17, isDark: false, scale: 2) == nil)
+        #expect(renderer.cachedFormula(latex: accountAQueued, isDisplay: false, fontSize: 17, isDark: false, scale: 2) == nil)
+
+        // Account B immediately renders and persists; serialized disk wipe must NOT clobber Account B's PNG.
+        let formulaB = try await renderer.render(latex: accountBFormula, isDisplay: false, fontSize: 17, isDark: false, scale: 2)
+        #expect(formulaB.logicalSize.width > 0)
+        await renderer.waitForPendingDiskWrites()
+
+        let keyA = HCKaTeXRenderer.cacheKey(latex: accountAFormula, isDisplay: false, fontSize: 17, isDark: false, scale: 2)
+        let keyB = HCKaTeXRenderer.cacheKey(latex: accountBFormula, isDisplay: false, fontSize: 17, isDark: false, scale: 2)
+        #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(keyA).png").path))
+        #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(keyB).png").path))
+    }
+
     // MARK: - 3. Coalescing, Cancellation, Timeout, Crash Recovery & Fallback
 
     @Test("Concurrent requests coalesce, streaming skips rendering, invalid LaTeX caches failure, and oversized input fails fast")
@@ -519,12 +609,21 @@ struct KaTeXMathRendererTests {
 
         let a = try Self.makeTestFormula(width: 93, height: 45, scale: 3.0, baselineFromBottom: 3.0)
         let b = try Self.makeTestFormula(width: 93, height: 45, scale: 3.0, baselineFromBottom: 6.0)
+        let c = try Self.makeTestFormula(width: 93, height: 45, scale: 3.0, baselineFromBottom: 0.0)
         _ = HCInlineFormulaBaselineRegistry.inlineImage(for: a, fontSize: 17)
         _ = HCInlineFormulaBaselineRegistry.inlineImage(for: b, fontSize: 17)
+        _ = HCInlineFormulaBaselineRegistry.inlineImage(for: c, fontSize: 17)
 
         #expect(HCInlineFormulaBaselineRegistry.shift(width: 93.0 / 3.0, height: 45.0 / 3.0) == 3.0)
         #expect(HCInlineFormulaBaselineRegistry.shift(width: 94.0 / 3.0, height: 45.0 / 3.0) == 6.0)
-        #expect(HCInlineFormulaBaselineRegistry.shift(width: 95.0 / 3.0, height: 45.0 / 3.0) == nil)
+        // Zero-baseline formula widens to avoid inheriting a same-size formula's positive shift
+        #expect(HCInlineFormulaBaselineRegistry.shift(width: 95.0 / 3.0, height: 45.0 / 3.0) == 0.0)
+        #expect(HCInlineFormulaBaselineRegistry.shift(width: 96.0 / 3.0, height: 45.0 / 3.0) == nil)
+
+        // Session teardown via HCMermaidRenderer.shared cascades to clear shared KaTeX baseline registry
+        HCMermaidRenderer.shared.clearAllCaches(clearDisk: false)
+        #expect(HCInlineFormulaBaselineRegistry.deepestRecordedShift == 0)
+        #expect(HCInlineFormulaBaselineRegistry.shift(width: 93.0 / 3.0, height: 45.0 / 3.0) == nil)
     }
 
     @Test("Bundled katex.min.js renders complex formulas, rejects invalid LaTeX & macro DoS, and neutralizes XSS via trust: false")
@@ -739,6 +838,16 @@ struct KaTeXMathRendererTests {
         #expect(!spoken.contains("\u{FFFC}"))
         #expect(spoken.contains("(a+b) / (c+d)"))
         #expect(spoken.contains("定理"))
+
+        // 6. A link wrapping an inline formula keeps readable VoiceOver title instead of \u{FFFC}
+        let linkedFormulaBlocks: [MarkdownBlock] = [
+            .paragraph(id: 1, text: "查看 [分式 $\\frac{a+b}{c+d}$](https://example.com/frac)"),
+        ]
+        let linkedAttr = HCNativeProseText.build(linkedFormulaBlocks, style: style, mathRenderer: renderer, displayScale: 2.0)
+        let linkedItems = HCNativeLinks.all(in: linkedAttr)
+        #expect(linkedItems.count == 1)
+        #expect(linkedItems.first?.title == "分式 (a+b) / (c+d)")
+        #expect(linkedItems.first?.title.contains("\u{FFFC}") == false)
     }
     #endif
 }

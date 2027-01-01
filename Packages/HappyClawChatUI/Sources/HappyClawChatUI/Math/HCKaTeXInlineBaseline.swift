@@ -66,24 +66,25 @@ public enum HCInlineFormulaBaselineRegistry {
 
     /// Registers `formula` for inline `Text(Image)` rendering and returns the SwiftUI `Image` whose
     /// size uniquely identifies its baseline shift and whose accessibility label carries `spokenLabel`.
+    /// Even zero-baseline formulas are registered so they never collide with an equal-size formula
+    /// that has a non-zero baseline shift.
     public nonisolated static func inlineImage(
         for formula: HCKaTeXRenderedFormula,
         fontSize: CGFloat,
         spokenLabel: String = ""
     ) -> Image {
-        let clampedShift = max(0, min(formula.baselineFromBottom, max(8, fontSize) * deepestShiftEm))
+        let rawShift = max(0, min(formula.baselineFromBottom, max(8, fontSize) * deepestShiftEm))
+        let clampedShift: CGFloat = rawShift > 0.05 ? rawShift : 0
         let scale = formula.scale > 0 ? formula.scale : 2.0
         var currentCG = formula.cgImage
-        if clampedShift > 0.05 {
-            for _ in 0 ..< 16 {
-                let logical = CGSize(width: CGFloat(currentCG.width) / scale, height: CGFloat(currentCG.height) / scale)
-                let key = SizeKey(logical)
-                if state.withLock({ $0.note(key, shift: clampedShift) }) {
-                    break
-                }
-                guard let wider = padRightByOnePixel(currentCG) else { break }
-                currentCG = wider
+        for _ in 0 ..< 16 {
+            let logical = CGSize(width: CGFloat(currentCG.width) / scale, height: CGFloat(currentCG.height) / scale)
+            let key = SizeKey(logical)
+            if state.withLock({ $0.note(key, shift: clampedShift) }) {
+                break
             }
+            guard let wider = padRightByOnePixel(currentCG) else { break }
+            currentCG = wider
         }
         let base: Image
         if spokenLabel.isEmpty {
@@ -103,9 +104,14 @@ public enum HCInlineFormulaBaselineRegistry {
         state.withLock { $0.deepest }
     }
 
+    /// Clears all recorded inline baseline shifts (called on account teardown and tests).
+    public nonisolated static func reset() {
+        state.withLock { $0 = ShiftTable() }
+    }
+
     /// Resets the shift registry (used by deterministic unit tests).
     public nonisolated static func resetForTests() {
-        state.withLock { $0 = ShiftTable() }
+        reset()
     }
 
     private nonisolated static func padRightByOnePixel(_ cg: CGImage) -> CGImage? {
@@ -244,14 +250,20 @@ public struct HCInlineMathProseText: View {
         )
         let displayedCachedCount = built.cachedCount
 
-        renderedTextView(built: built)
-            .onGeometryChange(for: CGFloat?.self) { proxy in
-                let w = HCMarkdownProseStyle.effectiveProseWidth(proposedWidth: proxy.size.width)
-                return (w.isFinite && w > 0) ? floor(w) : nil
-            } action: { newWidth in
-                guard newWidth != availableWidth else { return }
-                availableWidth = newWidth
-            }
+        VStack(alignment: .leading, spacing: 0) {
+            Color.clear
+                .frame(maxWidth: .infinity, minHeight: 0, maxHeight: 0)
+                .onGeometryChange(for: CGFloat?.self) { proxy in
+                    let w = HCMarkdownProseStyle.effectiveProseWidth(proposedWidth: proxy.size.width)
+                    return (w.isFinite && w > 0) ? floor(w) : nil
+                } action: { newWidth in
+                    guard newWidth != availableWidth else { return }
+                    availableWidth = newWidth
+                }
+                .accessibilityHidden(true)
+
+            renderedTextView(built: built)
+        }
             .task(id: fetchKey) {
                 guard fetchKey.active else { return }
                 let formulas = Self.extractUniqueInlineLatex(from: fetchKey.raw)
@@ -299,12 +311,34 @@ public struct HCInlineMathProseText: View {
         let text: Text
         let hasRenderedFormulaImage: Bool
         let pureAttributed: AttributedString?
+        let linkReferenceAttributed: AttributedString?
         let cachedCount: Int
     }
 
     @ViewBuilder
     private func renderedTextView(built: ComposedResult) -> some View {
         if built.hasRenderedFormulaImage {
+            #if canImport(UIKit)
+            if let ref = built.linkReferenceAttributed, let links = HCTextLinks(ref) {
+                if allowSelection {
+                    built.text
+                        .textRenderer(HCInlineFormulaBaselineRenderer())
+                        .modifier(HCLinkPressModifier(links: links))
+                        .textSelection(.enabled)
+                } else {
+                    built.text
+                        .textRenderer(HCInlineFormulaBaselineRenderer())
+                        .modifier(HCLinkPressModifier(links: links))
+                }
+            } else if allowSelection {
+                built.text
+                    .textRenderer(HCInlineFormulaBaselineRenderer())
+                    .textSelection(.enabled)
+            } else {
+                built.text
+                    .textRenderer(HCInlineFormulaBaselineRenderer())
+            }
+            #else
             if allowSelection {
                 built.text
                     .textRenderer(HCInlineFormulaBaselineRenderer())
@@ -313,6 +347,7 @@ public struct HCInlineMathProseText: View {
                 built.text
                     .textRenderer(HCInlineFormulaBaselineRenderer())
             }
+            #endif
         } else if let attributed = built.pureAttributed {
             #if canImport(UIKit)
             if let links = HCTextLinks(attributed) {
@@ -363,7 +398,13 @@ public struct HCInlineMathProseText: View {
                 palette: palette,
                 cacheResult: sealed
             )
-            return ComposedResult(text: Text(fallback), hasRenderedFormulaImage: false, pureAttributed: fallback, cachedCount: 0)
+            return ComposedResult(
+                text: Text(fallback),
+                hasRenderedFormulaImage: false,
+                pureAttributed: fallback,
+                linkReferenceAttributed: nil,
+                cachedCount: 0
+            )
         }
 
         let metrics = HCFormulaMetrics.resolve(
@@ -409,15 +450,19 @@ public struct HCInlineMathProseText: View {
                 text: Text(fallback),
                 hasRenderedFormulaImage: false,
                 pureAttributed: fallback,
+                linkReferenceAttributed: nil,
                 cachedCount: seenCachedLatex.count
             )
         }
 
         var parts: [Text] = []
+        var linkReference = AttributedString()
         var cursor = resolved.combined.startIndex
         for match in resolved.matches {
             if cursor < match.range.lowerBound {
-                parts.append(Text(AttributedString(resolved.combined[cursor ..< match.range.lowerBound])))
+                let slice = AttributedString(resolved.combined[cursor ..< match.range.lowerBound])
+                parts.append(Text(slice))
+                linkReference.append(slice)
             }
             let existing = resolved.combined[match.range].runs.first?.attributes ?? AttributeContainer()
             let formatted = resolved.masked.replacements[match.replacementIndex].formatted
@@ -429,6 +474,7 @@ public struct HCInlineMathProseText: View {
                     spokenLabel: formatted
                 )
                 parts.append(Text(img))
+                linkReference.append(AttributedString("\u{FFFC}"))
             } else {
                 let intent = existing.inlinePresentationIntent ?? []
                 var mathFont = intent.contains(.stronglyEmphasized) ? boldMathFont : regularMathFont
@@ -440,11 +486,14 @@ public struct HCInlineMathProseText: View {
                 run.baselineOffset = metrics.baselineOffset
                 run.tracking = 0
                 parts.append(Text(run))
+                linkReference.append(run)
             }
             cursor = match.range.upperBound
         }
         if cursor < resolved.combined.endIndex {
-            parts.append(Text(AttributedString(resolved.combined[cursor ..< resolved.combined.endIndex])))
+            let tail = AttributedString(resolved.combined[cursor ..< resolved.combined.endIndex])
+            parts.append(Text(tail))
+            linkReference.append(tail)
         }
 
         let joined = parts.reduce(Text(verbatim: "")) { $0 + $1 }
@@ -452,6 +501,7 @@ public struct HCInlineMathProseText: View {
             text: joined,
             hasRenderedFormulaImage: true,
             pureAttributed: nil,
+            linkReferenceAttributed: linkReference,
             cachedCount: seenCachedLatex.count
         )
     }

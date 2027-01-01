@@ -436,7 +436,8 @@ public enum HCNativeLinks {
             default: nil
             }
             guard let url else { return }
-            links.append(((text.string as NSString).substring(with: range), url))
+            let spoken = HCNativeProseMathSupport.accessibleText(for: text.attributedSubstring(from: range))
+            links.append((spoken, url))
         }
         return links
     }
@@ -763,7 +764,8 @@ public final class HCNativeProseHitTester {
         default: nil
         }
         guard let url else { return nil }
-        let words = (storage.string as NSString).substring(with: range).replacingOccurrences(of: "\u{2028}", with: " ")
+        let words = HCNativeProseMathSupport.accessibleText(for: storage.attributedSubstring(from: range))
+            .replacingOccurrences(of: "\n", with: " ")
         return Hit(url: url, words: words)
     }
 }

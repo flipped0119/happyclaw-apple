@@ -256,8 +256,11 @@ struct HCLaTeXExportBlockView: View {
             scale: scale
         ) {
             cached.swiftUIImage
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
                 .foregroundStyle(palette.textPrimary)
-                .frame(width: cached.logicalSize.width, height: cached.logicalSize.height)
+                .frame(maxWidth: cached.logicalSize.width, maxHeight: cached.logicalSize.height)
         } else {
             Text(HCLaTeXMathFormatter.format(latex)).hcFont(.body, weight: .regular, design: .serif)
         }

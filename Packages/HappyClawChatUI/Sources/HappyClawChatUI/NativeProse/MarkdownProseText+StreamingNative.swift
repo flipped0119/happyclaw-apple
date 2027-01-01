@@ -30,6 +30,7 @@ extension MarkdownProseText {
                         block: .blockquote(id: id, text: text),
                         allowSelection: allowSelection,
                         browserURL: browserURL,
+                        isStreaming: true,
                         foldPart: foldPart,
                         quoteDepth: quoteDepth
                     )
