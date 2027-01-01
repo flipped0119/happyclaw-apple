@@ -264,6 +264,10 @@ struct HCStreamPacerTests {
         #expect(HCStreamingInkRevealPolicy.shouldSettleImmediately(totalUTF16Length: 2_000, previousUTF16Length: 100))
         #expect(HCStreamingInkRevealPolicy.fadeTailRange(totalUTF16Length: 2_000, previousUTF16Length: 100, progress: 0.1) == nil)
 
+        // Oversized single paragraph (> maxAnimatedTotalUTF16) also settles immediately even for tiny deltas.
+        #expect(HCStreamingInkRevealPolicy.shouldSettleImmediately(totalUTF16Length: 5_000, previousUTF16Length: 4_995))
+        #expect(HCStreamingInkRevealPolicy.fadeTailRange(totalUTF16Length: 5_000, previousUTF16Length: 4_995, progress: 0.1) == nil)
+
         // Settled progress (1.0) returns nil.
         #expect(HCStreamingInkRevealPolicy.fadeTailRange(totalUTF16Length: 100, previousUTF16Length: 90, progress: 1.0) == nil)
     }

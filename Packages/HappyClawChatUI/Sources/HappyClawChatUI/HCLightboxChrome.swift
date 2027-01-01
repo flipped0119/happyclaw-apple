@@ -144,14 +144,23 @@ public struct HCLightboxGlassButtonModifier: ViewModifier {
 
     private func darkFallbackButton(_ content: Content) -> some View {
         content
-            .buttonStyle(.plain)
+            .buttonStyle(HCLightboxDarkCircleFallbackButtonStyle())
+            .environment(\.colorScheme, .dark)
+    }
+}
+
+/// Custom fallback button style for Reduce Transparency / pre-26 OS so the full 44×44 circular
+/// surface is part of the button's interactive hit area (never stuck on a 28pt inner icon).
+private struct HCLightboxDarkCircleFallbackButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
             .frame(minWidth: HCLightboxLayout.buttonSize, minHeight: HCLightboxLayout.buttonSize)
             .background(
                 Circle()
-                    .fill(Color(white: 0.14))
+                    .fill(Color(white: configuration.isPressed ? 0.24 : 0.14))
                     .overlay(Circle().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
             )
-            .environment(\.colorScheme, .dark)
+            .contentShape(Circle())
     }
 }
 

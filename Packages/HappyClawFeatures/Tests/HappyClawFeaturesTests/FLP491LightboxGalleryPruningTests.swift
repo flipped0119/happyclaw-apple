@@ -90,7 +90,7 @@ struct FLP491LightboxGalleryPruningTests {
         let collection = HCImageGalleryCollection(items: [item], initialIndex: 0)
         let model = ChatImageGalleryModel()
         model.seedNeighborPages(from: collection, around: 0, markdownStore: nil)
-        model.setTestStateForSharpening(
+        model.setPageStateForTesting(
             id: item.id,
             thumbnail: tinyThumbBitmap,
             full: nil,
@@ -103,7 +103,7 @@ struct FLP491LightboxGalleryPruningTests {
 
         // Original arrives (512x512, already within 2048px page cap): re-running sharpening must NOT
         // keep the old 64x64 thumbnail-derived sharpenedBitmap shadowing the 512x512 original.
-        model.setTestStateForSharpening(
+        model.setPageStateForTesting(
             id: item.id,
             thumbnail: tinyThumbBitmap,
             full: originalBitmap,

@@ -104,8 +104,7 @@ final class ChatImageGalleryModel {
         statesByID.removeAll()
     }
 
-    #if DEBUG
-    func setTestStateForSharpening(
+    func setPageStateForTesting(
         id: String,
         thumbnail: ChatBitmap?,
         full: ChatBitmap?,
@@ -117,7 +116,6 @@ final class ChatImageGalleryModel {
         state.fullData = fullData
         statesByID[id] = state
     }
-    #endif
 
     func releaseSharpenedBitmap(for itemID: String) {
         if statesByID[itemID]?.sharpenedBitmap != nil || statesByID[itemID]?.sharpenedSourceSignature != nil {

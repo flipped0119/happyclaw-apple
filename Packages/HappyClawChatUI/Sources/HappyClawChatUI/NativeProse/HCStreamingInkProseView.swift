@@ -8,6 +8,9 @@ public enum HCStreamingInkRevealPolicy {
     /// Oversized bursts (e.g. reconnect snapshots or >32KB batch jumps) settle immediately without
     /// per-frame attributed-string alpha animation so long replies stay cheap.
     public static let maxAnimatedDeltaUTF16: Int = 256
+    /// Maximum total block UTF-16 length eligible for per-frame ink fading: above this cap, copying
+    /// and redrawing the whole block at 60 Hz undermines long-text batching, so deltas settle immediately.
+    public static let maxAnimatedTotalUTF16: Int = 4_096
     /// Duration (seconds) for newly arrived ink to settle to full opacity after the last delta.
     public static let settleDuration: TimeInterval = 0.24
     /// Minimum alpha at the leading edge of freshly arrived characters.
@@ -25,7 +28,10 @@ public enum HCStreamingInkRevealPolicy {
         previousUTF16Length: Int
     ) -> Bool {
         let newlyAdded = totalUTF16Length - previousUTF16Length
-        return previousUTF16Length <= 0 || newlyAdded <= 0 || newlyAdded > maxAnimatedDeltaUTF16
+        return previousUTF16Length <= 0
+            || newlyAdded <= 0
+            || newlyAdded > maxAnimatedDeltaUTF16
+            || totalUTF16Length > maxAnimatedTotalUTF16
     }
 
     /// Computes the strictly bounded trailing character range (`<= tailCharacterSpan`) that should
