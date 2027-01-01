@@ -42,15 +42,31 @@ struct ChatMessageRow: View {
         ChatRowUIStateStore.binding(rowUI, scope: resolvedRowScope, part: "userBubble", fallback: $localUserBubbleExpanded)
     }
 
+    private var strippedMessageContent: String {
+        HCMessageImagePlaceholderStripper.displayContent(for: message)
+    }
+
+    private var bodyPresentation: BodyPresentation {
+        Self.bodyPresentation(
+            strippedMessageContent: strippedMessageContent,
+            attachments: message.attachments,
+            part: part
+        )
+    }
+
+    private var renderedBodyText: String { bodyPresentation.renderedBodyText }
+
     private var presentedText: String {
-        guard message.isWorkItemInputReport else { return message.content }
-        let body = HCWorkItemReportCardPolicy.extractMetadataAndBody(from: message.content).body
-        return body.contains { !$0.isWhitespace } ? body : message.content
+        let base = strippedMessageContent
+        guard message.isWorkItemInputReport else { return base }
+        let body = HCWorkItemReportCardPolicy.extractMetadataAndBody(from: base).body
+        return body.contains { !$0.isWhitespace } ? body : base
     }
 
     private var presentedMessage: ChatMessage {
-        guard message.isWorkItemInputReport else { return message }
-        return message.with { $0.content = presentedText }
+        let text = presentedText
+        guard text != message.content else { return message }
+        return message.with { $0.content = text }
     }
 
     private func request(_ kind: ChatRowAction.Kind) {
@@ -75,12 +91,8 @@ struct ChatMessageRow: View {
     private var showsHeader: Bool { part?.isFirst ?? true }
     /// The action strip goes on its last row only.
     private var showsFooter: Bool { part?.isLast ?? true }
-    /// Stops at the first visible character instead of copying a 20k-character reply to trim it.
-    private var hasText: Bool { message.content.contains { !$0.isWhitespace } }
     private var hasFileAttachments: Bool { message.attachments?.contains(where: \.isFile) == true }
-    private var hasVisibleText: Bool {
-        hasText && !WorkspaceFilePreviewLogic.isFilePlaceholderOnly(message.content, attachments: message.attachments)
-    }
+    private var hasVisibleText: Bool { bodyPresentation.hasVisibleMessageText }
     private var hasTraceAvailable: Bool {
         if let steps = message.steps, !steps.isEmpty {
             let visibleSteps = StreamingTurnRow.filteringWorkflowDuplicateTasks(
@@ -228,19 +240,19 @@ struct ChatMessageRow: View {
                     }
                 }
 
-                if hasVisibleText, let codeChunk = part?.part.code, let part {
-                    ChatCodeChunkView(messageId: message.id, content: message.content, chunk: codeChunk, code: part.text)
+                if bodyPresentation.showsCodeChunk, let codeChunk = part?.part.code {
+                    ChatCodeChunkView(messageId: message.id, content: strippedMessageContent, chunk: codeChunk, code: renderedBodyText)
                         .environment(\.hcNativeProseRow, true)
                         .contextMenu { messageActions }
                 }
-                if hasVisibleText, part?.part.code == nil {
+                if bodyPresentation.showsProseBody {
                     assistantProseView
                 }
                 // Subtle Claude/ChatGPT-style quiet action strip under settled assistant replies (44pt hit targets)
                 if hasVisibleText, showsFooter {
                         HStack(spacing: 0) {
                             Button {
-                                copyMessageText(message.content)
+                                copyMessageText(presentedText)
                                 withAnimation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion)) {
                                     copied = true
                                 }
@@ -371,10 +383,11 @@ struct ChatMessageRow: View {
                         MessageFileAttachmentsView(message: message, attachments: attachments, alignTrailing: true)
                     }
                     if hasVisibleText {
-                        let foldable = HCUserBubbleFoldPolicy.shouldFold(message.content)
+                        let userText = strippedMessageContent
+                        let foldable = HCUserBubbleFoldPolicy.shouldFold(userText)
                         let isUserBubbleExpanded = userBubbleExpanded.wrappedValue
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(message.content)
+                            Text(userText)
                                 .font(.body)
                                 .foregroundStyle(palette.textPrimary)
                                 .lineLimit(foldable && !isUserBubbleExpanded ? HCUserBubbleFoldPolicy.foldedLineLimit : nil)
@@ -389,7 +402,7 @@ struct ChatMessageRow: View {
                                     }
                                 } label: {
                                     HStack(spacing: 4) {
-                                        Text(isUserBubbleExpanded ? "收起" : "展开全部（\(message.content.count) 字）")
+                                        Text(isUserBubbleExpanded ? "收起" : "展开全部（\(userText.count) 字）")
                                             .font(.caption.weight(.semibold))
                                         Image(systemName: isUserBubbleExpanded ? "chevron.up" : "chevron.down")
                                             .hcScaledFont(size: 10, weight: .bold)
@@ -467,7 +480,7 @@ struct ChatMessageRow: View {
                 }
                 if hasVisibleText {
                     proseWithMenu(WorkItemReportCardView(
-                        content: message.content, chatJid: message.chatJid,
+                        content: strippedMessageContent, chatJid: message.chatJid,
                         rowKey: resolvedRowScope, browserURL: state.browserURL
                     ))
                 }
@@ -481,7 +494,7 @@ struct ChatMessageRow: View {
     }
 
     private var assistantProseView: some View {
-        let base = MarkdownProseText(content: part?.text ?? message.content, browserURL: state.browserURL, foldPart: part?.index)
+        let base = MarkdownProseText(content: renderedBodyText, browserURL: state.browserURL, foldPart: part?.index)
             .environment(\.markdownImageSessionKey, message.chatJid)
             .environment(\.hcNativeProseRow, true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -725,6 +738,40 @@ private extension View {
 #endif
 
 extension ChatMessageRow {
+    struct BodyPresentation: Equatable, Sendable {
+        let renderedBodyText: String
+        let hasVisibleMessageText: Bool
+        let showsCodeChunk: Bool
+        let showsProseBody: Bool
+    }
+
+    /// Resolves structural visibility for a message row or split part: code chunks always stay
+    /// visible (even when the first chunk is all blank lines, so its expand control remains reachable),
+    /// while prose parts require non-whitespace body content.
+    nonisolated static func bodyPresentation(
+        strippedMessageContent: String,
+        attachments: [MessageAttachment]?,
+        part: ChatMessageTextPart?
+    ) -> BodyPresentation {
+        let renderedBodyText = part?.text ?? strippedMessageContent
+        let isFilePlaceholderOnly = WorkspaceFilePreviewLogic.isFilePlaceholderOnly(
+            strippedMessageContent,
+            attachments: attachments
+        )
+        let hasVisibleMessageText = !isFilePlaceholderOnly
+            && strippedMessageContent.contains { !$0.isWhitespace }
+        let isCodeChunk = part?.part.code != nil
+        let showsCodeChunk = isCodeChunk && !isFilePlaceholderOnly
+        let showsProseBody = !isCodeChunk && !isFilePlaceholderOnly
+            && renderedBodyText.contains { !$0.isWhitespace }
+        return BodyPresentation(
+            renderedBodyText: renderedBodyText,
+            hasVisibleMessageText: hasVisibleMessageText,
+            showsCodeChunk: showsCodeChunk,
+            showsProseBody: showsProseBody
+        )
+    }
+
     /// How far a part row reaches up over the list's row gap: none for a reply's first row, to one
     /// block gap (10 pt) for a later part, all of it for a code chunk continuing its block.
     nonisolated static func partTopInset(_ part: ChatMessageTextPart?) -> CGFloat {

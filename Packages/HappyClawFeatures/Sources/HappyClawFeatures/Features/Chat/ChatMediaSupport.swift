@@ -100,37 +100,25 @@ struct MessageAttachmentsView: View {
         Button {
             openLightbox(index: attachmentIndex, item: item)
         } label: {
-            ZStack(alignment: .bottomTrailing) {
-                Group {
-                    if fixedSquare {
-                        AttachmentBitmapView(
-                            attachment: item, account: store.accountSession, store: store,
-                            chatJid: chatJid, messageId: messageId, attachmentIndex: attachmentIndex,
-                            contentMode: .fill
-                        )
-                            .frame(width: maxWidth, height: maxHeight)
-                            .clipped()
-                    } else {
-                        AttachmentBitmapView(
-                            attachment: item, account: store.accountSession, store: store,
-                            chatJid: chatJid, messageId: messageId, attachmentIndex: attachmentIndex,
-                            contentMode: .fit, maxWidth: maxWidth, maxHeight: maxHeight
-                        )
-                    }
-                }
-                .clipShape(shape)
-                .overlay(shape.strokeBorder(palette.border.opacity(0.75), lineWidth: 0.75))
-
-                if item.hasOriginal == true {
-                    Text("原图")
-                        .hcScaledFont(size: 9, weight: .semibold)
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(Color.black.opacity(0.55)))
-                        .padding(6)
+            Group {
+                if fixedSquare {
+                    AttachmentBitmapView(
+                        attachment: item, account: store.accountSession, store: store,
+                        chatJid: chatJid, messageId: messageId, attachmentIndex: attachmentIndex,
+                        contentMode: .fill
+                    )
+                        .frame(width: maxWidth, height: maxHeight)
+                        .clipped()
+                } else {
+                    AttachmentBitmapView(
+                        attachment: item, account: store.accountSession, store: store,
+                        chatJid: chatJid, messageId: messageId, attachmentIndex: attachmentIndex,
+                        contentMode: .fit, maxWidth: maxWidth, maxHeight: maxHeight
+                    )
                 }
             }
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(palette.border.opacity(0.75), lineWidth: 0.75))
             .frame(minWidth: 44, minHeight: 44, alignment: alignTrailing ? .trailing : .leading)
             .contentShape(.interaction, Rectangle())
         }

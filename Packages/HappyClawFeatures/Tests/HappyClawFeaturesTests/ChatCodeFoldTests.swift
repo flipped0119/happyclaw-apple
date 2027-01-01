@@ -241,4 +241,90 @@ struct ChatCodeFoldTests {
         pin.hold()
         #expect(stopped == 1)
     }
+
+    @Test("Split image messages strip placeholders before chunking, keeping code chunks intact and cleaning trailing prose")
+    func splitImageMessagePreservesCodePlaceholdersAndStripsTrailingPlaceholders() throws {
+        var codeLines = (0..<70).map { "    let line\($0) = \"payload-\($0)-" + String(repeating: "x", count: 40) + "\"" }
+        codeLines[0] = "[图片]"
+        codeLines[1] = "[图片: inside-code.png]"
+        let raw = "```swift\n" + codeLines.joined(separator: "\n") + "\n```\n\n结尾说明文字。\n[图片: trailing.png]"
+        let imageAttachment = MessageAttachment(type: "image", data: "iVBORw0KGgo=", mimeType: "image/png", name: "photo.png")
+        #expect(imageAttachment.isImage)
+        let msg = ChatMessage(
+            id: "img-code-split",
+            chatJid: "c",
+            sender: "s",
+            senderName: "S",
+            content: raw,
+            timestamp: "t",
+            isFromMe: true,
+            attachments: [imageAttachment]
+        )
+
+        let displayContent = ChatCollectionLayoutInput.displayContent(for: msg)
+        let parts = ChatCollectionLayoutInput.parts(for: msg)
+        #expect(parts.count >= 3)
+
+        let firstPart = ChatMessageTextPart(index: 0, parts: parts)
+        let firstCode = try #require(firstPart.part.code)
+        #expect(firstCode.isFirst)
+        let firstPresentation = ChatMessageRow.bodyPresentation(
+            strippedMessageContent: displayContent,
+            attachments: msg.attachments,
+            part: firstPart
+        )
+        #expect(firstPresentation.showsCodeChunk)
+        #expect(!firstPresentation.showsProseBody)
+        #expect(firstPresentation.renderedBodyText.contains("[图片]"))
+        #expect(firstPresentation.renderedBodyText.contains("[图片: inside-code.png]"))
+
+        let copiedBlock = try #require(HCAnswerParts.code(ofBlock: firstCode.block, in: parts))
+        #expect(copiedBlock.contains("[图片]"))
+        #expect(copiedBlock.contains("[图片: inside-code.png]"))
+
+        let lastPart = ChatMessageTextPart(index: parts.count - 1, parts: parts)
+        #expect(lastPart.part.code == nil)
+        #expect(lastPart.text.contains("结尾说明文字。"))
+        #expect(!lastPart.text.contains("[图片: trailing.png]"))
+    }
+
+    @Test("A long code block whose first 40 lines are blank keeps its first chunk row and expand control visible")
+    func blankFirstCodeChunkKeepsFoldEntryVisible() throws {
+        let blankLines = Array(repeating: "", count: 40)
+        let realLines = (40..<100).map { "    let item\($0) = computeValue(\($0)) // " + String(repeating: "代码说明", count: 8) }
+        let raw = "```swift\n" + (blankLines + realLines).joined(separator: "\n") + "\n```"
+        let msg = message("blank-head-code", raw)
+
+        let displayContent = ChatCollectionLayoutInput.displayContent(for: msg)
+        let parts = ChatCollectionLayoutInput.parts(for: msg)
+        #expect(parts.count >= 3)
+
+        let visibleCollapsed = ChatCollectionCodeFold.visibleParts(parts) { _, _ in false }
+        #expect(visibleCollapsed == [0])
+
+        let firstPart = ChatMessageTextPart(index: 0, parts: parts, lastVisible: visibleCollapsed.last)
+        let firstCode = try #require(firstPart.part.code)
+        #expect(firstCode.isFirst)
+        #expect(!firstPart.text.contains { !$0.isWhitespace })
+
+        let presentation = ChatMessageRow.bodyPresentation(
+            strippedMessageContent: displayContent,
+            attachments: msg.attachments,
+            part: firstPart
+        )
+        #expect(presentation.showsCodeChunk)
+        #expect(!presentation.showsProseBody)
+        #expect(presentation.hasVisibleMessageText)
+        #expect(ChatCodeChunkView.layout(firstCode, collapsed: true).bottomButton)
+
+        // Pure image placeholder without code chunks still hides prose and message actions.
+        let imageOnly = ChatMessageRow.bodyPresentation(
+            strippedMessageContent: "",
+            attachments: [MessageAttachment(type: "image", data: "iVBORw0KGgo=", mimeType: "image/png", name: "a.png")],
+            part: nil
+        )
+        #expect(!imageOnly.showsCodeChunk)
+        #expect(!imageOnly.showsProseBody)
+        #expect(!imageOnly.hasVisibleMessageText)
+    }
 }

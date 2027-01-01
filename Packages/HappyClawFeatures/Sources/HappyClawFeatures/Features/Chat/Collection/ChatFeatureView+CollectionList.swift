@@ -11,6 +11,13 @@ extension ChatFeatureView {
     /// identifier (`chat-message-scroll`), edge effects and keyboard dismissal.
     var collectionScrollSurface: some View {
         collectionMessageList(timeline: scene.activeMessages)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.safeAreaInsets.top
+            } action: { topInset in
+                if abs(collectionTopSafeAreaInset - topInset) > 0.5 {
+                    collectionTopSafeAreaInset = topInset
+                }
+            }
             .hcBottomSoftScrollEdge()
             .hcTopScrollEdgeBlur(isContentUnderBar: isContentUnderTopBar)
             .overlay(alignment: .bottom) { HCFooterFog(color: palette.canvas) }
@@ -72,10 +79,8 @@ extension ChatFeatureView {
             if rowKeyByMessageId[msg.id] == nil { rowKeyByMessageId[msg.id] = row.id }
             messageIdByRowKey[row.id] = msg.id
             messagesByRowKey[row.id] = msg
-            if ChatCollectionLayoutInput.splitsIntoParts(msg) {
-                let texts = HCAnswerParts.cached(id: msg.id, content: msg.content)
-                if texts.count > 1 { partsByRowKey[row.id] = texts }
-            }
+            let texts = ChatCollectionLayoutInput.parts(for: msg)
+            if !texts.isEmpty { partsByRowKey[row.id] = texts }
         }
         // Reading the fold flags here makes a fold re-render the list with the chunk rows added
         // or removed; each flag is observed on its own.
@@ -133,7 +138,8 @@ extension ChatFeatureView {
             foldRequest: ChatCollectionCodeFold.request(for: rowUI.lastFold, parts: partsByRowKey),
             rowKeyByMessageId: rowKeyByMessageId,
             messageIdByRowKey: messageIdByRowKey,
-            extraTopInset: 0
+            extraTopInset: 0,
+            minimumTopSafeAreaInset: collectionTopSafeAreaInset
         )
     }
 

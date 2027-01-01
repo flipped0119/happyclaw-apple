@@ -118,26 +118,47 @@ public struct ChatCollectionLayoutInput: Equatable {
         self.chatError = chatError
     }
 
+    /// The message body used for splitting, search, and rendering: strips redundant image
+    /// placeholders once on the full Markdown while code fences are intact.
+    public static func displayContent(for message: ChatMessage) -> String {
+        HCMessageImagePlaceholderStripper.displayContent(for: message)
+    }
+
+    /// The split parts for a single long settled reply, or `[]` when the message stays one row.
+    public static func parts(for message: ChatMessage) -> [HCAnswerPart] {
+        guard message.isFromMe, !message.isSystemMessage,
+              message.content.utf8.count >= HCAnswerParts.minimumBytes else { return [] }
+        let content = displayContent(for: message)
+        guard content.utf8.count >= HCAnswerParts.minimumBytes else { return [] }
+        let texts = HCAnswerParts.cached(id: message.id, content: content)
+        return texts.count > 1 ? texts : []
+    }
+
     /// Long settled replies drawn as several rows (`HCAnswerParts`): only the parts near the
     /// screen are laid out, instead of the whole document in one self-sizing pass.
     public static func answerParts(in timeline: some Collection<ChatMessage>) -> [String: [HCAnswerPart]] {
         var result: [String: [HCAnswerPart]] = [:]
-        for message in timeline where splitsIntoParts(message) {
-            let texts = HCAnswerParts.cached(id: message.id, content: message.content)
-            if texts.count > 1 { result[message.id] = texts }
+        for message in timeline {
+            let texts = parts(for: message)
+            if !texts.isEmpty { result[message.id] = texts }
         }
         return result
     }
 
     /// Whether `message` may be drawn as several rows (it still stays one when nothing can be cut).
     public static func splitsIntoParts(_ message: ChatMessage) -> Bool {
-        message.isFromMe && message.content.utf8.count >= HCAnswerParts.minimumBytes && !message.isSystemMessage
+        guard message.isFromMe, !message.isSystemMessage,
+              message.content.utf8.count >= HCAnswerParts.minimumBytes else { return false }
+        return displayContent(for: message).utf8.count >= HCAnswerParts.minimumBytes
     }
 
     /// The row part of `message` that holds the first match of the in-chat search `query`.
     public static func searchHitPart(in message: ChatMessage, query: String) -> Int {
-        guard splitsIntoParts(message) else { return 0 }
-        return HCAnswerParts.partIndex(ofMatch: query, in: message.content)
+        guard message.isFromMe, !message.isSystemMessage,
+              message.content.utf8.count >= HCAnswerParts.minimumBytes else { return 0 }
+        let content = displayContent(for: message)
+        guard content.utf8.count >= HCAnswerParts.minimumBytes else { return 0 }
+        return HCAnswerParts.partIndex(ofMatch: query, in: content)
     }
 
     /// Ordered, de-duplicated item ids. Diffable data sources throw on a duplicate identifier,

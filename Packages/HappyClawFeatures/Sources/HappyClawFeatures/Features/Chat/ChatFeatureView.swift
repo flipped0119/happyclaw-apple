@@ -68,6 +68,9 @@ struct ChatFeatureView: View {
     var compactFloating: HCCompactFloatingController { coordinators.compactFloating }
 
     @State var isContentUnderTopBar = false
+    /// Top safe-area clearance captured outside `ChatCollectionList`'s `.ignoresSafeArea(.container, edges: .top)`
+    /// so SwiftUI `.safeAreaBar(edge: .top)` insets never collapse to 0 inside `UICollectionView`.
+    @State var collectionTopSafeAreaInset: CGFloat = 0
     // macOS only (`macOnlyHeight`): iOS keeps these at 0 and must not read them.
     @State var chatColumnHeight: CGFloat = 0
     @State var composerHeight: CGFloat = 0
@@ -208,7 +211,7 @@ struct ChatFeatureView: View {
         // A hit in a long code block: open the block, so the line with the hit is shown (on iOS
         // a collapsed chunked block leaves out the chunk row that holds it).
         if let message, let key = ChatCollectionCodeFold.foldKey(
-            forSearch: query, messageId: message.id, content: message.content,
+            forSearch: query, messageId: message.id, content: ChatCollectionLayoutInput.displayContent(for: message),
             rowsSplit: surfaceEngine == .collectionView && ChatCollectionLayoutInput.splitsIntoParts(message)
         ) {
             let rowScope = ChatRowKeys.key(of: message.id, in: scene.activeMessages)

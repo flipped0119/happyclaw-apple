@@ -1,6 +1,22 @@
 import CoreGraphics
 import HappyClawCore
 
+/// Resolves the `contentInset.top` needed for `ChatCollectionList` so SwiftUI `.safeAreaBar(edge: .top)`
+/// combined with `.ignoresSafeArea(.container, edges: .top)` never zeroes out top safe-area clearance,
+/// while avoiding double-insetting whenever UIKit already propagated `safeAreaInsets.top`.
+public enum ChatCollectionTopInset {
+    public static func resolvedContentInsetTop(
+        extraTopInset: CGFloat,
+        minimumSafeAreaTop: CGFloat,
+        uiKitSafeAreaTop: CGFloat
+    ) -> CGFloat {
+        let clampedExtra = max(0, extraTopInset)
+        let clampedMinSafe = max(0, minimumSafeAreaTop)
+        let clampedUIKitSafe = max(0, uiKitSafeAreaTop)
+        return max(clampedExtra, max(0, clampedMinSafe - clampedUIKitSafe))
+    }
+}
+
 /// Scroll geometry of the collection-view chat list, in UIKit terms, and the offsets the engine
 /// scrolls to. Pure values so the math is tested without a collection view.
 ///
