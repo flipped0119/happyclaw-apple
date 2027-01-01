@@ -15,6 +15,7 @@ public struct HCNativeProseStyle: Equatable {
     public let secondary: UIColor
     public let accent: UIColor
     public let codeBackground: UIColor
+    public let isDark: Bool
     /// Everything that changes the layout (not the colours): part of the height cache key.
     public let layoutKey: String
     /// Combined reading scale (`body.pointSize / 17`) used to scale size-tuned tracking proportionally.
@@ -42,6 +43,7 @@ public struct HCNativeProseStyle: Equatable {
         secondary = UIColor(palette.textSecondary)
         accent = UIColor(palette.accent)
         codeBackground = UIColor(HCFormulaMetrics.inlineCodeBackgroundColor(for: palette))
+        isDark = palette.isDark
         textScale = max(0.5, body.pointSize / HCMarkdownProseStyle.Level.body.basePointSize)
         layoutKey = ([body, quote] + headings + [bullet, number]).map { "\($0.fontName)@\($0.pointSize)" }.joined(separator: ",")
     }
@@ -91,7 +93,16 @@ public enum HCNativeProseText {
         }
     }
 
-    public static func build(_ blocks: [MarkdownBlock], listDepths: [Int: Int] = [:], style: HCNativeProseStyle, cacheResult: Bool = true) -> NSAttributedString {
+    @MainActor
+    public static func build(
+        _ blocks: [MarkdownBlock],
+        listDepths: [Int: Int] = [:],
+        style: HCNativeProseStyle,
+        cacheResult: Bool = true,
+        mathRenderer: HCKaTeXRenderer? = nil,
+        displayScale: CGFloat = 2.0,
+        maxInlineAttachmentWidth: CGFloat? = nil
+    ) -> NSAttributedString {
         let out = NSMutableAttributedString()
         for (index, block) in blocks.enumerated() {
             let isLast = index == blocks.count - 1
@@ -102,21 +113,21 @@ public enum HCNativeProseText {
                 let topSpacing = HCMarkdownProseStyle.headingTopPadding(level: level)
                 let paragraph = paragraphStyle(lineSpacing: 0, before: topSpacing, isLast: isLast)
                 let tracking = HCMarkdownProseStyle.Level.heading(level).trackingPoints(textScale: style.textScale)
-                piece = inline(text, font: font, color: style.primary, paragraph: paragraph, style: style, tracking: tracking, cacheResult: cacheResult)
+                piece = inline(text, font: font, color: style.primary, paragraph: paragraph, style: style, tracking: tracking, cacheResult: cacheResult, mathRenderer: mathRenderer, displayScale: displayScale, maxInlineAttachmentWidth: maxInlineAttachmentWidth)
             case let .bullet(id, text):
                 let depth = listDepths[id] ?? 0
-                piece = hanging(marker: bulletMarker(depth: depth), markerFont: style.bullet, gap: 9, depth: depth, text: text, isLast: isLast, style: style, cacheResult: cacheResult)
+                piece = hanging(marker: bulletMarker(depth: depth), markerFont: style.bullet, gap: 9, depth: depth, text: text, isLast: isLast, style: style, cacheResult: cacheResult, mathRenderer: mathRenderer, displayScale: displayScale, maxInlineAttachmentWidth: maxInlineAttachmentWidth)
             case let .numbered(id, number, text):
                 let depth = listDepths[id] ?? 0
-                piece = hanging(marker: "\(number).", markerFont: style.number, gap: 8, depth: depth, text: text, isLast: isLast, style: style, cacheResult: cacheResult)
+                piece = hanging(marker: "\(number).", markerFont: style.number, gap: 8, depth: depth, text: text, isLast: isLast, style: style, cacheResult: cacheResult, mathRenderer: mathRenderer, displayScale: displayScale, maxInlineAttachmentWidth: maxInlineAttachmentWidth)
             case let .paragraph(_, text):
                 let paragraph = paragraphStyle(lineSpacing: bodyLineSpacing, before: 0, isLast: isLast)
                 let tracking = HCMarkdownProseStyle.Level.body.trackingPoints(textScale: style.textScale)
-                piece = inline(text, font: style.body, color: style.primary, paragraph: paragraph, style: style, tracking: tracking, cacheResult: cacheResult)
+                piece = inline(text, font: style.body, color: style.primary, paragraph: paragraph, style: style, tracking: tracking, cacheResult: cacheResult, mathRenderer: mathRenderer, displayScale: displayScale, maxInlineAttachmentWidth: maxInlineAttachmentWidth)
             case let .blockquote(_, text):
                 let paragraph = paragraphStyle(lineSpacing: 4, before: 0, isLast: isLast)
                 let tracking = HCMarkdownProseStyle.Level.quote.trackingPoints(textScale: style.textScale)
-                piece = inline(text, font: style.quote, color: style.secondary, paragraph: paragraph, style: style, tracking: tracking, cacheResult: cacheResult)
+                piece = inline(text, font: style.quote, color: style.secondary, paragraph: paragraph, style: style, tracking: tracking, cacheResult: cacheResult, mathRenderer: mathRenderer, displayScale: displayScale, maxInlineAttachmentWidth: maxInlineAttachmentWidth)
             default:
                 continue
             }
@@ -140,7 +151,8 @@ public enum HCNativeProseText {
         return paragraph
     }
 
-    private static func hanging(marker: String, markerFont: UIFont, gap: CGFloat, depth: Int, text: String, isLast: Bool, style: HCNativeProseStyle, cacheResult: Bool) -> NSAttributedString {
+    @MainActor
+    private static func hanging(marker: String, markerFont: UIFont, gap: CGFloat, depth: Int, text: String, isLast: Bool, style: HCNativeProseStyle, cacheResult: Bool, mathRenderer: HCKaTeXRenderer?, displayScale: CGFloat, maxInlineAttachmentWidth: CGFloat?) -> NSAttributedString {
         let leading: CGFloat = 2 + CGFloat(max(0, depth)) * 16
         let markerWidth = ceil((marker as NSString).size(withAttributes: [.font: markerFont]).width)
         let indent = leading + markerWidth + gap
@@ -153,13 +165,12 @@ public enum HCNativeProseText {
             .font: markerFont, .foregroundColor: style.secondary, .paragraphStyle: paragraph,
         ])
         let tracking = HCMarkdownProseStyle.Level.body.trackingPoints(textScale: style.textScale)
-        out.append(inline(text, font: style.body, color: style.primary, paragraph: paragraph, style: style, tracking: tracking, cacheResult: cacheResult))
+        let effectiveMaxWidth = maxInlineAttachmentWidth.map { max(60, $0 - indent) }
+        out.append(inline(text, font: style.body, color: style.primary, paragraph: paragraph, style: style, tracking: tracking, cacheResult: cacheResult, mathRenderer: mathRenderer, displayScale: displayScale, maxInlineAttachmentWidth: effectiveMaxWidth))
         return out
     }
 
-    /// Inline Markdown (bold, italic, `code`, strikethrough, links, and inline math) of one block.
-    /// Line breaks inside a block become line separators, so they keep the block's paragraph spacing.
-    /// Plain URLs outside inline code spans are also linked so unbracketed links stay tappable.
+    @MainActor
     public static func inline(
         _ raw: String,
         font: UIFont,
@@ -167,7 +178,10 @@ public enum HCNativeProseText {
         paragraph: NSParagraphStyle,
         style: HCNativeProseStyle,
         tracking: CGFloat = 0,
-        cacheResult: Bool = true
+        cacheResult: Bool = true,
+        mathRenderer: HCKaTeXRenderer? = nil,
+        displayScale: CGFloat = 2.0,
+        maxInlineAttachmentWidth: CGFloat? = nil
     ) -> NSAttributedString {
         if let initialMasked = HCFormulaMetrics.maskInlineMath(raw) {
             var masked = initialMasked
@@ -194,6 +208,7 @@ public enum HCNativeProseText {
             guard let matches = located, !matches.isEmpty else { return parsed }
             let baseMathFont = HCFormulaMetrics.inlineFormulaUIFont(matching: font)
             let baseline = HCFormulaMetrics.inlineFormulaBaselineOffset(for: font)
+            let formulaPointSize = HCNativeProseMathSupport.normalizedPointSize(font.pointSize)
             let rebuilt = NSMutableAttributedString()
             let totalLength = parsed.length
             var cursor = 0
@@ -206,16 +221,33 @@ public enum HCNativeProseText {
                     rebuilt.append(parsed.attributedSubstring(from: NSRange(location: cursor, length: nsRange.location - cursor)))
                 }
                 var attrs = parsed.attributes(at: nsRange.location, effectiveRange: nil)
-                var mathFont = baseMathFont
-                if let existingFont = attrs[.font] as? UIFont {
-                    let traits = existingFont.fontDescriptor.symbolicTraits.intersection([.traitBold, .traitItalic])
-                    if !traits.isEmpty { mathFont = baseMathFont.adding(traits) }
-                }
-                attrs[.font] = mathFont
-                attrs[.baselineOffset] = baseline
-                attrs[.kern] = 0
                 let formatted = masked.replacements[match.replacementIndex].formatted
-                rebuilt.append(NSAttributedString(string: lineSeparated(formatted), attributes: attrs))
+                let rawLatex = masked.rawLatex[match.replacementIndex]
+                if let mathRenderer,
+                   let formula = mathRenderer.cachedFormula(
+                       latex: rawLatex,
+                       isDisplay: false,
+                       fontSize: formulaPointSize,
+                       isDark: style.isDark,
+                       scale: displayScale
+                   ),
+                   let fitted = HCKaTeXInlineFitPolicy.fitted(formula, maxWidth: maxInlineAttachmentWidth) {
+                    rebuilt.append(HCNativeProseMathSupport.attachmentString(
+                        for: fitted,
+                        spokenFallback: formatted,
+                        attributes: attrs
+                    ))
+                } else {
+                    var mathFont = baseMathFont
+                    if let existingFont = attrs[.font] as? UIFont {
+                        let traits = existingFont.fontDescriptor.symbolicTraits.intersection([.traitBold, .traitItalic])
+                        if !traits.isEmpty { mathFont = baseMathFont.adding(traits) }
+                    }
+                    attrs[.font] = mathFont
+                    attrs[.baselineOffset] = baseline
+                    attrs[.kern] = 0
+                    rebuilt.append(NSAttributedString(string: lineSeparated(formatted), attributes: attrs))
+                }
                 cursor = nsRange.location + nsRange.length
             }
             if cursor < totalLength {
@@ -313,7 +345,7 @@ public enum HCNativeProseLayout {
         naturalSizes.removeAllObjects()
     }
 
-    public static func key(_ blocks: [MarkdownBlock], listDepths: [Int: Int] = [:], style: HCNativeProseStyle) -> String {
+    public static func key(_ blocks: [MarkdownBlock], listDepths: [Int: Int] = [:], style: HCNativeProseStyle, mathSignature: String = "") -> String {
         var hasher = Hasher()
         for block in blocks {
             hasher.combine(block.nativeTextFingerprint)
@@ -321,7 +353,7 @@ public enum HCNativeProseLayout {
                 hasher.combine(depth)
             }
         }
-        return "\(blocks.count)|\(hasher.finalize())|\(style.layoutKey)"
+        return "\(blocks.count)|\(hasher.finalize())|\(style.layoutKey)\(mathSignature)"
     }
 
     public static func height(of text: NSAttributedString, key: String, width: CGFloat) -> CGFloat {
@@ -404,7 +436,8 @@ public enum HCNativeLinks {
             default: nil
             }
             guard let url else { return }
-            links.append(((text.string as NSString).substring(with: range), url))
+            let spoken = HCNativeProseMathSupport.accessibleText(for: text.attributedSubstring(from: range))
+            links.append((spoken, url))
         }
         return links
     }
@@ -431,7 +464,7 @@ public final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate, UIC
             hitTester = nil
             hasInlineCode = HCNativeInlineCodeBackgroundRenderer.containsInlineCode(in: text)
             cachedInlinePills = nil
-            accessibilityLabel = text.string.replacingOccurrences(of: "\u{2028}", with: "\n")
+            accessibilityLabel = HCNativeProseMathSupport.accessibleText(for: text)
             links = HCNativeLinks.all(in: text)
             refreshAccessibilityActions()
             setNeedsDisplay()
@@ -731,67 +764,9 @@ public final class HCNativeProseHitTester {
         default: nil
         }
         guard let url else { return nil }
-        let words = (storage.string as NSString).substring(with: range).replacingOccurrences(of: "\u{2028}", with: " ")
+        let words = HCNativeProseMathSupport.accessibleText(for: storage.attributedSubstring(from: range))
+            .replacingOccurrences(of: "\n", with: " ")
         return Hit(url: url, words: words)
-    }
-}
-
-/// A run of Markdown text blocks drawn natively, sized from `HCNativeProseLayout`'s cache.
-public struct HCNativeProseBlocks: UIViewRepresentable {
-    @Environment(\.hcPalette) private var palette
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.openURL) private var openURL
-    @Environment(\.hcWorkspaceLinkRoot) private var workspaceRoot
-    @Environment(\.chatMessageContextMenuProvider) private var messageMenuProvider
-    public let blocks: [MarkdownBlock]
-    public var listDepths: [Int: Int] = [:]
-
-    public func makeUIView(context: Context) -> HCNativeProseUIView {
-        let view = HCNativeProseUIView()
-        view.setContentCompressionResistancePriority(.required, for: .vertical)
-        view.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        return view
-    }
-
-    public func updateUIView(_ view: HCNativeProseUIView, context: Context) {
-        view.text = resolved(context.coordinator).text
-        if case .heading = blocks.first { view.startsWithHeading = true } else { view.startsWithHeading = false }
-        view.workspaceRoot = workspaceRoot
-        view.messageMenuProvider = messageMenuProvider
-        let openURL = openURL
-        view.openLink = { url in openURL(url) }
-    }
-
-    public func sizeThatFits(_ proposal: ProposedViewSize, uiView: HCNativeProseUIView, context: Context) -> CGSize? {
-        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
-        let effectiveWidth = HCMarkdownProseStyle.effectiveProseWidth(proposedWidth: width)
-        let content = resolved(context.coordinator)
-        return CGSize(width: effectiveWidth, height: HCNativeProseLayout.height(of: content.text, key: content.key, width: effectiveWidth))
-    }
-
-    public func makeCoordinator() -> Coordinator { Coordinator() }
-
-    /// The attributed text, rebuilt only when the blocks, list depths, palette or text size change.
-    private func resolved(_ coordinator: Coordinator) -> (text: NSAttributedString, key: String) {
-        let style = HCNativeProseStyle.shared(palette, dynamicTypeSize: dynamicTypeSize)
-        if let cached = coordinator.cached, cached.blocks == blocks, cached.listDepths == listDepths, cached.style == style {
-            return (cached.text, cached.key)
-        }
-        let text = HCNativeProseText.build(blocks, listDepths: listDepths, style: style)
-        let key = HCNativeProseLayout.key(blocks, listDepths: listDepths, style: style)
-        coordinator.cached = .init(blocks: blocks, listDepths: listDepths, style: style, text: text, key: key)
-        return (text, key)
-    }
-
-    public final class Coordinator {
-        public struct Cached {
-            public let blocks: [MarkdownBlock]
-            public let listDepths: [Int: Int]
-            public let style: HCNativeProseStyle
-            public let text: NSAttributedString
-            public let key: String
-        }
-        public var cached: Cached?
     }
 }
 #endif

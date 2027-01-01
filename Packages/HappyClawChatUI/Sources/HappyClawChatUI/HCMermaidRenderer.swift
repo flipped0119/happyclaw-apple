@@ -357,6 +357,10 @@ public final class HCMermaidRenderer {
         }
 
         discardPage()
+        if self === Self.shared {
+            HCKaTeXRenderer.shared.clearAllCaches(clearDisk: clearDisk)
+            HCInlineFormulaBaselineRegistry.reset()
+        }
         if clearDisk, diskIOTail != nil || hasDiskCacheActivity || FileManager.default.fileExists(atPath: cacheDirectory.path) {
             hasDiskCacheActivity = false
             let dir = cacheDirectory
