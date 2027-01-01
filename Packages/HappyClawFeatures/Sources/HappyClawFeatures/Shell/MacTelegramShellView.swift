@@ -76,7 +76,7 @@ struct MacTelegramShellView: View {
             VStack(spacing: 0) {
                 MacSidebarHeaderView(
                     activeTab: activeTab,
-                    searchText: searchText(for: activeTab),
+                    workspaces: store.workspaces,
                     feedScope: $activeFeedScope,
                     directoryMode: $showWorkspaceDirectoryMode,
                     onNewSession: {
@@ -99,6 +99,12 @@ struct MacTelegramShellView: View {
                 .transition(.opacity)
                 .animation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion), value: activeTab)
             }
+            // Native macOS sidebar search field (Tahoe vibrancy, focus ring & Esc clear).
+            .searchable(
+                text: searchText(for: activeTab),
+                placement: .sidebar,
+                prompt: MacSidebarHeaderView.searchPrompt(for: activeTab)
+            )
             // No tint: the split view's own sidebar material shows, as in Mail and NetNewsWire.
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 MacSidebarSectionBar(activeTab: activeTab, hasRunningSession: hasAnyRunningSession)
@@ -309,51 +315,49 @@ struct MacTelegramShellView: View {
         let isSelected = scene.selectedWorkspaceJid == workspace.jid && scene.selectedSessionId == session.id
         let isStopping = store.isSessionStopping(workspaceJid: workspace.jid, sessionId: session.id)
         let draft = store.draftText(for: workspace.jid, sessionId: session.id)
-        return HCTelegramSelectableRow(isSelected: isSelected, cornerRadius: 10) {
-            scene.openSessionFromUserAction(workspaceJid: workspace.jid, sessionId: session.id)
-        } content: {
-            HStack(spacing: 9) {
-                if isStopping {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .frame(width: 14)
-                } else if isRunningOrStopping {
-                    HCLivePulseDot(color: palette.success, size: 7)
-                } else {
-                    Image(systemName: session.isPinned ? "pin.fill" : (isSelected ? "bubble.left.fill" : "bubble.left"))
-                        .font(.caption)
-                        .foregroundStyle(session.isPinned ? .orange : (isSelected ? palette.accent : palette.textMuted))
-                        .frame(width: 14)
-                }
+        let sessionKey = SessionAddress.runtimeJid(workspaceJid: workspace.jid, sessionId: session.id)
+        return HStack(spacing: 9) {
+            if isStopping {
+                ProgressView()
+                    .controlSize(.mini)
+                    .frame(width: 14)
+            } else if isRunningOrStopping {
+                HCLivePulseDot(color: palette.success, size: 7)
+            } else {
+                Image(systemName: session.isPinned ? "pin.fill" : (isSelected ? "bubble.left.fill" : "bubble.left"))
+                    .font(.caption)
+                    .foregroundStyle(session.isPinned ? .orange : (isSelected ? palette.accent : .secondary))
+                    .frame(width: 14)
+            }
 
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 4) {
-                        Text(session.name)
-                            .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                            .foregroundStyle(palette.textPrimary)
-                            .lineLimit(1)
-                        HCLinkedImBadge(groups: session.linkedImGroups)
-                        Spacer(minLength: 4)
-                        if let rel = HCRelativeTimeFormatter.string(from: session.lastActiveAt ?? session.createdAt) {
-                            Text(rel)
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(palette.textMuted)
-                        }
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Text(session.name)
+                        .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                        .lineLimit(1)
+                    HCLinkedImBadge(groups: session.linkedImGroups)
+                    Spacer(minLength: 4)
+                    if let rel = HCRelativeTimeFormatter.string(from: session.lastActiveAt ?? session.createdAt) {
+                        Text(rel)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
                     }
-                    if let draft {
-                        Text("[草稿] \(draft)")
-                            .font(.caption2)
-                            .foregroundStyle(palette.accent)
-                            .lineLimit(1)
-                    } else if let preview = session.lastMessagePreview, !preview.isEmpty {
-                        Text(InlineMarkdown.plainPreview(preview))
-                            .font(.caption2)
-                            .foregroundStyle(palette.textSecondary)
-                            .lineLimit(1)
-                    }
+                }
+                if let draft {
+                    Text("[草稿] \(draft)")
+                        .font(.caption2)
+                        .foregroundStyle(palette.accent)
+                        .lineLimit(1)
+                } else if let preview = session.lastMessagePreview, !preview.isEmpty {
+                    Text(InlineMarkdown.plainPreview(preview))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
         }
+        .padding(.vertical, 2)
+        .tag(sessionKey)
         .contextMenu {
             if isRunningOrStopping {
                 Button {
@@ -419,43 +423,54 @@ struct MacTelegramShellView: View {
         return filteredAgents.first
     }
 
+    private var agentSelection: Binding<String?> {
+        Binding(
+            get: { resolvedSelectedAgent?.id },
+            set: { newId in
+                if let newId { selectedAgentId = newId }
+            }
+        )
+    }
+
     private var macAgentsSidebarList: some View {
-        ScrollView {
-            LazyVStack(spacing: 4) {
-                AgentDirectoryErrorRow(directory: agentAccount?.agentDirectory)
-                if agentAccount?.canManageAgentProfiles == true {
-                    OpenInWebButton(title: "新建智能体", route: .newAgent, systemImage: "plus")
-                }
-                ForEach(filteredAgents) { profile in
-                    let isSelected = resolvedSelectedAgent?.id == profile.id
-                    HCTelegramSelectableRow(isSelected: isSelected) {
-                        selectedAgentId = profile.id
-                    } content: {
-                        HStack(spacing: 10) {
-                            if !profile.isBuiltIn, let emoji = profile.avatarEmoji, !emoji.isEmpty {
-                                Text(emoji)
-                                    .font(.title3)
-                                    .frame(width: 32, height: 32)
-                                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.accentSoft))
-                            } else {
-                                HCBrandMark(size: 32)
-                            }
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(profile.name)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(palette.textPrimary)
-                                    .lineLimit(1)
-                                Text(profile.modelSummary ?? "默认模型")
-                                    .font(.caption2)
-                                    .foregroundStyle(palette.textMuted)
-                                    .lineLimit(1)
-                            }
-                        }
+        List(selection: agentSelection) {
+            if agentAccount?.agentDirectory.errorMessage != nil || agentAccount?.canManageAgentProfiles == true {
+                Section {
+                    AgentDirectoryErrorRow(directory: agentAccount?.agentDirectory)
+                    if agentAccount?.canManageAgentProfiles == true {
+                        OpenInWebButton(title: "新建智能体", route: .newAgent, systemImage: "plus")
                     }
                 }
             }
-            .padding(8)
+
+            Section("智能体（\(filteredAgents.count)）") {
+                ForEach(filteredAgents) { profile in
+                    HStack(spacing: 10) {
+                        if !profile.isBuiltIn, let emoji = profile.avatarEmoji, !emoji.isEmpty {
+                            Text(emoji)
+                                .font(.title3)
+                                .frame(width: 28, height: 28)
+                                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(palette.accentSoft))
+                        } else {
+                            HCBrandMark(size: 28)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(profile.name)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                            Text(profile.modelSummary ?? "默认模型")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                    .tag(profile.id)
+                }
+            }
         }
+        .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
         .task(id: agentAccount?.id) {
             await agentAccount?.loadAgentProfiles()
         }
@@ -480,24 +495,34 @@ struct MacTelegramShellView: View {
         return filteredAutomations.first
     }
 
-    private var macAutomationsSidebarList: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 6) {
-                OpenInWebButton(title: "新建定时自动化", route: .automations, systemImage: "plus")
-                let ledger = scene.accountSession?.automationsStore
-                AutomationErrorRows(messages: [ledger?.overviewError, ledger?.actionError].compactMap { $0 })
-                Text("定时自动化（\(filteredAutomations.count)）")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.textMuted)
-                    .padding(.horizontal, 10)
-                    .padding(.top, 6)
+    private var automationSelection: Binding<String?> {
+        Binding(
+            get: { resolvedSelectedAutomation?.id },
+            set: { newId in
+                if let newId { selectedAutomationId = newId }
+            }
+        )
+    }
 
+    private var macAutomationsSidebarList: some View {
+        let ledger = scene.accountSession?.automationsStore
+        let errorMessages = [ledger?.overviewError, ledger?.actionError].compactMap { $0 }
+        return List(selection: automationSelection) {
+            Section {
+                OpenInWebButton(title: "新建定时自动化", route: .automations, systemImage: "plus")
+                if !errorMessages.isEmpty {
+                    AutomationErrorRows(messages: errorMessages)
+                }
+            }
+
+            Section("定时自动化（\(filteredAutomations.count)）") {
                 ForEach(filteredAutomations) { item in
                     macAutomationRow(item)
                 }
             }
-            .padding(8)
         }
+        .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
         .task(id: scene.accountSession?.id) { await scene.accountSession?.loadAutomations() }
         .confirmationDialog(
             "确认立即运行自动化「\(automationPendingRun?.name ?? "")」？",
@@ -522,27 +547,24 @@ struct MacTelegramShellView: View {
     private func macAutomationRow(_ item: AutomationItem) -> some View {
         let isSelected = resolvedSelectedAutomation?.id == item.id
         let scheduleSubtitle: String = item.schedule?.displaySummary ?? item.status
-        return HCTelegramSelectableRow(isSelected: isSelected) {
-            selectedAutomationId = item.id
-        } content: {
-            HStack(spacing: 9) {
-                HCTelegramSettingsIcon(
-                    systemName: item.isActive ? "bolt.badge.clock.fill" : "pause.circle.fill",
-                    color: item.isActive ? palette.success : palette.textMuted,
-                    size: 26
-                )
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.name)
-                        .font(.subheadline.weight(isSelected ? .semibold : .medium))
-                        .foregroundStyle(palette.textPrimary)
-                        .lineLimit(1)
-                    Text(scheduleSubtitle)
-                        .font(.caption2)
-                        .foregroundStyle(palette.textMuted)
-                        .lineLimit(1)
-                }
+        return HStack(spacing: 9) {
+            HCTelegramSettingsIcon(
+                systemName: item.isActive ? "bolt.badge.clock.fill" : "pause.circle.fill",
+                color: item.isActive ? palette.success : palette.textMuted,
+                size: 24
+            )
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.name)
+                    .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                    .lineLimit(1)
+                Text(scheduleSubtitle)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
         }
+        .padding(.vertical, 2)
+        .tag(item.id)
         .contextMenu {
             Button {
                 automationPendingRun = item

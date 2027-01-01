@@ -249,20 +249,22 @@ struct ChatFeatureView: View {
     }
 
     func requestSearchJump(to messageId: String) {
-        // A long reply is several rows on iOS: aim at the one with the hit, not the reply's head.
+        // A long reply is split into several rows on both the iOS collection view and Mac table:
+        // aim at the part row holding the hit, not only the reply's head.
         let query = inChatSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let message = scene.activeMessages.first { $0.id == messageId }
         let hitPart = message.map { ChatCollectionLayoutInput.searchHitPart(in: $0, query: query) } ?? 0
-        // A hit in a long code block: open the block, so the line with the hit is shown (on iOS
-        // a collapsed chunked block leaves out the chunk row that holds it).
+        // A hit in a long code block: open the block, so the line with the hit is shown (a
+        // collapsed chunked block leaves out the chunk row that holds it).
         if let message, let key = ChatCollectionCodeFold.foldKey(
             forSearch: query, messageId: message.id, content: ChatCollectionLayoutInput.displayContent(for: message),
-            rowsSplit: surfaceEngine == .collectionView && ChatCollectionLayoutInput.splitsIntoParts(message)
+            rowsSplit: (surfaceEngine == .collectionView || surfaceEngine == .table) && ChatCollectionLayoutInput.splitsIntoParts(message)
         ) {
             let rowScope = ChatRowKeys.key(of: message.id, in: scene.activeMessages)
             rowUIState.setCode(ChatRowUIStateStore.key(scope: rowScope, part: key), true)
         }
         collectionViewport.focusPart(hitPart, ofMessage: messageId)
+        tableViewport.focusPart(hitPart, ofMessage: messageId)
         updateRenderWindow({ $0.include(messageId, in: scene.activeMessages, sessionKey: scene.activeSessionKey) }) {
             scroll.perform(.searchJump(messageId: messageId))
         }

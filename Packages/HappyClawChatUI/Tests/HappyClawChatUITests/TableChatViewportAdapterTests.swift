@@ -53,7 +53,7 @@ private final class FakeTableHost: ChatTableViewportHost {
         switch target {
         case .bottom:
             originY = geometry.bottomOriginY
-        case let .row(id, anchor):
+        case let .row(id, anchor), let .part(id, _, anchor):
             guard let minY = minY(of: id), let row = rows.first(where: { $0.id == id }) else { return false }
             originY = geometry.originY(forRowMinY: minY, maxY: minY + row.height, anchor: anchor)
         }

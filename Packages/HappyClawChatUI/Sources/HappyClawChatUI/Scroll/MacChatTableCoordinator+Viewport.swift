@@ -13,16 +13,31 @@ extension MacChatTableCoordinator: ChatTableViewportHost {
         guard let tableView, let scrollView, !rows.isEmpty else { return nil }
         let bounds = scrollView.contentView.bounds
         let insets = scrollView.contentInsets
+        let rawContentHeight = tableView.rect(ofRow: rows.count - 1).maxY
+        let tailInset = bottomSpacerIndex != nil ? appliedTailRoomInset : 0
         var geometry = ChatTableGeometry(
             originY: bounds.minY,
             boundsHeight: bounds.height,
             topInset: insets.top,
-            bottomInset: insets.bottom,
-            contentHeight: tableView.rect(ofRow: rows.count - 1).maxY
+            bottomInset: insets.bottom + tailInset,
+            contentHeight: max(0, rawContentHeight - tailInset)
         )
+        // Union split `.messagePart` rows sharing the same `messageId` into one visible frame,
+        // preserving first-seen order so `TableChatViewportAdapter` matches iOS `ChatCollectionMessageFrames`.
+        var seenIndexByMsgId: [String: Int] = [:]
         for (index, rect) in rowRects(in: geometry) {
             guard let msgId = rows[index].messageId else { continue }
-            geometry.visibleMessageRows.append(ChatTableGeometry.Row(id: msgId, minY: rect.minY, maxY: rect.maxY))
+            if let existingIdx = seenIndexByMsgId[msgId] {
+                let existing = geometry.visibleMessageRows[existingIdx]
+                geometry.visibleMessageRows[existingIdx] = ChatTableGeometry.Row(
+                    id: msgId,
+                    minY: min(existing.minY, rect.minY),
+                    maxY: max(existing.maxY, rect.maxY)
+                )
+            } else {
+                seenIndexByMsgId[msgId] = geometry.visibleMessageRows.count
+                geometry.visibleMessageRows.append(ChatTableGeometry.Row(id: msgId, minY: rect.minY, maxY: rect.maxY))
+            }
         }
         return geometry
     }
@@ -71,10 +86,54 @@ extension MacChatTableCoordinator: ChatTableViewportHost {
 
     /// Runs a change to rows or heights and keeps what the reader sees in place.
     public func preservingViewport(removedIds: Set<String> = [], resizedIds: Set<String> = [], _ change: () -> Void) {
-        let anchor = captureAnchor(removedIds: removedIds, resizedIds: resizedIds)
+        let anchor = resizeAnchor.activeTarget(at: now(), removedIds: removedIds).map(viewportAnchor(from:))
+            ?? captureAnchor(removedIds: removedIds, resizedIds: resizedIds)
         change()
         tableView?.tile()
         restore(anchor)
+    }
+
+    // MARK: - Resize Anchor Stabilization (1.5s)
+
+    public func viewportAnchor(from target: HCResizeAnchor.Target) -> ChatTableViewportAnchor {
+        switch target {
+        case let .bottom(distance):
+            return .bottom(distance: distance)
+        case let .row(id, offsetFromTop):
+            return .row(id: id, offsetFromTop: offsetFromTop)
+        }
+    }
+
+    public func captureResizeAnchorTarget() -> HCResizeAnchor.Target? {
+        let anchor = lastAnchor != .none ? lastAnchor : captureAnchor()
+        switch anchor {
+        case let .bottom(distance):
+            return .bottom(distance: distance)
+        case let .row(id, offsetFromTop):
+            return .row(id: id, offsetFromTop: offsetFromTop)
+        case .none:
+            return nil
+        }
+    }
+
+    public func scheduleResizeAnchorExpiry() {
+        resizeAnchorExpiryTask?.cancel()
+        let duration = resizeAnchor.windowDuration
+        let clock = clock
+        resizeAnchorExpiryTask = Task { @MainActor [weak self] in
+            try? await clock.sleep(for: .seconds(duration))
+            guard !Task.isCancelled, let self else { return }
+            self.resizeAnchorExpiryTask = nil
+            if self.resizeAnchor.expireNow() {
+                self.viewportDidChange()
+            }
+        }
+    }
+
+    public func cancelResizeAnchor() {
+        resizeAnchorExpiryTask?.cancel()
+        resizeAnchorExpiryTask = nil
+        resizeAnchor.cancel()
     }
 
     /// AppKit adjusts the toolbar inset on its own (window layout, toolbar shown or hidden):
@@ -84,7 +143,8 @@ extension MacChatTableCoordinator: ChatTableViewportHost {
         let inset = scrollView.contentInsets.top
         guard abs(inset - lastTopInset) >= 0.5 else { return }
         lastTopInset = inset
-        restore(lastAnchor)
+        let anchor = resizeAnchor.activeTarget(at: now()).map(viewportAnchor(from:)) ?? lastAnchor
+        restore(anchor)
     }
 
     // MARK: - Commands
@@ -92,6 +152,8 @@ extension MacChatTableCoordinator: ChatTableViewportHost {
     public func scroll(to target: ChatTableScrollTarget, animated: Bool) -> Bool {
         guard let tableView, let scrollView, !rows.isEmpty, heights.width > 0,
               scrollView.contentView.bounds.height > 0 else { return false }
+        cancelResizeAnchor()
+        pendingLiveTurnEndBaseline = nil
         switch target {
         case .bottom:
             measureTail()
@@ -100,6 +162,16 @@ extension MacChatTableCoordinator: ChatTableViewportHost {
             setOrigin(geometry.bottomOriginY, animated: animated)
         case let .row(id, anchor):
             guard let index = indexById[id] ?? indexByMessageId[id] else { return false }
+            let targetRange = rowIndexRange(forRowOrMessageId: id, startingAt: index)
+            let measureAnchorIndex = anchor == .bottom ? targetRange.upperBound : targetRange.lowerBound
+            measureAround(measureAnchorIndex, anchor: anchor)
+            tableView.tile()
+            guard let geometry = tableGeometry else { return false }
+            let firstRect = tableView.rect(ofRow: targetRange.lowerBound)
+            let lastRect = tableView.rect(ofRow: targetRange.upperBound)
+            setOrigin(geometry.originY(forRowMinY: firstRect.minY, maxY: lastRect.maxY, anchor: anchor), animated: animated)
+        case let .part(id, partIndex, anchor):
+            guard let index = rowIndex(forMessage: id, part: partIndex) else { return false }
             measureAround(index, anchor: anchor)
             tableView.tile()
             guard let geometry = tableGeometry else { return false }
@@ -108,6 +180,37 @@ extension MacChatTableCoordinator: ChatTableViewportHost {
         }
         viewportDidChange()
         return true
+    }
+
+    private func rowIndex(forMessage id: String, part partIndex: Int) -> Int? {
+        if let exact = rows.firstIndex(where: { row in
+            guard case let .messagePart(message, _, part, rowKey, _) = row.kind else { return false }
+            return (message.id == id || rowKey == id) && part.index == partIndex
+        }) {
+            return exact
+        }
+        // If this message is already split into `.messagePart` rows, the requested part (such as a
+        // code chunk currently expanding after a search jump) has not mounted yet: return `nil` so
+        // `TableChatViewportAdapter` retains it as pending and retries in `hostDidUpdate()`.
+        let hasSplitRows = rows.contains { row in
+            guard case let .messagePart(message, _, _, rowKey, _) = row.kind else { return false }
+            return message.id == id || rowKey == id
+        }
+        if hasSplitRows { return nil }
+        return indexById[id] ?? indexByMessageId[id]
+    }
+
+    private func rowIndexRange(forRowOrMessageId id: String, startingAt index: Int) -> ClosedRange<Int> {
+        // Explicit part row id stays pinned to that specific row; a message id spans all its parts.
+        if indexById[id] != nil, case .messagePart = rows[index].kind, rows[index].messageId != id {
+            return index...index
+        }
+        guard let msgId = rows[index].messageId else { return index...index }
+        var last = index
+        while last + 1 < rows.count, rows[last + 1].messageId == msgId {
+            last += 1
+        }
+        return index...last
     }
 
     public func reloadSurface() {
@@ -207,9 +310,18 @@ extension MacChatTableCoordinator: ChatTableViewportHost {
 
     @objc public func clipFrameDidChange() {
         guard let tableView, let scrollView else { return }
-        let anchor = lastAnchor
         lastTopInset = scrollView.contentInsets.top
         let width = scrollView.contentView.bounds.width
+        let timestamp = now()
+        // Always track width so the initial layout seeds `resizeAnchor.lastWidth` even before rows
+        // arrive; when `rows` is empty, `capture` returns `nil` so no stabilization window opens.
+        if resizeAnchor.noteWidth(width, at: timestamp, capture: {
+            self.rows.isEmpty ? nil : self.captureResizeAnchorTarget()
+        }) {
+            pendingLiveTurnEndBaseline = nil
+            scheduleResizeAnchorExpiry()
+        }
+        let anchor = resizeAnchor.activeTarget(at: timestamp).map(viewportAnchor(from:)) ?? lastAnchor
         if abs(tableView.frame.width - width) >= 0.5 {
             tableView.setFrameSize(NSSize(width: width, height: tableView.frame.height))
             tableView.sizeLastColumnToFit()
@@ -238,8 +350,13 @@ extension MacChatTableCoordinator: ChatTableViewportHost {
 
     public func handlePhaseInput(_ input: ChatTableScrollPhaseTracker.Input) {
         if let change = phaseTracker.handle(input) {
+            if change.new == .interacting {
+                cancelResizeAnchor()
+                pendingLiveTurnEndBaseline = nil
+            }
             scrollEvents.phaseChanged(old: change.old, new: change.new)
             if change.new == .idle {
+                viewportDidChange()
                 scheduleMeasurePass()
                 schedulePrefetch()
             }
@@ -257,11 +374,36 @@ extension MacChatTableCoordinator: ChatTableViewportHost {
         }
     }
 
-    /// Records where the reader is and tells the chat view what changed (top bar, bottom bucket)
-    /// on the next run-loop turn (`ChatScrollEventRelay`).
+    /// Records where the reader is and tells the chat view what changed (top bar, bottom bucket,
+    /// >100pt streaming glance threshold) on the next run-loop turn (`ChatScrollEventRelay`).
     public func viewportDidChange() {
-        guard let geometry = tableGeometry else { return }
-        lastAnchor = captureAnchor()
+        guard var geometry = tableGeometry else { return }
+        let timestamp = now()
+        _ = resizeAnchor.expireIfNeeded(at: timestamp)
+        if tailRoom.reservedBottomInset > 0 {
+            let before = tailRoom.reservedBottomInset
+            tailRoom.releaseIfScrolledAway(
+                isFollowing: followsBottom,
+                isUserDraggingOrDecelerating: phaseTracker.phase != .idle,
+                distanceFromBottom: geometry.distanceFromBottom
+            )
+            if abs(tailRoom.reservedBottomInset - before) > ChatStreamTailRoom.epsilon,
+               syncBottomSpacerHeight(),
+               let updated = tableGeometry {
+                geometry = updated
+            }
+        }
+        if !resizeAnchor.isStabilizing(at: timestamp) {
+            lastAnchor = captureAnchor()
+        }
+        guard !resizeAnchor.shouldSuppressBucketReport(at: timestamp) else { return }
+        let beyondStreamingGlance = geometry.distanceFromBottom >= HCChatScrollRecoveryPolicy.streamingGlanceThreshold
+        if beyondStreamingGlance != reportedBeyondStreamingGlance {
+            reportedBeyondStreamingGlance = beyondStreamingGlance
+            if beyondStreamingGlance {
+                scrollEvents.streamingGlanceThresholdCrossed()
+            }
+        }
         let sample = ScrollSample(geometry)
         guard sample != lastSample else { return }
         lastSample = sample

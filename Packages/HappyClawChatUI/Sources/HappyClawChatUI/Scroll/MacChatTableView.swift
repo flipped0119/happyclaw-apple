@@ -24,6 +24,7 @@ public struct MacChatTableView: NSViewRepresentable {
     public var rowContent: (ChatTableRow) -> AnyView
     public var onScrollPhase: (HCChatScrollPolicy.ScrollPhaseKind, HCChatScrollPolicy.ScrollPhaseKind) -> Void
     public var onScrollSample: (ScrollSample, ScrollSample) -> Void
+    public var onStreamingGlanceThresholdCrossed: (() -> Void)? = nil
 
     public init(
         rows: [ChatTableRow],
@@ -33,7 +34,8 @@ public struct MacChatTableView: NSViewRepresentable {
         reduceMotion: Bool,
         rowContent: @escaping (ChatTableRow) -> AnyView,
         onScrollPhase: @escaping (HCChatScrollPolicy.ScrollPhaseKind, HCChatScrollPolicy.ScrollPhaseKind) -> Void,
-        onScrollSample: @escaping (ScrollSample, ScrollSample) -> Void
+        onScrollSample: @escaping (ScrollSample, ScrollSample) -> Void,
+        onStreamingGlanceThresholdCrossed: (() -> Void)? = nil
     ) {
         self.rows = rows
         self.adapter = adapter
@@ -43,6 +45,7 @@ public struct MacChatTableView: NSViewRepresentable {
         self.rowContent = rowContent
         self.onScrollPhase = onScrollPhase
         self.onScrollSample = onScrollSample
+        self.onStreamingGlanceThresholdCrossed = onStreamingGlanceThresholdCrossed
     }
 
     public func makeCoordinator() -> MacChatTableCoordinator {

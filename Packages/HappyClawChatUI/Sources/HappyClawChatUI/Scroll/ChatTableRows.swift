@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import HappyClawCore
 import HappyClawKit
 
 /// One row of the table chat list, identified by a stable id (the message id for messages).
@@ -15,6 +16,9 @@ public struct ChatTableRow: Equatable, Identifiable {
         /// `onAppear` would keep the first page's oldest id and never load the next one.
         case loadOlder(isLoading: Bool, oldestId: String?, renderedStartIndex: Int)
         case message(ChatMessage, ChatMessageRowState)
+        /// One row of a long settled answer cut into parts (`HCAnswerParts`) so Mac table cells
+        /// measure per part/code chunk instead of synchronously measuring a whole giant reply.
+        case messagePart(ChatMessage, ChatMessageRowState, ChatMessageTextPart, rowKey: String?, spacingBelow: CGFloat)
         case connectionWarning
         case liveTurn
         case error(String)
@@ -40,12 +44,30 @@ public struct ChatTableRow: Equatable, Identifiable {
     /// The `LazyVStack` lays rows out with 16 pt spacing after 10 pt top padding, and ends with a
     /// 28 pt bottom anchor. The table has no inter-cell spacing: each content row carries its gap.
     public static let rowSpacing: CGFloat = 16
+    /// Gap between adjacent parts of the same split message (non-continuing code chunks).
+    public static let splitPartSpacing: CGFloat = 10
     public static let topPadding: CGFloat = 10
     public static let bottomAnchorHeight: CGFloat = 28
 
+    /// Stable row id for part `partIndex` of a split message whose head row key is `rowKey`.
+    public static func partRowId(rowKey: String, partIndex: Int) -> String {
+        partIndex > 0 ? "\(rowKey)#part-\(partIndex)" : rowKey
+    }
+
     public var messageId: String? {
-        if case let .message(message, _) = kind { return message.id }
-        return nil
+        switch kind {
+        case let .message(message, _), let .messagePart(message, _, _, _, _):
+            return message.id
+        default:
+            return nil
+        }
+    }
+
+    /// True when no message row in `old` survives in `new` (first fill or session switch).
+    public static func isFreshRowSet(old: [ChatTableRow], new: [ChatTableRow]) -> Bool {
+        let shown = Set(old.lazy.compactMap(\.messageId))
+        guard !shown.isEmpty else { return true }
+        return !new.contains { $0.messageId.map(shown.contains) ?? false }
     }
 
     /// Spacers have a known height and are never measured.
@@ -57,8 +79,15 @@ public struct ChatTableRow: Equatable, Identifiable {
         }
     }
 
-    /// Gap the row keeps below its content (`LazyVStack` spacing).
-    public var spacingBelow: CGFloat { fixedHeight == nil ? Self.rowSpacing : 0 }
+    /// Gap the row keeps below its content (`LazyVStack` spacing, or tight gap between split parts).
+    public var spacingBelow: CGFloat {
+        switch kind {
+        case let .messagePart(_, _, _, _, spacing):
+            return spacing
+        default:
+            return fixedHeight == nil ? Self.rowSpacing : 0
+        }
+    }
 
     /// Measured offscreen with a separate hosting controller. The load-older row triggers
     /// pagination from `onAppear`, so only its on-screen cell ever measures it.
@@ -80,6 +109,8 @@ public struct ChatTableRow: Equatable, Identifiable {
     /// The rows of a non-empty conversation, in the order the `LazyVStack` lays them out.
     /// Duplicate message ids keep their first occurrence: the table needs unique row ids.
     /// `renderedStartIndex` is where `messages` starts in the session's local timeline.
+    /// When `splitLongAnswers` is true, long settled assistant replies are split into per-part
+    /// rows via `HCAnswerParts` + `ChatCollectionCodeFold.visibleParts`.
     public static func timeline<Messages: Sequence>(
         messages: Messages,
         renderedStartIndex: Int = 0,
@@ -89,7 +120,9 @@ public struct ChatTableRow: Equatable, Identifiable {
         isLoadingOlder: Bool,
         showsConnectionWarning: Bool,
         showsLiveTurn: Bool,
-        error: String?
+        error: String?,
+        splitLongAnswers: Bool = false,
+        isCodeExpanded: ((_ rowKey: String, _ partKey: String, _ fingerprint: () -> Int?) -> Bool)? = nil
     ) -> [ChatTableRow] where Messages.Element == ChatMessage {
         var rows = [ChatTableRow(id: topSpacerId, kind: .topSpacer)]
         if showsLoadOlder {
@@ -105,23 +138,57 @@ public struct ChatTableRow: Equatable, Identifiable {
             uniqueMessages.append(message)
         }
         var seenRowKeys = reservedIds
+        func appendMessageRows(message: ChatMessage, baseKey: String) {
+            var rowKey = baseKey
+            if !seenRowKeys.insert(rowKey).inserted {
+                rowKey = message.id
+                guard seenRowKeys.insert(rowKey).inserted else { return }
+            }
+            let rowState = state(message)
+            if splitLongAnswers {
+                let parts = ChatCollectionLayoutInput.parts(for: message)
+                if parts.count > 1 {
+                    let visible = ChatCollectionCodeFold.visibleParts(parts) { partKey, fingerprint in
+                        isCodeExpanded?(rowKey, partKey, fingerprint) ?? false
+                    }
+                    let explicitKey = rowKey == message.sendKey ? nil : rowKey
+                    let lastVisible = visible.last
+                    for (position, partIndex) in visible.enumerated() where parts.indices.contains(partIndex) {
+                        let part = ChatMessageTextPart(index: partIndex, parts: parts, lastVisible: lastVisible)
+                        let spacing: CGFloat
+                        if position + 1 < visible.count {
+                            let nextIndex = visible[position + 1]
+                            if parts.indices.contains(nextIndex),
+                               let nextCode = parts[nextIndex].code,
+                               !nextCode.isFirst {
+                                spacing = 0
+                            } else {
+                                spacing = Self.splitPartSpacing
+                            }
+                        } else {
+                            spacing = Self.rowSpacing
+                        }
+                        let id = Self.partRowId(rowKey: rowKey, partIndex: partIndex)
+                        if partIndex > 0 {
+                            guard seenRowKeys.insert(id).inserted else { continue }
+                        }
+                        rows.append(ChatTableRow(
+                            id: id,
+                            kind: .messagePart(message, rowState, part, rowKey: explicitKey, spacingBelow: spacing)
+                        ))
+                    }
+                    return
+                }
+            }
+            rows.append(ChatTableRow(id: rowKey, kind: .message(message, rowState)))
+        }
         if let rowKeyOf {
             for message in uniqueMessages {
-                var rowKey = rowKeyOf(message)
-                if !seenRowKeys.insert(rowKey).inserted {
-                    rowKey = message.id
-                    guard seenRowKeys.insert(rowKey).inserted else { continue }
-                }
-                rows.append(ChatTableRow(id: rowKey, kind: .message(message, state(message))))
+                appendMessageRows(message: message, baseKey: rowKeyOf(message))
             }
         } else {
             for keyed in ChatRowKeys.keyed(uniqueMessages) {
-                var rowKey = keyed.id
-                if !seenRowKeys.insert(rowKey).inserted {
-                    rowKey = keyed.message.id
-                    guard seenRowKeys.insert(rowKey).inserted else { continue }
-                }
-                rows.append(ChatTableRow(id: rowKey, kind: .message(keyed.message, state(keyed.message))))
+                appendMessageRows(message: keyed.message, baseKey: keyed.id)
             }
         }
         if showsLiveTurn {
