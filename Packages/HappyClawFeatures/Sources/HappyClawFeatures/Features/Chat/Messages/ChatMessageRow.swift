@@ -316,7 +316,7 @@ struct ChatMessageRow: View {
                         .accessibilityHidden(!showsHoverActions)
                 }
             }
-            .padding(.trailing, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
             // Part rows sit one block gap below the previous part (the list spaces rows by 16 pt,
             // a reply's blocks by 10 pt); a code chunk continuing a block closes the gap entirely.
             .padding(.top, ChatMessageRow.partTopInset(part))

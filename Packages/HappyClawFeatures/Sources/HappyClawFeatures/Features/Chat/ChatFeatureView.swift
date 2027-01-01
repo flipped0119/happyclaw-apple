@@ -182,8 +182,8 @@ struct ChatFeatureView: View {
     var horizontalPadding: CGFloat {
         #if canImport(UIKit)
         if isRegularWidth { return HCReadingColumnPolicy.regularHorizontalPadding }
-        // On iPhone Duo's 5.4" outer display with a vertical side toolbar, tighten side margins slightly.
-        return toolbarVerticalEdge != nil ? 14 : 20
+        // On iPhone Duo's 5.4" outer display with a vertical side toolbar, match the composer's 12pt leading edge.
+        return toolbarVerticalEdge != nil ? 12 : 20
         #else
         return HCReadingColumnPolicy.regularHorizontalPadding
         #endif

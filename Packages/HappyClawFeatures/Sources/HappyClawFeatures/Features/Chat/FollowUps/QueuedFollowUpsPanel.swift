@@ -247,14 +247,14 @@ struct QueuedFollowUpsPanel: View {
                 if !isEditing {
                     Spacer(minLength: 4)
 
-                    HStack(spacing: 5) {
-                        // Immediate Steer pill: "↩ 立即发送"
+                    HStack(alignment: .center, spacing: HCPlatform.isMac ? 6 : 2) {
+                        // Immediate Steer native bordered capsule: "↩ 引导运行"
                         Button {
                             Task {
                                 _ = await scene.actOnFollowUp(messageId: item.id, action: .steer, sessionKey: rowSessionKey)
                             }
                         } label: {
-                            HStack(spacing: 3) {
+                            HStack(spacing: 4) {
                                 if isActing || isPromoting {
                                     ProgressView()
                                         .controlSize(.mini)
@@ -263,25 +263,21 @@ struct QueuedFollowUpsPanel: View {
                                         .hcScaledFont(size: 10, weight: .semibold)
                                 }
                                 Text(isPromoting ? "发送中" : "引导运行")
-                                    .hcScaledFont(size: 11, weight: .semibold)
+                                    .font(.caption.weight(.semibold))
                                     .lineLimit(1)
                             }
-                            .foregroundStyle(palette.accent)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(
-                                Capsule()
-                                    .fill(palette.accent.opacity(palette.isDark ? 0.18 : 0.12))
-                                    .overlay(
-                                        Capsule().strokeBorder(palette.accent.opacity(0.35), lineWidth: 0.7)
-                                    )
-                            )
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.small)
+                        .tint(palette.accent)
+                        .frame(minHeight: HCPlatform.isMac ? 28 : HCComposerHitTarget.minimum)
                         .disabled(isActing || isPromoting)
                         .fixedSize(horizontal: true, vertical: false)
 
                         // Overflow actions menu ("···"): 上移 / 下移 / 编辑 / 删除
+                        // Visual circle matches the `.small` bordered capsule (~28pt) while keeping
+                        // a transparent 44pt touch hit target on touch screens (no 44pt filled gray circle).
                         Menu {
                             Button("引导当前运行（steer）：把追问交给当前任务") {
                                 Task { _ = await scene.actOnFollowUp(messageId: item.id, action: .steer, sessionKey: rowSessionKey) }
@@ -326,19 +322,23 @@ struct QueuedFollowUpsPanel: View {
                             .disabled(isActing || isPromoting)
                         } label: {
                             Image(systemName: "ellipsis")
-                                .hcScaledFont(size: 12, weight: .semibold)
-                                .foregroundStyle(palette.textSecondary)
-                                // 44pt touch target on touch screens; a pointer needs no halo.
-                                .frame(width: HCPlatform.isMac ? 24 : 44, height: HCPlatform.isMac ? 24 : 44)
-                                .background(
-                                    Circle().fill(palette.isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
-                                        .opacity(HCPlatform.isMac ? 0 : 1)
-                                )
-                                .contentShape(Circle())
+                                .font(.caption.weight(.semibold))
+                                .frame(width: 14, height: 14)
                         }
+                        .menuIndicator(.hidden)
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.circle)
+                        .controlSize(.small)
+                        .tint(palette.textSecondary)
+                        .frame(
+                            minWidth: HCPlatform.isMac ? 28 : HCComposerHitTarget.minimum,
+                            minHeight: HCPlatform.isMac ? 28 : HCComposerHitTarget.minimum
+                        )
+                        .padding(.horizontal, HCPlatform.isMac ? 0 : -6)
                         .disabled(isActing || isPromoting)
                         .accessibilityLabel("排队消息操作")
                     }
+                    .padding(.vertical, HCPlatform.isMac ? 0 : -4)
                 }
             }
         }

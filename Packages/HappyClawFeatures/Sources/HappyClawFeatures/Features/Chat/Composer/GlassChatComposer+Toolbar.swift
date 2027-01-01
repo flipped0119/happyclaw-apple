@@ -41,7 +41,7 @@ extension GlassChatComposer {
         }
         .hcNativeChipButtonStyle(selected: false)
         .frame(minHeight: HCComposerHitTarget.minimum)
-        .layoutPriority(isCompactModel ? 0 : 1)
+        .layoutPriority(0)
         .accessibilityLabel("选择模型：\(fullModelLabel)")
         .accessibilityIdentifier("chat-model-selector")
 
@@ -49,6 +49,8 @@ extension GlassChatComposer {
            let selection = scene.activeModelSelection,
            !selection.effortSwitchTargets.isEmpty {
             effortSelectorControl(selection: selection)
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(1)
         }
     }
 
@@ -85,6 +87,8 @@ extension GlassChatComposer {
                 }
             }
         }
+        .fixedSize(horizontal: true, vertical: false)
+        .layoutPriority(2)
         .animation(HCMotion.resolve(HCComposerMotion.swap, reduceMotion: reduceMotion), value: streaming)
         .animation(HCMotion.resolve(HCComposerMotion.swap, reduceMotion: reduceMotion), value: canSend)
     }

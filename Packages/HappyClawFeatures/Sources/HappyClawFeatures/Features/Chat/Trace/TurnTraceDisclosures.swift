@@ -108,7 +108,7 @@ struct MessageTurnTraceDisclosure: View {
                 }
                 // The card padding belongs to the header's hit area: the label alone was 14 pt tall.
                 .padding(.vertical, 8)
-                .frame(minHeight: 44)
+                .frame(maxWidth: isCompactCollapsed ? nil : .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -166,6 +166,7 @@ struct MessageTurnTraceDisclosure: View {
                 await store.loadTurnTrace(for: message, sessionKey: traceSessionKey)
             }
         }
+        .frame(maxWidth: isCompactCollapsed ? nil : .infinity, alignment: .leading)
         .chatTraceContainer(top: 0, bottom: isExpanded ? 11 : 0)
     }
 
@@ -315,6 +316,7 @@ struct StepsTraceDisclosure: View {
                         Text(title ?? HCToolActivityDescriber.describe(steps) ?? "已执行 \(steps.count) 步推理与工具调用")
                             .font(ChatTraceStyle.caption.weight(.medium))
                             .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
                         Spacer()
                         Image(systemName: "chevron.down")
                             .font(ChatTraceStyle.caption2.weight(.semibold))
@@ -322,7 +324,7 @@ struct StepsTraceDisclosure: View {
                             .rotationEffect(.degrees(isExpanded ? 180 : 0))
                     }
                     .padding(.vertical, 8)
-                    .frame(minHeight: 44)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -412,6 +414,7 @@ struct StepsTraceDisclosure: View {
                     .padding(.top, 2)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .sheet(item: $detailStep) { ToolStepDetail(step: $0) }
             .chatTraceContainer(top: 0, bottom: showsRegularBody ? 11 : 0)
 
@@ -518,6 +521,7 @@ struct StepsTraceDisclosure: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

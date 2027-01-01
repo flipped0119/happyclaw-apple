@@ -24,6 +24,12 @@ struct SidebarAndTabContinuityTests {
         #expect(layout.sideMargin(isiPadOnMac: false, listWidth: 320) == 16)
         #expect(layout.sideMargin(isiPadOnMac: true, listWidth: 320) == 10)
         #expect(layout.sideMargin(isiPadOnMac: false, listWidth: 1024) == 152)
+        // Standard displays apply the computed margin; iPhone Duo vertical-toolbar displays
+        // return `nil` so `.insetGrouped` preserves the asymmetric vertical-rail safe area (FLP-478).
+        #expect(layout.scrollContentHorizontalMargin(isiPadOnMac: false, listWidth: 390, hasVerticalToolbar: false) == 16)
+        #expect(layout.scrollContentHorizontalMargin(isiPadOnMac: false, listWidth: 1024, hasVerticalToolbar: false) == 152)
+        #expect(layout.scrollContentHorizontalMargin(isiPadOnMac: false, listWidth: 384, hasVerticalToolbar: true) == nil)
+        #expect(layout.scrollContentHorizontalMargin(isiPadOnMac: true, listWidth: 384, hasVerticalToolbar: true) == nil)
     }
 
     @Test("Regular split sidebar uses the whole column (iPad, unfolded Duo, Designed for iPad on Mac)", arguments: [false, true])

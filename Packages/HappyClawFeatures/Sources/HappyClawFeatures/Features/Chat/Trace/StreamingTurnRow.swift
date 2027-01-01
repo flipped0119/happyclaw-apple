@@ -312,7 +312,6 @@ struct StreamingTurnRow: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.trailing, 12)
     }
 
     @ViewBuilder
@@ -457,7 +456,7 @@ private struct StreamingThinkingCard: View, Equatable {
                         .hcScaledFont(size: 10, weight: .semibold)
                         .foregroundStyle(palette.textMuted)
                 }
-                .frame(minHeight: 20)
+                .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
             }
             .buttonStyle(.plain)
 
@@ -475,6 +474,7 @@ private struct StreamingThinkingCard: View, Equatable {
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .chatTraceContainer(highlighted: isRunning, translucent: true)
     }
 
