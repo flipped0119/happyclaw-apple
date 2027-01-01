@@ -196,7 +196,7 @@ window.renderKaTeX = async (tex, display, points, colorHex, maxWidth, maxHeight)
   if (box[2] <= 0 || box[3] <= 0) {
     return { sourceError: "KaTeX 渲染输出为空" };
   }
-  if (box[2] > capW * 2 || box[3] > capH * 2) {
+  if (box[2] > capW || box[3] > capH) {
     return { sourceError: "公式尺寸超过安全渲染上限" };
   }
 

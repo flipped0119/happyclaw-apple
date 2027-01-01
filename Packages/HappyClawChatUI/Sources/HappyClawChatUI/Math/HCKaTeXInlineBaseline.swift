@@ -65,27 +65,32 @@ public enum HCInlineFormulaBaselineRegistry {
     private static let state = LockedShiftTable()
 
     /// Registers `formula` for inline `Text(Image)` rendering and returns the SwiftUI `Image` whose
-    /// size uniquely identifies its baseline shift.
+    /// size uniquely identifies its baseline shift and whose accessibility label carries `spokenLabel`.
     public nonisolated static func inlineImage(
         for formula: HCKaTeXRenderedFormula,
-        fontSize: CGFloat
+        fontSize: CGFloat,
+        spokenLabel: String = ""
     ) -> Image {
         let clampedShift = max(0, min(formula.baselineFromBottom, max(8, fontSize) * deepestShiftEm))
-        guard clampedShift > 0.05 else {
-            return formula.swiftUIImage
-        }
-        var currentCG = formula.cgImage
         let scale = formula.scale > 0 ? formula.scale : 2.0
-        for _ in 0 ..< 16 {
-            let logical = CGSize(width: CGFloat(currentCG.width) / scale, height: CGFloat(currentCG.height) / scale)
-            let key = SizeKey(logical)
-            if state.withLock({ $0.note(key, shift: clampedShift) }) {
-                break
+        var currentCG = formula.cgImage
+        if clampedShift > 0.05 {
+            for _ in 0 ..< 16 {
+                let logical = CGSize(width: CGFloat(currentCG.width) / scale, height: CGFloat(currentCG.height) / scale)
+                let key = SizeKey(logical)
+                if state.withLock({ $0.note(key, shift: clampedShift) }) {
+                    break
+                }
+                guard let wider = padRightByOnePixel(currentCG) else { break }
+                currentCG = wider
             }
-            guard let wider = padRightByOnePixel(currentCG) else { break }
-            currentCG = wider
         }
-        let base = Image(decorative: currentCG, scale: scale)
+        let base: Image
+        if spokenLabel.isEmpty {
+            base = Image(decorative: currentCG, scale: scale)
+        } else {
+            base = Image(currentCG, scale: scale, label: Text(verbatim: spokenLabel))
+        }
         return formula.preservesOriginalColors ? base.renderingMode(.original) : base.renderingMode(.template)
     }
 
@@ -179,6 +184,7 @@ public struct HCInlineMathProseText: View {
     public var renderer: HCKaTeXRenderer = .shared
 
     @State private var loadedRevision = 0
+    @State private var availableWidth: CGFloat?
 
     public init(
         raw: String,
@@ -219,7 +225,7 @@ public struct HCInlineMathProseText: View {
         let scale = effectiveRenderScale
         let textScale = HCMarkdownProseStyle.effectiveTextScale(dynamicTypeSize: dynamicTypeSize, textSize: palette.textSize)
         let formulaFontSize = min(max((basePointSize * textScale * 2).rounded() / 2, 11), 48)
-        let shouldRenderKaTeX = !exportMode && (!isStreaming || sealed)
+        let shouldRenderKaTeX = !exportMode && !isStreaming
         let fetchKey = FetchKey(
             raw: effective,
             fontSize: formulaFontSize,
@@ -233,15 +239,24 @@ public struct HCInlineMathProseText: View {
             effective: effective,
             formulaFontSize: formulaFontSize,
             scale: scale,
-            useKaTeX: !isStreaming || sealed
+            maxInlineWidth: availableWidth,
+            useKaTeX: !isStreaming
         )
+        let displayedCachedCount = built.cachedCount
 
         renderedTextView(built: built)
+            .onGeometryChange(for: CGFloat?.self) { proxy in
+                let w = HCMarkdownProseStyle.effectiveProseWidth(proposedWidth: proxy.size.width)
+                return (w.isFinite && w > 0) ? floor(w) : nil
+            } action: { newWidth in
+                guard newWidth != availableWidth else { return }
+                availableWidth = newWidth
+            }
             .task(id: fetchKey) {
                 guard fetchKey.active else { return }
                 let formulas = Self.extractUniqueInlineLatex(from: fetchKey.raw)
                 guard !formulas.isEmpty else { return }
-                var didLoadAny = false
+                var cachedNow = 0
                 for latex in formulas {
                     guard !Task.isCancelled else { return }
                     if renderer.cachedFormula(
@@ -251,6 +266,7 @@ public struct HCInlineMathProseText: View {
                         isDark: fetchKey.isDark,
                         scale: fetchKey.scale
                     ) != nil {
+                        cachedNow += 1
                         continue
                     }
                     if renderer.cachedFailure(
@@ -270,10 +286,10 @@ public struct HCInlineMathProseText: View {
                         scale: fetchKey.scale,
                         cancellable: true
                     ) {
-                        didLoadAny = true
+                        cachedNow += 1
                     }
                 }
-                if didLoadAny, !Task.isCancelled {
+                if cachedNow != displayedCachedCount, !Task.isCancelled {
                     loadedRevision &+= 1
                 }
             }
@@ -283,6 +299,7 @@ public struct HCInlineMathProseText: View {
         let text: Text
         let hasRenderedFormulaImage: Bool
         let pureAttributed: AttributedString?
+        let cachedCount: Int
     }
 
     @ViewBuilder
@@ -328,6 +345,7 @@ public struct HCInlineMathProseText: View {
         effective: String,
         formulaFontSize: CGFloat,
         scale: CGFloat,
+        maxInlineWidth: CGFloat?,
         useKaTeX: Bool
     ) -> ComposedResult {
         guard useKaTeX,
@@ -345,7 +363,7 @@ public struct HCInlineMathProseText: View {
                 palette: palette,
                 cacheResult: sealed
             )
-            return ComposedResult(text: Text(fallback), hasRenderedFormulaImage: false, pureAttributed: fallback)
+            return ComposedResult(text: Text(fallback), hasRenderedFormulaImage: false, pureAttributed: fallback, cachedCount: 0)
         }
 
         let metrics = HCFormulaMetrics.resolve(
@@ -357,8 +375,8 @@ public struct HCInlineMathProseText: View {
         let regularMathFont = Font.system(size: metrics.pointSize, weight: .regular, design: .serif) // hc-allow-fixed-font: dynamically scaled by DynamicTypeSize and palette.textSize
         let boldMathFont = Font.system(size: metrics.pointSize, weight: .bold, design: .serif) // hc-allow-fixed-font: dynamically scaled by DynamicTypeSize and palette.textSize
 
-        var anyImage = false
-        var cachedByIndex: [Int: HCKaTeXRenderedFormula] = [:]
+        var seenCachedLatex: Set<String> = []
+        var fittedByIndex: [Int: HCKaTeXRenderedFormula] = [:]
         for idx in resolved.masked.rawLatex.indices {
             let tex = resolved.masked.rawLatex[idx]
             if let hit = renderer.cachedFormula(
@@ -368,19 +386,31 @@ public struct HCInlineMathProseText: View {
                 isDark: palette.isDark,
                 scale: scale
             ) {
-                cachedByIndex[idx] = hit
-                anyImage = true
+                seenCachedLatex.insert(tex)
+                if let fitted = HCKaTeXInlineFitPolicy.fitted(hit, maxWidth: maxInlineWidth) {
+                    fittedByIndex[idx] = fitted
+                }
             }
         }
 
-        guard anyImage else {
+        let hasUsableImage = resolved.matches.contains { match in
+            let existing = resolved.combined[match.range].runs.first?.attributes ?? AttributeContainer()
+            return existing.link == nil && fittedByIndex[match.replacementIndex] != nil
+        }
+
+        guard hasUsableImage else {
             let fallback = HCFormulaMetrics.replacingPlaceholders(
                 in: resolved.combined,
                 matches: resolved.matches,
                 replacements: resolved.masked.replacements,
                 metrics: metrics
             )
-            return ComposedResult(text: Text(fallback), hasRenderedFormulaImage: false, pureAttributed: fallback)
+            return ComposedResult(
+                text: Text(fallback),
+                hasRenderedFormulaImage: false,
+                pureAttributed: fallback,
+                cachedCount: seenCachedLatex.count
+            )
         }
 
         var parts: [Text] = []
@@ -390,20 +420,22 @@ public struct HCInlineMathProseText: View {
                 parts.append(Text(AttributedString(resolved.combined[cursor ..< match.range.lowerBound])))
             }
             let existing = resolved.combined[match.range].runs.first?.attributes ?? AttributeContainer()
-            if let formula = cachedByIndex[match.replacementIndex] {
-                let img = HCInlineFormulaBaselineRegistry.inlineImage(for: formula, fontSize: formulaFontSize)
-                var imageText = Text(img)
-                if existing.link != nil {
-                    imageText = imageText.foregroundStyle(palette.accent)
-                }
-                parts.append(imageText)
+            let formatted = resolved.masked.replacements[match.replacementIndex].formatted
+            // Keep interactive Markdown links (`[$x^2$](url)`) as attributed runs so link tap targets stay intact.
+            if existing.link == nil, let formula = fittedByIndex[match.replacementIndex] {
+                let img = HCInlineFormulaBaselineRegistry.inlineImage(
+                    for: formula,
+                    fontSize: formulaFontSize,
+                    spokenLabel: formatted
+                )
+                parts.append(Text(img))
             } else {
                 let intent = existing.inlinePresentationIntent ?? []
                 var mathFont = intent.contains(.stronglyEmphasized) ? boldMathFont : regularMathFont
                 if intent.contains(.emphasized) {
                     mathFont = mathFont.italic()
                 }
-                var run = AttributedString(resolved.masked.replacements[match.replacementIndex].formatted, attributes: existing)
+                var run = AttributedString(formatted, attributes: existing)
                 run.font = mathFont
                 run.baselineOffset = metrics.baselineOffset
                 run.tracking = 0
@@ -416,7 +448,12 @@ public struct HCInlineMathProseText: View {
         }
 
         let joined = parts.reduce(Text(verbatim: "")) { $0 + $1 }
-        return ComposedResult(text: joined, hasRenderedFormulaImage: true, pureAttributed: nil)
+        return ComposedResult(
+            text: joined,
+            hasRenderedFormulaImage: true,
+            pureAttributed: nil,
+            cachedCount: seenCachedLatex.count
+        )
     }
 
     public nonisolated static func extractUniqueInlineLatex(from text: String) -> [String] {

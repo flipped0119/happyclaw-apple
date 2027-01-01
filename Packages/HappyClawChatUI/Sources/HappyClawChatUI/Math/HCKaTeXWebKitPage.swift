@@ -389,6 +389,7 @@ public final class WebKitKaTeXRenderPage: NSObject, HCKaTeXRenderPage, WKNavigat
 
     /// Parses `[x, y, width, height]` (display), `[x, y, width, height, baseline, top, bottom]` (inline),
     /// or `{ sourceError: String }` returned by `katex-render.js`.
+    /// Rejects oversized geometry with `.sourceError` instead of silently cropping mathematical terms.
     public nonisolated static func parseMetrics(
         from answer: Any?,
         isDisplay: Bool,
@@ -409,15 +410,17 @@ public final class WebKitKaTeXRenderPage: NSObject, HCKaTeXRenderPage, WKNavigat
         guard values.allSatisfy(\.isFinite), values[2] > 0, values[3] > 0 else {
             return .failure(.unavailable)
         }
-        let capW = max(256, maxWidth + 128)
-        let capH = min(capW * 2, 2400 * Self.density)
-        let capOrigin = capW
-        let rect = CGRect(
-            x: min(max(0, values[0]), capOrigin),
-            y: min(max(0, values[1]), capOrigin),
-            width: min(values[2], capW),
-            height: min(values[3], capH)
-        )
+        let capW = max(120, maxWidth)
+        let capH = min(capW * 1.5, 2048 * Self.density)
+        let maxFrameSide = 4096 * Self.density
+        let x = max(0, values[0])
+        let y = max(0, values[1])
+        let w = values[2]
+        let h = values[3]
+        guard w <= capW, h <= capH, x + w + 32 <= maxFrameSide, y + h + 32 <= maxFrameSide else {
+            return .failure(.sourceError("公式尺寸超过安全渲染上限"))
+        }
+        let rect = CGRect(x: x, y: y, width: w, height: h)
         let line: HCKaTeXDrawingMetrics.Line? = isDisplay
             ? nil
             : HCKaTeXDrawingMetrics.Line(baseline: values[4], top: values[5], bottom: values[6])
@@ -444,8 +447,12 @@ public final class WebKitKaTeXRenderPage: NSObject, HCKaTeXRenderPage, WKNavigat
         #endif
         let rect = metrics.rect
         let maxFrameSide = 4096 * Self.density
-        let neededWidth = min(maxFrameSide, rect.maxX + 32)
-        let neededHeight = min(maxFrameSide, rect.maxY + 32)
+        let neededWidth = rect.maxX + 32
+        let neededHeight = rect.maxY + 32
+        guard neededWidth <= maxFrameSide, neededHeight <= maxFrameSide else {
+            completion(.failure(.sourceError("公式尺寸超过安全渲染上限")))
+            return
+        }
         if webView.frame.width < neededWidth || webView.frame.height < neededHeight {
             let nextSize = CGSize(
                 width: max(webView.frame.width, neededWidth),

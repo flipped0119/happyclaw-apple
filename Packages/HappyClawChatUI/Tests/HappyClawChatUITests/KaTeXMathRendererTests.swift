@@ -467,6 +467,49 @@ struct KaTeXMathRendererTests {
         } else {
             Issue.record("Expected sourceError")
         }
+
+        // Oversized equations exceeding maxWidth or maxHeight are rejected with sourceError instead of silently cropped
+        let oversizedW = WebKitKaTeXRenderPage.parseMetrics(
+            from: [64, 64, 2500, 80] as [NSNumber],
+            isDisplay: true,
+            maxWidth: 2048
+        )
+        if case let .failure(failure) = oversizedW {
+            #expect(failure.kind == .sourceError)
+            #expect(!failure.isRetryable)
+        } else {
+            Issue.record("Expected oversized width to fail with sourceError rather than silently cropping")
+        }
+        let oversizedH = WebKitKaTeXRenderPage.parseMetrics(
+            from: [64, 64, 200, 5000] as [NSNumber],
+            isDisplay: true,
+            maxWidth: 2048
+        )
+        if case let .failure(failure) = oversizedH {
+            #expect(failure.kind == .sourceError)
+        } else {
+            Issue.record("Expected oversized height to fail with sourceError rather than silently cropping")
+        }
+    }
+
+    @Test("Inline width fit policy preserves 1:1 when fitting, scales gently within threshold, and falls back to wrapping text when much wider than column")
+    func katexInlineWidthFitAndOverflowFallbackPolicy() throws {
+        // 400pt wide inline formula (800px @ 2x), baseline 8pt
+        let wide = try Self.makeTestFormula(width: 800, height: 48, scale: 2.0, baselineFromBottom: 8.0)
+
+        // Column >= 400pt: kept 1:1
+        let exact = try #require(HCKaTeXInlineFitPolicy.fitted(wide, maxWidth: 420))
+        #expect(exact.logicalSize.width == 400)
+        #expect(exact.baselineFromBottom == 8.0)
+
+        // Column 360pt (scale = 0.90 >= 0.82): scaled cleanly with proportional baseline
+        let gentle = try #require(HCKaTeXInlineFitPolicy.fitted(wide, maxWidth: 360))
+        #expect(abs(gentle.logicalSize.width - 360) < 0.01)
+        #expect(abs(gentle.baselineFromBottom - 7.2) < 0.01)
+        #expect(gentle.scale > wide.scale)
+
+        // Narrow phone column 300pt (scale = 0.75 < 0.82): returns nil so caller degrades to wrapping text without clipping
+        #expect(HCKaTeXInlineFitPolicy.fitted(wide, maxWidth: 300) == nil)
     }
 
     @Test("SwiftUI baseline shift registry disambiguates equal-size formulas with distinct baseline depths")

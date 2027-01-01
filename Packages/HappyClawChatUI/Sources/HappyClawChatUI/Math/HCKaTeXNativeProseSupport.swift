@@ -123,19 +123,22 @@ public enum HCNativeProseMathSupport {
     }
 
     /// Computes a deterministic signature of currently cached inline KaTeX images in `blocks`
-    /// so `HCNativeProseLayout` invalidates cached fallback-text heights as soon as KaTeX bitmaps arrive.
+    /// (including column width quantization) so `HCNativeProseLayout` invalidates cached fallback
+    /// heights whenever KaTeX bitmaps arrive or column width changes affect fitting.
     @MainActor
     public static func layoutMathSignature(
         for blocks: [MarkdownBlock],
         style: HCNativeProseStyle,
         scale: CGFloat,
-        renderer: HCKaTeXRenderer?
+        renderer: HCKaTeXRenderer?,
+        maxInlineWidth: CGFloat? = nil
     ) -> String {
         guard let renderer, containsInlineMath(in: blocks) else { return "" }
         let requests = collectRequests(in: blocks, style: style)
         guard !requests.isEmpty else { return "" }
         var hasher = Hasher()
         var renderedCount = 0
+        let quantizedWidth: Int = maxInlineWidth.flatMap { ($0.isFinite && $0 > 0) ? Int(floor($0)) : nil } ?? 0
         for req in requests {
             if let hit = renderer.cachedFormula(
                 latex: req.latex,
@@ -145,14 +148,18 @@ public enum HCNativeProseMathSupport {
                 scale: scale
             ) {
                 renderedCount += 1
-                hasher.combine(req.latex)
-                hasher.combine(Int((hit.logicalSize.width * 10).rounded()))
-                hasher.combine(Int((hit.logicalSize.height * 10).rounded()))
-                hasher.combine(Int((hit.baselineFromBottom * 10).rounded()))
+                if let fitted = HCKaTeXInlineFitPolicy.fitted(hit, maxWidth: maxInlineWidth) {
+                    hasher.combine(req.latex)
+                    hasher.combine(Int((fitted.logicalSize.width * 10).rounded()))
+                    hasher.combine(Int((fitted.logicalSize.height * 10).rounded()))
+                    hasher.combine(Int((fitted.baselineFromBottom * 10).rounded()))
+                } else {
+                    hasher.combine("wrap:\(req.latex)")
+                }
             }
         }
         guard renderedCount > 0 else { return "" }
-        return "|katex:\(renderedCount):\(hasher.finalize())"
+        return "|katex:\(renderedCount):\(quantizedWidth):\(hasher.finalize())"
     }
 
     /// Produces a VoiceOver-friendly string replacing inline formula attachments (`\u{FFFC}`)
@@ -193,15 +200,23 @@ public struct HCNativeProseBlocks: View {
     public let blocks: [MarkdownBlock]
     public var listDepths: [Int: Int] = [:]
     public var mathRenderer: HCKaTeXRenderer = .shared
+    /// False while a reply is actively streaming so sealed prefix blocks never shift height mid-stream.
+    public var allowAsyncMath: Bool = true
 
-    public init(blocks: [MarkdownBlock], listDepths: [Int: Int] = [:], mathRenderer: HCKaTeXRenderer = .shared) {
+    public init(
+        blocks: [MarkdownBlock],
+        listDepths: [Int: Int] = [:],
+        mathRenderer: HCKaTeXRenderer = .shared,
+        allowAsyncMath: Bool = true
+    ) {
         self.blocks = blocks
         self.listDepths = listDepths
         self.mathRenderer = mathRenderer
+        self.allowAsyncMath = allowAsyncMath
     }
 
     public var body: some View {
-        if HCNativeProseMathSupport.containsInlineMath(in: blocks) {
+        if allowAsyncMath, HCNativeProseMathSupport.containsInlineMath(in: blocks) {
             HCNativeProseMathHost(blocks: blocks, listDepths: listDepths, mathRenderer: mathRenderer)
         } else {
             HCNativeProseRepresentable(blocks: blocks, listDepths: listDepths, mathRenderer: nil, mathRevision: 0)
@@ -219,6 +234,7 @@ private struct HCNativeProseMathHost: View {
     let mathRenderer: HCKaTeXRenderer
 
     @State private var mathRevision = 0
+    @State private var availableWidth: CGFloat?
 
     private struct FetchKey: Equatable {
         let requests: [HCNativeProseMathSupport.InlineFormulaRequest]
@@ -231,16 +247,34 @@ private struct HCNativeProseMathHost: View {
         let scale = max(1.0, displayScale)
         let requests = HCNativeProseMathSupport.collectRequests(in: blocks, style: style)
         let fetchKey = FetchKey(requests: requests, isDark: palette.isDark, scale: scale)
+        let displayedCachedCount = requests.reduce(0) { count, req in
+            let hit = mathRenderer.cachedFormula(
+                latex: req.latex,
+                isDisplay: false,
+                fontSize: req.fontSize,
+                isDark: palette.isDark,
+                scale: scale
+            ) != nil
+            return count + (hit ? 1 : 0)
+        }
 
         HCNativeProseRepresentable(
             blocks: blocks,
             listDepths: listDepths,
             mathRenderer: mathRenderer,
-            mathRevision: mathRevision
+            mathRevision: mathRevision,
+            maxInlineWidth: availableWidth
         )
+        .onGeometryChange(for: CGFloat?.self) { proxy in
+            let w = HCMarkdownProseStyle.effectiveProseWidth(proposedWidth: proxy.size.width)
+            return (w.isFinite && w > 0) ? floor(w) : nil
+        } action: { newWidth in
+            guard newWidth != availableWidth else { return }
+            availableWidth = newWidth
+        }
         .task(id: fetchKey) {
             guard !fetchKey.requests.isEmpty else { return }
-            var didRenderAny = false
+            var cachedNow = 0
             for req in fetchKey.requests {
                 guard !Task.isCancelled else { return }
                 if mathRenderer.cachedFormula(
@@ -250,6 +284,7 @@ private struct HCNativeProseMathHost: View {
                     isDark: fetchKey.isDark,
                     scale: fetchKey.scale
                 ) != nil {
+                    cachedNow += 1
                     continue
                 }
                 if mathRenderer.cachedFailure(
@@ -269,10 +304,10 @@ private struct HCNativeProseMathHost: View {
                     scale: fetchKey.scale,
                     cancellable: true
                 ) {
-                    didRenderAny = true
+                    cachedNow += 1
                 }
             }
-            if didRenderAny, !Task.isCancelled {
+            if cachedNow != displayedCachedCount, !Task.isCancelled {
                 mathRevision &+= 1
             }
         }
@@ -291,6 +326,7 @@ struct HCNativeProseRepresentable: UIViewRepresentable {
     var listDepths: [Int: Int] = [:]
     var mathRenderer: HCKaTeXRenderer? = nil
     var mathRevision: Int = 0
+    var maxInlineWidth: CGFloat? = nil
 
     func makeUIView(context: Context) -> HCNativeProseUIView {
         let view = HCNativeProseUIView()
@@ -300,7 +336,8 @@ struct HCNativeProseRepresentable: UIViewRepresentable {
     }
 
     func updateUIView(_ view: HCNativeProseUIView, context: Context) {
-        view.text = resolved(context.coordinator).text
+        let widthHint = maxInlineWidth ?? (view.bounds.width > 0 ? floor(view.bounds.width) : nil)
+        view.text = resolved(context.coordinator, maxInlineWidth: widthHint).text
         if case .heading = blocks.first { view.startsWithHeading = true } else { view.startsWithHeading = false }
         view.workspaceRoot = workspaceRoot
         view.messageMenuProvider = messageMenuProvider
@@ -311,27 +348,50 @@ struct HCNativeProseRepresentable: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: HCNativeProseUIView, context: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
         let effectiveWidth = HCMarkdownProseStyle.effectiveProseWidth(proposedWidth: width)
-        let content = resolved(context.coordinator)
+        let content = resolved(context.coordinator, maxInlineWidth: floor(effectiveWidth))
         return CGSize(width: effectiveWidth, height: HCNativeProseLayout.height(of: content.text, key: content.key, width: effectiveWidth))
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    private func resolved(_ coordinator: Coordinator) -> (text: NSAttributedString, key: String) {
+    private func resolved(_ coordinator: Coordinator, maxInlineWidth: CGFloat?) -> (text: NSAttributedString, key: String) {
         let style = HCNativeProseStyle.shared(palette, dynamicTypeSize: dynamicTypeSize)
         let scale = max(1.0, displayScale)
-        let mathSignature = HCNativeProseMathSupport.layoutMathSignature(for: blocks, style: style, scale: scale, renderer: mathRenderer)
+        let mathSignature = HCNativeProseMathSupport.layoutMathSignature(
+            for: blocks,
+            style: style,
+            scale: scale,
+            renderer: mathRenderer,
+            maxInlineWidth: maxInlineWidth
+        )
         if let cached = coordinator.cached,
            cached.blocks == blocks,
            cached.listDepths == listDepths,
            cached.style == style,
            cached.mathSignature == mathSignature,
-           cached.mathRevision == mathRevision {
+           cached.mathRevision == mathRevision,
+           cached.maxInlineWidth == maxInlineWidth {
             return (cached.text, cached.key)
         }
-        let text = HCNativeProseText.build(blocks, listDepths: listDepths, style: style, mathRenderer: mathRenderer, displayScale: scale)
+        let text = HCNativeProseText.build(
+            blocks,
+            listDepths: listDepths,
+            style: style,
+            mathRenderer: mathRenderer,
+            displayScale: scale,
+            maxInlineAttachmentWidth: maxInlineWidth
+        )
         let key = HCNativeProseLayout.key(blocks, listDepths: listDepths, style: style, mathSignature: mathSignature)
-        coordinator.cached = .init(blocks: blocks, listDepths: listDepths, style: style, mathSignature: mathSignature, mathRevision: mathRevision, text: text, key: key)
+        coordinator.cached = .init(
+            blocks: blocks,
+            listDepths: listDepths,
+            style: style,
+            mathSignature: mathSignature,
+            mathRevision: mathRevision,
+            maxInlineWidth: maxInlineWidth,
+            text: text,
+            key: key
+        )
         return (text, key)
     }
 
@@ -342,6 +402,7 @@ struct HCNativeProseRepresentable: UIViewRepresentable {
             let style: HCNativeProseStyle
             let mathSignature: String
             let mathRevision: Int
+            let maxInlineWidth: CGFloat?
             let text: NSAttributedString
             let key: String
         }

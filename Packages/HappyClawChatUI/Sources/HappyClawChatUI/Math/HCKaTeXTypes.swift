@@ -151,6 +151,49 @@ public struct HCKaTeXRenderedFormula: @unchecked Sendable {
     public nonisolated static func usesExplicitColor(_ tex: String) -> Bool {
         tex.contains("\\color") || tex.contains("\\textcolor") || tex.contains("\\colorbox") || tex.contains("\\fcolorbox")
     }
+
+    /// Returns a formula scaled down to `fitScale` (preserving pixel sharpness via adjusted `scale`
+    /// and proportional baseline depth).
+    public nonisolated func scaled(by factor: CGFloat) -> HCKaTeXRenderedFormula {
+        guard factor.isFinite, factor > 0, factor < 1 else { return self }
+        return HCKaTeXRenderedFormula(
+            cgImage: cgImage,
+            logicalSize: CGSize(width: logicalSize.width * factor, height: logicalSize.height * factor),
+            scale: scale / factor,
+            baselineFromBottom: baselineFromBottom * factor,
+            preservesOriginalColors: preservesOriginalColors
+        )
+    }
+}
+
+/// Width-aware fitting policy for inline formulas inside constrained prose columns.
+///
+/// An inline formula image is an indivisible glyph run that cannot line-wrap. When it fits inside
+/// `maxWidth`, it renders at 1:1. When it is slightly wider (requiring scale >= `minimumFitScale`),
+/// it scales gently to fit without clipping. When it is much wider than the column, it returns
+/// `nil` so the caller degrades to multi-line wrapping `HCLaTeXMathFormatter` text and never clips
+/// right-hand mathematical terms.
+public enum HCKaTeXInlineFitPolicy {
+    public nonisolated static let minimumFitScale: CGFloat = 0.82
+
+    public nonisolated static func fitted(
+        _ formula: HCKaTeXRenderedFormula,
+        maxWidth: CGFloat?
+    ) -> HCKaTeXRenderedFormula? {
+        guard let maxWidth, maxWidth.isFinite, maxWidth > 0 else {
+            return formula
+        }
+        let width = formula.logicalSize.width
+        guard width.isFinite, width > 0 else { return nil }
+        if width <= maxWidth {
+            return formula
+        }
+        let factor = maxWidth / width
+        guard factor >= minimumFitScale else {
+            return nil
+        }
+        return formula.scaled(by: factor)
+    }
 }
 
 // MARK: - Inline Formula Cropping & Baseline Extraction

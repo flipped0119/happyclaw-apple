@@ -466,7 +466,7 @@ public struct MarkdownBlockView: View, Equatable {
             if exportMode {
                 HCLaTeXExportBlockView(latex: source)
             } else {
-                HCLaTeXBlockView(latex: source, isStreaming: isStreaming && !sealed)
+                HCLaTeXBlockView(latex: source, isStreaming: isStreaming)
                     .hcProseMeasure(enabled: true)
             }
         case .image(_, let alt, let source):
@@ -517,7 +517,7 @@ public struct MarkdownBlockView: View, Equatable {
     @ViewBuilder
     private func inlineText(_ raw: String, basePointSize: CGFloat = HCMarkdownProseStyle.Level.body.basePointSize) -> some View {
         let effective = (isStreaming && !sealed) ? MarkdownStreamingTailRepair.repair(raw) : raw
-        if MarkdownReader.containsInlineMath(effective), !(isStreaming && !sealed) {
+        if MarkdownReader.containsInlineMath(effective), !isStreaming {
             HCInlineMathProseText(
                 raw: raw,
                 basePointSize: basePointSize,

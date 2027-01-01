@@ -21,7 +21,7 @@ extension MarkdownProseText {
             ForEach(HCNativeProse.segments(sealedPrefix), id: \.id) { segment in
                 switch segment {
                 case let .text(run):
-                    HCNativeProseBlocks(blocks: run, listDepths: listDepths)
+                    HCNativeProseBlocks(blocks: run, listDepths: listDepths, allowAsyncMath: false)
                 case let .images(imageBlocks):
                     MarkdownImageGalleryView(blocks: imageBlocks)
                         .equatable()

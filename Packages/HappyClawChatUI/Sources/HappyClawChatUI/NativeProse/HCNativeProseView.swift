@@ -100,7 +100,8 @@ public enum HCNativeProseText {
         style: HCNativeProseStyle,
         cacheResult: Bool = true,
         mathRenderer: HCKaTeXRenderer? = nil,
-        displayScale: CGFloat = 2.0
+        displayScale: CGFloat = 2.0,
+        maxInlineAttachmentWidth: CGFloat? = nil
     ) -> NSAttributedString {
         let out = NSMutableAttributedString()
         for (index, block) in blocks.enumerated() {
@@ -112,21 +113,21 @@ public enum HCNativeProseText {
                 let topSpacing = HCMarkdownProseStyle.headingTopPadding(level: level)
                 let paragraph = paragraphStyle(lineSpacing: 0, before: topSpacing, isLast: isLast)
                 let tracking = HCMarkdownProseStyle.Level.heading(level).trackingPoints(textScale: style.textScale)
-                piece = inline(text, font: font, color: style.primary, paragraph: paragraph, style: style, tracking: tracking, cacheResult: cacheResult, mathRenderer: mathRenderer, displayScale: displayScale)
+                piece = inline(text, font: font, color: style.primary, paragraph: paragraph, style: style, tracking: tracking, cacheResult: cacheResult, mathRenderer: mathRenderer, displayScale: displayScale, maxInlineAttachmentWidth: maxInlineAttachmentWidth)
             case let .bullet(id, text):
                 let depth = listDepths[id] ?? 0
-                piece = hanging(marker: bulletMarker(depth: depth), markerFont: style.bullet, gap: 9, depth: depth, text: text, isLast: isLast, style: style, cacheResult: cacheResult, mathRenderer: mathRenderer, displayScale: displayScale)
+                piece = hanging(marker: bulletMarker(depth: depth), markerFont: style.bullet, gap: 9, depth: depth, text: text, isLast: isLast, style: style, cacheResult: cacheResult, mathRenderer: mathRenderer, displayScale: displayScale, maxInlineAttachmentWidth: maxInlineAttachmentWidth)
             case let .numbered(id, number, text):
                 let depth = listDepths[id] ?? 0
-                piece = hanging(marker: "\(number).", markerFont: style.number, gap: 8, depth: depth, text: text, isLast: isLast, style: style, cacheResult: cacheResult, mathRenderer: mathRenderer, displayScale: displayScale)
+                piece = hanging(marker: "\(number).", markerFont: style.number, gap: 8, depth: depth, text: text, isLast: isLast, style: style, cacheResult: cacheResult, mathRenderer: mathRenderer, displayScale: displayScale, maxInlineAttachmentWidth: maxInlineAttachmentWidth)
             case let .paragraph(_, text):
                 let paragraph = paragraphStyle(lineSpacing: bodyLineSpacing, before: 0, isLast: isLast)
                 let tracking = HCMarkdownProseStyle.Level.body.trackingPoints(textScale: style.textScale)
-                piece = inline(text, font: style.body, color: style.primary, paragraph: paragraph, style: style, tracking: tracking, cacheResult: cacheResult, mathRenderer: mathRenderer, displayScale: displayScale)
+                piece = inline(text, font: style.body, color: style.primary, paragraph: paragraph, style: style, tracking: tracking, cacheResult: cacheResult, mathRenderer: mathRenderer, displayScale: displayScale, maxInlineAttachmentWidth: maxInlineAttachmentWidth)
             case let .blockquote(_, text):
                 let paragraph = paragraphStyle(lineSpacing: 4, before: 0, isLast: isLast)
                 let tracking = HCMarkdownProseStyle.Level.quote.trackingPoints(textScale: style.textScale)
-                piece = inline(text, font: style.quote, color: style.secondary, paragraph: paragraph, style: style, tracking: tracking, cacheResult: cacheResult, mathRenderer: mathRenderer, displayScale: displayScale)
+                piece = inline(text, font: style.quote, color: style.secondary, paragraph: paragraph, style: style, tracking: tracking, cacheResult: cacheResult, mathRenderer: mathRenderer, displayScale: displayScale, maxInlineAttachmentWidth: maxInlineAttachmentWidth)
             default:
                 continue
             }
@@ -151,7 +152,7 @@ public enum HCNativeProseText {
     }
 
     @MainActor
-    private static func hanging(marker: String, markerFont: UIFont, gap: CGFloat, depth: Int, text: String, isLast: Bool, style: HCNativeProseStyle, cacheResult: Bool, mathRenderer: HCKaTeXRenderer?, displayScale: CGFloat) -> NSAttributedString {
+    private static func hanging(marker: String, markerFont: UIFont, gap: CGFloat, depth: Int, text: String, isLast: Bool, style: HCNativeProseStyle, cacheResult: Bool, mathRenderer: HCKaTeXRenderer?, displayScale: CGFloat, maxInlineAttachmentWidth: CGFloat?) -> NSAttributedString {
         let leading: CGFloat = 2 + CGFloat(max(0, depth)) * 16
         let markerWidth = ceil((marker as NSString).size(withAttributes: [.font: markerFont]).width)
         let indent = leading + markerWidth + gap
@@ -164,7 +165,8 @@ public enum HCNativeProseText {
             .font: markerFont, .foregroundColor: style.secondary, .paragraphStyle: paragraph,
         ])
         let tracking = HCMarkdownProseStyle.Level.body.trackingPoints(textScale: style.textScale)
-        out.append(inline(text, font: style.body, color: style.primary, paragraph: paragraph, style: style, tracking: tracking, cacheResult: cacheResult, mathRenderer: mathRenderer, displayScale: displayScale))
+        let effectiveMaxWidth = maxInlineAttachmentWidth.map { max(60, $0 - indent) }
+        out.append(inline(text, font: style.body, color: style.primary, paragraph: paragraph, style: style, tracking: tracking, cacheResult: cacheResult, mathRenderer: mathRenderer, displayScale: displayScale, maxInlineAttachmentWidth: effectiveMaxWidth))
         return out
     }
 
@@ -178,7 +180,8 @@ public enum HCNativeProseText {
         tracking: CGFloat = 0,
         cacheResult: Bool = true,
         mathRenderer: HCKaTeXRenderer? = nil,
-        displayScale: CGFloat = 2.0
+        displayScale: CGFloat = 2.0,
+        maxInlineAttachmentWidth: CGFloat? = nil
     ) -> NSAttributedString {
         if let initialMasked = HCFormulaMetrics.maskInlineMath(raw) {
             var masked = initialMasked
@@ -227,9 +230,10 @@ public enum HCNativeProseText {
                        fontSize: formulaPointSize,
                        isDark: style.isDark,
                        scale: displayScale
-                   ) {
+                   ),
+                   let fitted = HCKaTeXInlineFitPolicy.fitted(formula, maxWidth: maxInlineAttachmentWidth) {
                     rebuilt.append(HCNativeProseMathSupport.attachmentString(
-                        for: formula,
+                        for: fitted,
                         spokenFallback: formatted,
                         attributes: attrs
                     ))
