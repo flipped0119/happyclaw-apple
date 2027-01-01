@@ -67,37 +67,91 @@ struct SessionsListContentView: View {
     @Environment(\.hcIsSectionActive) var isSectionActive
     @Environment(\.hcDuoTrailingActionRailShown) var duoTrailingActionRailShown
     @Environment(\.hcToolbarVerticalEdge) var toolbarVerticalEdge
+    @Environment(\.hcSidebarTransientState) private var injectedTransientState
     @Binding var preferredCompactColumn: NavigationSplitViewColumn
     var onOpenCompactSession: ((String, String) -> Void)?
 
     @State var feedModel: SessionFeedModel
+    @State private var fallbackTransientState = HCSidebarTransientState()
+    var uiState: HCSidebarTransientState { injectedTransientState ?? fallbackTransientState }
     /// Alternate view (B): sessions grouped under their workspace. The flat inbox (A) is the default.
     /// Kept in `SceneSession`: a size-class transition can remount this list.
     var showWorkspaceDirectoryMode: Bool {
         get { scene.conversationListGroupedByWorkspace }
         nonmutating set { scene.conversationListGroupedByWorkspace = newValue }
     }
-    @State var workspacePendingDelete: WorkspaceGroup?
-    @State var workspacePendingRename: WorkspaceGroup?
-    @State var workspaceRenameDraft = ""
-    @State var workspaceForFiles: WorkspaceGroup?
-    @State var settingsWorkspace: WorkspaceGroup?
-    @State var directoryFilterMode: HCWorkspaceSidebarFilterMode = .all
-    @State var workItemGroupExpandedByWorkspace: [String: Bool] = [:]
-    @State var workItemGroupLimitByWorkspace: [String: Int] = [:]
-    @State var directoryFilterBarManualOpen = false
-    @State var archivedSectionExpanded = false
-    @State var workspaceForIconPicker: WorkspaceGroup?
+    var workspacePendingDelete: WorkspaceGroup? {
+        get { uiState.workspacePendingDelete }
+        nonmutating set { uiState.workspacePendingDelete = newValue }
+    }
+    var workspacePendingRename: WorkspaceGroup? {
+        get { uiState.workspacePendingRename }
+        nonmutating set { uiState.workspacePendingRename = newValue }
+    }
+    var workspaceRenameDraft: String {
+        get { uiState.workspaceRenameDraft }
+        nonmutating set { uiState.workspaceRenameDraft = newValue }
+    }
+    var workspaceForFiles: WorkspaceGroup? {
+        get { uiState.workspaceForFiles }
+        nonmutating set { uiState.workspaceForFiles = newValue }
+    }
+    var settingsWorkspace: WorkspaceGroup? {
+        get { uiState.settingsWorkspace }
+        nonmutating set { uiState.settingsWorkspace = newValue }
+    }
+    var directoryFilterMode: HCWorkspaceSidebarFilterMode {
+        get { uiState.directoryFilterMode }
+        nonmutating set { uiState.directoryFilterMode = newValue }
+    }
+    var workItemGroupExpandedByWorkspace: [String: Bool] {
+        get { uiState.workItemGroupExpandedByWorkspace }
+        nonmutating set { uiState.workItemGroupExpandedByWorkspace = newValue }
+    }
+    var workItemGroupLimitByWorkspace: [String: Int] {
+        get { uiState.workItemGroupLimitByWorkspace }
+        nonmutating set { uiState.workItemGroupLimitByWorkspace = newValue }
+    }
+    var directoryFilterBarManualOpen: Bool {
+        get { uiState.directoryFilterBarManualOpen }
+        nonmutating set { uiState.directoryFilterBarManualOpen = newValue }
+    }
+    var archivedSectionExpanded: Bool {
+        get { uiState.archivedSectionExpanded }
+        nonmutating set { uiState.archivedSectionExpanded = newValue }
+    }
+    var workspaceForIconPicker: WorkspaceGroup? {
+        get { uiState.workspaceForIconPicker }
+        nonmutating set { uiState.workspaceForIconPicker = newValue }
+    }
     var workspaceSidebarPrefs: WorkspaceSidebarPrefsStore? { scene.accountSession?.workspaceSidebarPrefs }
     /// Width of the list, used to cap the card column on wide iPad windows.
     @State var listWidth: CGFloat = 0
 
-    @State var sessionPendingDelete: (workspaceJid: String, session: SessionInfo)?
-    @State var sessionProtectedFromDelete: (workspaceJid: String, session: SessionInfo, groupName: String)?
-    @State var sessionPendingCreateGroup: (workspaceJid: String, session: SessionInfo)?
-    @State var newCustomGroupNameDraft = ""
-    @State var sessionPendingRename: (workspaceJid: String, session: SessionInfo)?
-    @State var sessionRenameDraft = ""
+    var sessionPendingDelete: (workspaceJid: String, session: SessionInfo)? {
+        get { uiState.sessionPendingDelete }
+        nonmutating set { uiState.sessionPendingDelete = newValue }
+    }
+    var sessionProtectedFromDelete: (workspaceJid: String, session: SessionInfo, groupName: String)? {
+        get { uiState.sessionProtectedFromDelete }
+        nonmutating set { uiState.sessionProtectedFromDelete = newValue }
+    }
+    var sessionPendingCreateGroup: (workspaceJid: String, session: SessionInfo)? {
+        get { uiState.sessionPendingCreateGroup }
+        nonmutating set { uiState.sessionPendingCreateGroup = newValue }
+    }
+    var newCustomGroupNameDraft: String {
+        get { uiState.newCustomGroupNameDraft }
+        nonmutating set { uiState.newCustomGroupNameDraft = newValue }
+    }
+    var sessionPendingRename: (workspaceJid: String, session: SessionInfo)? {
+        get { uiState.sessionPendingRename }
+        nonmutating set { uiState.sessionPendingRename = newValue }
+    }
+    var sessionRenameDraft: String {
+        get { uiState.sessionRenameDraft }
+        nonmutating set { uiState.sessionRenameDraft = newValue }
+    }
     /// This list's claim on the (possibly shared) feed model's observation.
     @State private var observationToken = UUID()
 
@@ -397,22 +451,28 @@ struct SessionsListContentView: View {
                 feedModel.endObserving(observationToken)
             }
             .background {
-                SessionsListModalsHost(
-                    store: store,
-                    scene: scene,
-                    workspacePendingDelete: $workspacePendingDelete,
-                    workspacePendingRename: $workspacePendingRename,
-                    workspaceRenameDraft: $workspaceRenameDraft,
-                    workspaceForIconPicker: $workspaceForIconPicker,
-                    workspaceForFiles: $workspaceForFiles,
-                    settingsWorkspace: $settingsWorkspace,
-                    sessionPendingDelete: $sessionPendingDelete,
-                    sessionProtectedFromDelete: $sessionProtectedFromDelete,
-                    sessionPendingCreateGroup: $sessionPendingCreateGroup,
-                    newCustomGroupNameDraft: $newCustomGroupNameDraft,
-                    sessionPendingRename: $sessionPendingRename,
-                    sessionRenameDraft: $sessionRenameDraft
-                )
+                // When hosted inside `UnifiedRegularSplitShell`, modals (`WorkspaceFilesBrowserSheet`,
+                // rename alerts, icon picker) are hoisted above the Book Posture branch so unsaved
+                // editor drafts never dismiss across hinge posture changes.
+                if injectedTransientState == nil {
+                    @Bindable var bindableUIState = uiState
+                    SessionsListModalsHost(
+                        store: store,
+                        scene: scene,
+                        workspacePendingDelete: $bindableUIState.workspacePendingDelete,
+                        workspacePendingRename: $bindableUIState.workspacePendingRename,
+                        workspaceRenameDraft: $bindableUIState.workspaceRenameDraft,
+                        workspaceForIconPicker: $bindableUIState.workspaceForIconPicker,
+                        workspaceForFiles: $bindableUIState.workspaceForFiles,
+                        settingsWorkspace: $bindableUIState.settingsWorkspace,
+                        sessionPendingDelete: $bindableUIState.sessionPendingDelete,
+                        sessionProtectedFromDelete: $bindableUIState.sessionProtectedFromDelete,
+                        sessionPendingCreateGroup: $bindableUIState.sessionPendingCreateGroup,
+                        newCustomGroupNameDraft: $bindableUIState.newCustomGroupNameDraft,
+                        sessionPendingRename: $bindableUIState.sessionPendingRename,
+                        sessionRenameDraft: $bindableUIState.sessionRenameDraft
+                    )
+                }
             }
     }
 

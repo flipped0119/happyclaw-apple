@@ -13,10 +13,27 @@ struct AutomationsFeatureView: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     // Kept in `SceneSession` so switching sections keeps them (#300).
+    @Environment(\.hcSidebarTransientState) private var shellTransientState
     private var segment: Int { scene.automationsSegment }
     private var workItemFilter: WorkItemFilter { scene.automationsWorkItemFilter }
     private var selectedWorkspaceJid: String? { scene.automationsWorkspaceJid }
-    @State private var searchText = ""
+    @State private var fallbackSearchText = ""
+    private var searchText: String {
+        get { shellTransientState?.automationsSearchText ?? fallbackSearchText }
+        nonmutating set {
+            if let shellTransientState {
+                shellTransientState.automationsSearchText = newValue
+            } else {
+                fallbackSearchText = newValue
+            }
+        }
+    }
+    private var searchTextBinding: Binding<String> {
+        Binding(
+            get: { searchText },
+            set: { searchText = $0 }
+        )
+    }
     private var trimmedQuery: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
@@ -180,7 +197,7 @@ struct AutomationsFeatureView: View {
                     }
                 }
             }
-            .searchable(text: $searchText, prompt: segment == 0 ? "搜索自动化名称或指令" : "搜索工作项标题、摘要或工作区")
+            .searchable(text: searchTextBinding, prompt: segment == 0 ? "搜索自动化名称或指令" : "搜索工作项标题、摘要或工作区")
             .navigationTitle("自动化")
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {

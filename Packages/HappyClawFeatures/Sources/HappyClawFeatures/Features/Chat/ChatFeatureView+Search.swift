@@ -28,10 +28,20 @@ extension ChatFeatureView {
                 Image(systemName: "magnifyingglass")
                     .font(.caption)
                     .foregroundStyle(palette.textMuted)
-                TextField("在当前会话中搜索消息…", text: $inChatSearchQuery)
+                TextField("在当前会话中搜索消息…", text: inChatSearchQueryBinding)
                     .font(.subheadline)
                     .textFieldStyle(.plain)
                     .focused($isSearchFieldFocused)
+                    .onAppear {
+                        if !inChatSearchQuery.isEmpty {
+                            let updated = recomputeSearchMatches()
+                            if !updated.isEmpty {
+                                let clamped = min(max(activeSearchMatchIndex, 0), updated.count - 1)
+                                activeSearchMatchIndex = clamped
+                                requestSearchJump(to: updated[clamped])
+                            }
+                        }
+                    }
                     .onChange(of: inChatSearchQuery) { _, _ in
                         let updated = recomputeSearchMatches()
                         activeSearchMatchIndex = max(0, updated.count - 1)

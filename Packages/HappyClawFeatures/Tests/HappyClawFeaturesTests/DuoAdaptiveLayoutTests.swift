@@ -206,4 +206,80 @@ struct DuoAdaptiveLayoutTests {
         )
         #expect(repeated.compactPath == [.inbox])
     }
+
+    @Test("HCDuoWindowModalProbeBox defers posture swaps during active modal or voice dictation and tracks reversals before dismissal")
+    @MainActor
+    func modalProbeDeferralTracksLatestGeometryAndDismissal() {
+        let probe = HCDuoWindowModalProbeBox()
+        var modalOpen = true
+        probe.modalPresentationOverride = { modalOpen }
+
+        let halfOpen = HCDuoHingeState(status: .partiallyOpen, angleRadians: 2.1)
+        let flat = HCDuoHingeState(status: .fullyOpen, angleRadians: .pi)
+
+        // Start flat, open a modal editor, then half-open -> swap to Book Posture must defer.
+        var committed = false
+        probe.latestDesiredBookPosture = Layout.isBookPosture(posture: .wideRegular, hingeState: halfOpen, forcedBookOverride: false)
+        #expect(probe.latestDesiredBookPosture)
+        committed = probe.resolvedNextPosture(currentBookPosture: committed)
+        #expect(!committed, "Active modal editor must hold flat posture instead of tearing down the modal")
+
+        // While modal is still open, user unfolds flat (desired reverses true -> false) and then
+        // re-folds half-open (desired reverses false -> true); dismissal must honor the latest value.
+        probe.latestDesiredBookPosture = Layout.isBookPosture(posture: .wideRegular, hingeState: flat, forcedBookOverride: false)
+        #expect(!probe.latestDesiredBookPosture)
+        probe.latestDesiredBookPosture = Layout.isBookPosture(posture: .wideRegular, hingeState: halfOpen, forcedBookOverride: false)
+        #expect(probe.latestDesiredBookPosture)
+        modalOpen = false
+        committed = probe.resolvedNextPosture(currentBookPosture: committed)
+        #expect(committed, "Dismissing modal must apply the latest desired Book Posture")
+
+        // Active voice dictation also defers Book Posture exit until recording/transcription finishes.
+        probe.isVoiceDictationActive = true
+        probe.latestDesiredBookPosture = Layout.isBookPosture(posture: .wideRegular, hingeState: flat, forcedBookOverride: false)
+        committed = probe.resolvedNextPosture(currentBookPosture: committed)
+        #expect(committed, "Active voice recording/transcription must hold Book Posture to avoid cancelling dictation")
+
+        probe.isVoiceDictationActive = false
+        committed = probe.resolvedNextPosture(currentBookPosture: committed)
+        #expect(!committed, "Ending voice dictation must reconcile immediately back to flat posture")
+    }
+
+    @Test("ShellLayoutMetrics quantizes Book Posture compact crease threshold at 720pt")
+    func shellLayoutMetricsCompactCreaseThreshold() {
+        let narrow = ShellLayoutMetrics.resolve(
+            size: CGSize(width: 680, height: 640),
+            isRegularWidth: true,
+            isiPadOnMac: false,
+            previous: nil
+        )
+        #expect(narrow.usesCompactCreaseInset)
+        #expect(narrow.protectsInspectorSpace)
+
+        let unfoldedDuoLandscape = ShellLayoutMetrics.resolve(
+            size: CGSize(width: 951, height: 669),
+            isRegularWidth: true,
+            isiPadOnMac: false,
+            previous: nil
+        )
+        #expect(!unfoldedDuoLandscape.usesCompactCreaseInset)
+        #expect(unfoldedDuoLandscape.protectsInspectorSpace)
+
+        // Book Posture respects Inspector <-> Sidebar mutual exclusion on space-constrained Duo (< 1100pt).
+        let halfOpen = HCDuoHingeState(status: .partiallyOpen, angleRadians: 2.0)
+        #expect(Layout.isBookPosture(
+            posture: unfoldedDuoLandscape.posture,
+            hingeState: halfOpen,
+            inspectorPresented: false,
+            protectsInspectorSpace: unfoldedDuoLandscape.protectsInspectorSpace,
+            forcedBookOverride: false
+        ))
+        #expect(!Layout.isBookPosture(
+            posture: unfoldedDuoLandscape.posture,
+            hingeState: halfOpen,
+            inspectorPresented: true,
+            protectsInspectorSpace: unfoldedDuoLandscape.protectsInspectorSpace,
+            forcedBookOverride: false
+        ))
+    }
 }
