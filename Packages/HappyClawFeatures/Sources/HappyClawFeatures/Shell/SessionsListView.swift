@@ -255,30 +255,37 @@ struct SessionsListContentView: View {
     static var promotesPinned: Bool { false }
     #endif
 
+    @inline(never)
+    private func erasedRawSidebarList(style: SessionsSidebarStylePolicy) -> AnyView {
+        AnyView(
+            List {
+                #if canImport(UIKit)
+                if isSidebarColumn && !feedModel.isSearchActive {
+                    UnifiedSidebarNavigationSection {
+                        scene.openInbox()
+                    }
+                }
+                if !feedModel.isSearchActive { cardControls }
+                #endif
+                if showWorkspaceDirectoryMode {
+                    workspaceDirectorySections
+                        .listRowInsets(style.directoryInsets)
+                } else {
+                    minimalConversationSections
+                }
+            }
+            .accessibilityIdentifier("sidebar-list")
+            .scrollContentBackground(.hidden)
+            .tint(palette.accent)
+        )
+    }
+
     @ViewBuilder
     private var sidebarList: some View {
         // Only the column layout can change the List style. Mode switches keep search and
         // refresh attached to the same scroll view.
         let style = sidebarStyle
-        let list = List {
-            #if canImport(UIKit)
-            if isSidebarColumn && !feedModel.isSearchActive {
-                UnifiedSidebarNavigationSection {
-                    scene.openInbox()
-                }
-            }
-            if !feedModel.isSearchActive { cardControls }
-            #endif
-            if showWorkspaceDirectoryMode {
-                workspaceDirectorySections
-                    .listRowInsets(style.directoryInsets)
-            } else {
-                minimalConversationSections
-            }
-        }
-        .accessibilityIdentifier("sidebar-list")
-        .scrollContentBackground(.hidden)
-        .tint(palette.accent)
+        let list = erasedRawSidebarList(style: style)
 
         #if canImport(UIKit)
         let styled = list
@@ -309,166 +316,84 @@ struct SessionsListContentView: View {
         return scene.selectedWorkspaceJid
     }
 
-    var body: some View {
-        let configuredList = applyingSidebarSearch(to: sidebarList
-            .hcListDensity()
-            .onChange(of: activeWorkItemWorkspace) { previous, jid in
-                guard let jid else { return }
-                workItemGroupExpandedByWorkspace[jid] = HCWorkItemSidebarGroupPolicy.expansionAfterSelectionChange(
-                    userExpanded: workItemGroupExpandedByWorkspace[jid], previouslyActive: previous == jid, containsActive: true
-                )
-            }
+    @inline(never)
+    private func erasedSidebarList() -> AnyView {
+        AnyView(
+            sidebarList
+                .hcListDensity()
+                .onChange(of: activeWorkItemWorkspace) { previous, jid in
+                    guard let jid else { return }
+                    workItemGroupExpandedByWorkspace[jid] = HCWorkItemSidebarGroupPolicy.expansionAfterSelectionChange(
+                        userExpanded: workItemGroupExpandedByWorkspace[jid], previouslyActive: previous == jid, containsActive: true
+                    )
+                }
         )
-        #if canImport(UIKit)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-        .navigationTitle(showWorkspaceDirectoryMode ? "工作区" : feedModel.scopeTitle)
-        // Sidebar column: the title/scope switcher lives cleanly inline above the list, not squeezed in the top bar.
-        .toolbar(removing: isSidebarColumn ? .title : nil)
-        .onChange(of: scene.sidebarSearchPresented, initial: true) { _, presented in
-            if feedModel.isSearchPresented != presented {
-                feedModel.isSearchPresented = presented
-            }
-        }
-        .refreshable {
-            await store.refreshWorkspaces()
-            feedModel.restart()
-            feedModel.sync()
-        }
+    }
+
+    @inline(never)
+    private func erasedSearchConfiguredList(_ base: AnyView) -> AnyView {
+        AnyView(
+            applyingSidebarSearch(to: base)
+                #if canImport(UIKit)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
+                .navigationTitle(showWorkspaceDirectoryMode ? "工作区" : feedModel.scopeTitle)
+                // Sidebar column: the title/scope switcher lives cleanly inline above the list, not squeezed in the top bar.
+                .toolbar(removing: isSidebarColumn ? .title : nil)
+                .onChange(of: scene.sidebarSearchPresented, initial: true) { _, presented in
+                    if feedModel.isSearchPresented != presented {
+                        feedModel.isSearchPresented = presented
+                    }
+                }
+                .refreshable {
+                    await store.refreshWorkspaces()
+                    feedModel.restart()
+                    feedModel.sync()
+                }
+        )
+    }
+
+    var body: some View {
+        let configuredList = erasedSearchConfiguredList(erasedSidebarList())
 
         applyingConversationListToolbar(to: configuredList)
-        .onAppear {
-            if let kept = scene.conversationFeedModel, kept.store === store {
-                if kept !== feedModel { feedModel = kept }
-            } else {
-                scene.conversationFeedModel = feedModel
-            }
-            feedModel.setSidebarVisible(isSidebarVisible && isSectionActive)
-            feedModel.start()
-            feedModel.beginObserving(observationToken)
-        }
-        .onChange(of: isSidebarVisible && isSectionActive) { _, visible in
-            feedModel.setSidebarVisible(visible)
-        }
-        .onDisappear {
-            feedModel.endObserving(observationToken)
-        }
-        .hcConfirmationDialog(
-            "删除工作区「\(workspacePendingDelete?.name ?? "")」？",
-            item: $workspacePendingDelete,
-            titleVisibility: .visible
-        ) { target in
-            Button("删除工作区", role: .destructive) {
-                Task { await store.deleteWorkspace(jid: target.jid) }
-            }
-            Button("取消", role: .cancel) {}
-        } message: { _ in
-            Text("将永久删除该工作区及其下的全部会话记录，此操作不可撤销。")
-        }
-        .hcAlert("重命名工作区", item: $workspacePendingRename) { target in
-            TextField("工作区名称", text: $workspaceRenameDraft)
-            Button("取消", role: .cancel) {}
-            Button("保存") {
-                let nextName = workspaceRenameDraft
-                Task { await store.renameWorkspace(jid: target.jid, name: nextName) }
-            }
-        }
-        .hcConfirmationDialog(
-            "删除会话「\(sessionPendingDelete?.session.name ?? "")」？",
-            item: $sessionPendingDelete,
-            titleVisibility: .visible
-        ) { target in
-            Button("删除会话", role: .destructive) {
-                let latestSession = store.sessionsByWorkspace[target.workspaceJid]?.first { $0.id == target.session.id } ?? target.session
-                switch SidebarCustomGroupCoordinator.deleteEligibility(
-                    workspaceJid: target.workspaceJid,
-                    session: latestSession,
-                    prefs: workspaceSidebarPrefs
-                ) {
-                case .allowed:
-                    Task { await store.deleteSession(workspaceJid: target.workspaceJid, sessionId: target.session.id) }
-                case let .protectedInCustomGroup(groupName):
-                    HCHaptics.warning()
-                    sessionProtectedFromDelete = (target.workspaceJid, latestSession, groupName)
+            .onAppear {
+                if let kept = scene.conversationFeedModel, kept.store === store {
+                    if kept !== feedModel { feedModel = kept }
+                } else {
+                    scene.conversationFeedModel = feedModel
                 }
+                feedModel.setSidebarVisible(isSidebarVisible && isSectionActive)
+                feedModel.start()
+                feedModel.beginObserving(observationToken)
+                // The selected worker only stays drawn beside a detail column. Not the size class: the
+                // split view's sidebar column reports compact on an iPad too.
+                feedModel.keepsSelectedWorkerVisible = hasDetailColumn
             }
-            Button("取消", role: .cancel) {}
-        } message: { _ in
-            Text("该会话的对话记录将被删除，不会影响工作区文件与持久记忆。")
-        }
-        .hcAlert("无法删除会话", item: $sessionProtectedFromDelete) { target in
-            Button("移出分组") {
-                guard let prefs = workspaceSidebarPrefs else { return }
-                Task {
-                    await SidebarCustomGroupCoordinator.moveSessionToGroup(
-                        workspaceJid: target.workspaceJid,
-                        session: target.session,
-                        groupId: nil,
-                        store: store,
-                        prefs: prefs
-                    )
-                }
+            .onChange(of: isSidebarVisible && isSectionActive) { _, visible in
+                feedModel.setSidebarVisible(visible)
             }
-            Button("归档会话") {
-                let key = SessionAddress.runtimeJid(workspaceJid: target.workspaceJid, sessionId: target.session.id)
-                workspaceSidebarPrefs?.setSessionArchived(true, for: key)
-                store.showToast("已归档会话「\(target.session.name)」")
+            .onDisappear {
+                feedModel.endObserving(observationToken)
             }
-            Button("取消", role: .cancel) {}
-        } message: { target in
-            Text(HCSidebarSessionRemovalPolicy.protectionMessage(groupName: target.groupName))
-        }
-        .hcAlert("新建分组", item: $sessionPendingCreateGroup) { target in
-            TextField("分组名称（最多 32 字）", text: $newCustomGroupNameDraft)
-            Button("取消", role: .cancel) {}
-            Button("创建并移入") {
-                guard let prefs = workspaceSidebarPrefs,
-                      let group = prefs.createCustomGroup(named: newCustomGroupNameDraft) else { return }
-                Task {
-                    await SidebarCustomGroupCoordinator.moveSessionToGroup(
-                        workspaceJid: target.workspaceJid,
-                        session: target.session,
-                        groupId: group.id,
-                        store: store,
-                        prefs: prefs
-                    )
-                }
+            .background {
+                SessionsListModalsHost(
+                    store: store,
+                    scene: scene,
+                    workspacePendingDelete: $workspacePendingDelete,
+                    workspacePendingRename: $workspacePendingRename,
+                    workspaceRenameDraft: $workspaceRenameDraft,
+                    workspaceForIconPicker: $workspaceForIconPicker,
+                    workspaceForFiles: $workspaceForFiles,
+                    settingsWorkspace: $settingsWorkspace,
+                    sessionPendingDelete: $sessionPendingDelete,
+                    sessionProtectedFromDelete: $sessionProtectedFromDelete,
+                    sessionPendingCreateGroup: $sessionPendingCreateGroup,
+                    newCustomGroupNameDraft: $newCustomGroupNameDraft,
+                    sessionPendingRename: $sessionPendingRename,
+                    sessionRenameDraft: $sessionRenameDraft
+                )
             }
-        } message: { _ in
-            Text("创建自定义分组并将该会话直接移入其中（若原已置顶将自动取消置顶）。")
-        }
-        .hcAlert("重命名会话", item: $sessionPendingRename) { target in
-            TextField("会话名称（最多 40 字）", text: $sessionRenameDraft)
-                .onChange(of: sessionRenameDraft) { _, value in
-                    let clamped = SessionNameLimit.clamped(value)
-                    if clamped != value { sessionRenameDraft = clamped }
-                }
-            Button("取消", role: .cancel) {}
-            Button("保存") {
-                let nextName = sessionRenameDraft
-                Task {
-                    await store.renameSession(
-                        workspaceJid: target.workspaceJid,
-                        sessionId: target.session.id,
-                        name: nextName
-                    )
-                }
-            }
-        } message: { _ in
-            Text("会话名称最多 \(SessionNameLimit.maxLength) 字，输入到上限后不能再继续输入。")
-        }
-        // The selected worker only stays drawn beside a detail column. Not the size class: the
-        // split view's sidebar column reports compact on an iPad too.
-        .onAppear { feedModel.keepsSelectedWorkerVisible = hasDetailColumn }
-        .sheet(item: $workspaceForIconPicker) { ws in
-            if let account = scene.accountSession, ws.readOnly != true {
-                WorkspaceIconPickerSheet(workspace: ws, account: account)
-            }
-        }
-        .sheet(item: $workspaceForFiles) { ws in
-            WorkspaceFilesBrowserSheet(workspace: ws, sessionId: nil)
-        }
-        .openWebRoute(on: $settingsWorkspace) { HCWebRoute.workspaceSettings(folder: $0.folder) }
     }
 
     @ViewBuilder
