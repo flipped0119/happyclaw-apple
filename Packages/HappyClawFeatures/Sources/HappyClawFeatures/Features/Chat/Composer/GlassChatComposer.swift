@@ -80,6 +80,12 @@ struct GlassChatComposer: View {
         #endif
     }
 
+    /// Only true macOS desktop keeps the two-tier `.card` composer at rest (FLP-506).
+    /// iPhone, iPhone Duo (outer & unfolded), and iPad all rest as a 48pt single-row `.capsule`.
+    var keepsCardPresentationAtRest: Bool {
+        HCComposerPresentation.keepsCardAtRest(isMac: HCPlatform.isMac)
+    }
+
     var isCompactWidth: Bool {
         #if canImport(UIKit)
         horizontalSizeClass == .compact
@@ -157,7 +163,7 @@ struct GlassChatComposer: View {
         let originSessionKey = scene.activeSessionKey
         let holdGeneration: UInt64?
         if HCComposerPostSendHoldPolicy.shouldHoldCardOnSend(
-            isDesktop: isDesktopLayout,
+            isDesktop: keepsCardPresentationAtRest,
             isKeyboardActive: isKeyboardActive,
             isComposerFocused: wasFocused
         ) {
@@ -193,7 +199,7 @@ struct GlassChatComposer: View {
                scene.activeSessionKey == originSessionKey,
                liveKeyboardActive,
                HCComposerPostSendHoldPolicy.shouldRestoreFocusAfterSend(
-                   isDesktop: isDesktopLayout,
+                   isDesktop: keepsCardPresentationAtRest,
                    isKeyboardActive: liveKeyboardActive,
                    wasComposerFocused: wasFocused
                ),
@@ -282,16 +288,30 @@ struct GlassChatComposer: View {
             isStopping: stopping,
             modal: scene.escapeModalState
         )
-        let isDesktop = isDesktopLayout
+        let isEditingQueuedItem: Bool = {
+            guard let editingId = scene.sidebarTransientState.queuedFollowUpEditingId else { return false }
+            let editingSessionKey = scene.sidebarTransientState.queuedFollowUpEditingSessionKey
+            return (editingSessionKey == nil || editingSessionKey == scene.activeSessionKey)
+                && queuedItems.contains(where: { $0.id == editingId })
+        }()
+        let composerFocusedForPresentation = HCComposerPresentation.isComposerFocusedForPresentation(
+            isComposerFieldFocused: isComposerFocused.wrappedValue,
+            isKeyboardActive: isKeyboardActive,
+            isEditingQueuedItem: isEditingQueuedItem
+        )
         let presentation = HCComposerPresentation.resolve(
-            isDesktop: isDesktop,
-            focused: isKeyboardActive || isComposerFocused.wrappedValue,
+            isDesktop: keepsCardPresentationAtRest,
+            focused: composerFocusedForPresentation,
             hasDraft: hasText,
             hasAttachments: hasAttachments || scene.replyingToMessage != nil,
             hasQueuedItems: !queuedItems.isEmpty,
             holdingCardAfterSend: holdCardAfterSend
         )
         let isCapsule = presentation == .capsule
+        let queuedTrayPlacement = HCComposerQueuedTrayPlacement.resolve(
+            keepsCardAtRest: keepsCardPresentationAtRest,
+            hasQueuedItems: !queuedItems.isEmpty
+        )
         let toolbarLayout = HCComposerToolbarPolicy.resolve(
             isCompactWidth: isCompactWidth,
             isKeyboardActive: isKeyboardActive,
@@ -302,7 +322,7 @@ struct GlassChatComposer: View {
             isSteerMode: scene.composerFollowUpMode == .steer
         )
 
-        VStack(spacing: isKeyboardActive ? 0 : 6) {
+        VStack(spacing: isKeyboardActive ? 0 : HCComposerMetrics.queuedTrayCapsuleSpacing) {
             GlassChatComposerAuxBanners(
                 voiceDictation: voiceDictation,
                 showsAutocompleteOverlay: showsAutocompleteOverlay,
@@ -322,11 +342,33 @@ struct GlassChatComposer: View {
                 }
             )
 
-            VStack(alignment: .leading, spacing: 0) {
-                GlassChatComposerQueuedTray(
+            if queuedTrayPlacement == .detachedAboveComposer {
+                #if canImport(UIKit)
+                GlassChatComposerDetachedQueuedTray(
                     queuedItems: queuedItems,
-                    isKeyboardActive: isKeyboardActive
+                    isKeyboardActive: isKeyboardActive,
+                    flatSurface: isSoftwareKeyboardVisible
                 )
+                .padding(.bottom, isKeyboardActive ? HCComposerMetrics.queuedTrayCapsuleSpacing : 0)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                #else
+                GlassChatComposerDetachedQueuedTray(
+                    queuedItems: queuedItems,
+                    isKeyboardActive: isKeyboardActive,
+                    flatSurface: false
+                )
+                .padding(.bottom, isKeyboardActive ? HCComposerMetrics.queuedTrayCapsuleSpacing : 0)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                #endif
+            }
+
+            VStack(alignment: .leading, spacing: 0) {
+                if queuedTrayPlacement == .fusedInsideCard {
+                    GlassChatComposerQueuedTray(
+                        queuedItems: queuedItems,
+                        isKeyboardActive: isKeyboardActive
+                    )
+                }
 
                 let textLineLimit = HCComposerLayoutPolicy.composerLineLimit(
                     isKeyboardActive: isKeyboardActive,
@@ -358,7 +400,7 @@ struct GlassChatComposer: View {
 
                     HStack(alignment: isCapsule ? .center : .bottom, spacing: 6) {
                         if isCapsule {
-                            plusMenu(well: true)
+                            capsulePlusMenuButton
                                 .transition(.opacity)
                         }
                         composerInputLeaf(
@@ -450,7 +492,12 @@ struct GlassChatComposer: View {
             #endif
             .animation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion), value: scene.composerAttachments.count)
             .animation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion), value: scene.replyingToMessage?.id)
-            .animation(HCMotion.resolve(HCComposerMotion.keyboard, reduceMotion: reduceMotion), value: presentation)
+        }
+        .animation(HCMotion.resolve(HCComposerMotion.keyboard, reduceMotion: reduceMotion), value: presentation)
+        .onChange(of: queuedItems.isEmpty) { _, isEmpty in
+            if isEmpty, scene.sidebarTransientState.queuedFollowUpsCollapsed {
+                scene.sidebarTransientState.queuedFollowUpsCollapsed = false
+            }
         }
         .padding(
             HCDuoOuterLayoutPolicy.composerVerticalBarCompensation(
@@ -461,6 +508,32 @@ struct GlassChatComposer: View {
         .background {
             composerModalsHost
         }
+    }
+
+    private var capsulePlusMenuButton: some View {
+        #if canImport(UIKit)
+        let cameraBinding = $showCameraPicker
+        #else
+        let cameraBinding = Binding.constant(false)
+        #endif
+        return GlassChatComposerCapsulePlusMenu(
+            scene: scene,
+            activeModelLabel: activeModelLabel,
+            isUploadingFile: store.isUploadingFile,
+            pasteboardHasImages: pasteboardHasImages,
+            isComposerFocused: isComposerFocused,
+            isComposerModalPresented: isComposerModalPresented,
+            showModelPicker: $showModelPicker,
+            showFileImporter: $showFileImporter,
+            showPhotoPicker: $showPhotoPicker,
+            showCameraPicker: cameraBinding,
+            onPasteImages: {
+                if !pasteComposerImages() {
+                    store.showToast("剪贴板中没有可用图片")
+                }
+            },
+            onShowToast: { store.showToast($0) }
+        )
     }
 
     private var composerModalsHost: some View {
