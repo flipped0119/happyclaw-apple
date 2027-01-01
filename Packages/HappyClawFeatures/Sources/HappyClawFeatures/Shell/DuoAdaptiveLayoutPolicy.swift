@@ -241,4 +241,48 @@ public enum HCDuoAdaptiveLayoutPolicy: Equatable, Sendable {
     ) -> String? {
         feedTargetWorkspaceJid ?? sceneSelectedWorkspaceJid ?? storeSelectedWorkspaceJid ?? firstWorkspaceJid
     }
+
+    // MARK: - iPhone Duo Hinge & Book Posture
+
+    public static func isBookPosture(
+        posture: HCDuoWindowPosture,
+        hingeState: HCDuoHingeState,
+        inspectorPresented: Bool = false,
+        protectsInspectorSpace: Bool = true,
+        forcedBookOverride: Bool = HCDuoFoldPosturePolicy.isForcedBookModeEnabled()
+    ) -> Bool {
+        // Enforce Inspector <-> Sidebar mutual exclusion: Book Posture keeps the 50/50 sidebar
+        // permanently visible, so opening the trailing Inspector on a space-constrained regular
+        // window yields Book Posture back to the collapsible split shell (`.detailOnly` + 56pt rail).
+        if inspectorPresented && protectsInspectorSpace {
+            return false
+        }
+        return HCDuoFoldPosturePolicy.isBookPosture(
+            isWideRegular: posture == .wideRegular,
+            hingeState: hingeState,
+            forcedBookOverride: forcedBookOverride
+        )
+    }
+
+    public static func foldTransitionBlurRadius(
+        hingeState: HCDuoHingeState,
+        reduceMotion: Bool,
+        reduceTransparency: Bool
+    ) -> CGFloat {
+        HCDuoFoldPosturePolicy.foldTransitionBlurRadius(
+            hingeState: hingeState,
+            reduceMotion: reduceMotion,
+            reduceTransparency: reduceTransparency
+        )
+    }
+
+    public static func creaseInsets(
+        isBookPosture: Bool,
+        containerWidth: CGFloat
+    ) -> HCDuoCreaseInsets {
+        HCDuoFoldPosturePolicy.creaseInsets(
+            isBookPosture: isBookPosture,
+            containerWidth: containerWidth
+        )
+    }
 }
