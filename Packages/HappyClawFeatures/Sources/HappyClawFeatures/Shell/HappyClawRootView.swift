@@ -181,9 +181,13 @@ private struct MainShellView: View {
                 proxy.size
             } action: { nextSize in
                 measuredWindowSize = nextSize
+                let effectiveRegular = HCShellChromePolicy.usesSectionShell(
+                    isRegularWidth: regular,
+                    containerWidth: nextSize.width
+                )
                 let next = ShellLayoutMetrics.resolve(
                     size: nextSize,
-                    isRegularWidth: regular,
+                    isRegularWidth: effectiveRegular,
                     isiPadOnMac: isiPadOnMac,
                     previous: layoutMetrics
                 )
@@ -192,9 +196,13 @@ private struct MainShellView: View {
                 }
             }
             .onChange(of: regular) { _, nowRegular in
+                let effectiveRegular = HCShellChromePolicy.usesSectionShell(
+                    isRegularWidth: nowRegular,
+                    containerWidth: measuredWindowSize.width
+                )
                 let next = ShellLayoutMetrics.resolve(
                     size: measuredWindowSize,
-                    isRegularWidth: nowRegular,
+                    isRegularWidth: effectiveRegular,
                     isiPadOnMac: isiPadOnMac,
                     previous: layoutMetrics
                 )
@@ -216,33 +224,55 @@ private struct MainShellView: View {
     }
 
     private var usesSectionShell: Bool {
+        #if canImport(UIKit)
+        HCShellChromePolicy.usesSectionShell(
+            isRegularWidth: isRegularWidth,
+            containerWidth: measuredWindowSize.width
+        )
+        #else
         HCShellChromePolicy.usesSectionShell(isRegularWidth: isRegularWidth)
+        #endif
     }
 
     var body: some View {
         Group {
+            #if canImport(UIKit)
+            if measuredWindowSize.width <= 0 {
+                // FLP-499: wait one layout pass for `.onGeometryChange` so neither a premature
+                // `NavigationSplitView` (crash risk at 466×678) nor a transient `TabView` mounts.
+                palette.canvas.ignoresSafeArea()
+            } else if usesSectionShell {
+                UnifiedRegularSplitShell(layoutMetrics: layoutMetrics)
+            } else {
+                tabView()
+            }
+            #else
             if usesSectionShell {
                 UnifiedRegularSplitShell(layoutMetrics: layoutMetrics)
             } else {
                 tabView()
             }
+            #endif
         }
         .tint(palette.accent)
+        .environment(\.chatRowUIState, scene.rowUIState)
+        .environment(\.hcSidebarTransientState, scene.sidebarTransientState)
+        .environment(\.hcSidebarModalsHoisted, true)
+        .background { MainShellHoistedModalsDriver() }
         #if canImport(UIKit)
         .background { windowObserver }
         #endif
+        .onAppear {
+            scene.hostsSharedInChatSearch = true
+        }
+        .onDisappear {
+            scene.hostsSharedInChatSearch = false
+        }
         .onChange(of: usesSectionShell) { wasRegular, nowRegular in
-            // Preserve Settings and Agents deep navigation routes across compact ⇄ regular transitions.
-            let nextPlatform = HCAdaptiveNavigationPolicy.transitionPlatformState(
-                toRegular: nowRegular,
-                compactPath: scene.platformPath,
-                splitSelection: scene.selectedPlatformDestination,
-                detailPath: scene.platformDetailPath
-            )
-            scene.platformPath = nextPlatform.compactPath
-            scene.selectedPlatformDestination = nextPlatform.splitSelection
-            scene.platformDetailPath = nextPlatform.detailPath
-
+            // Preserve Agents deep navigation routes across compact ⇄ regular transitions.
+            // Settings routes (`platformPath` / `selectedPlatformDestination`) are reconciled directly
+            // by `PlatformHubView` once its actual container width (which may stay single-column in a
+            // < 640pt regular sheet) is measured (FLP-499 / FLP-495).
             let nextAgent = HCAdaptiveNavigationPolicy.transitionAgentSelection(
                 toRegular: nowRegular,
                 compactPath: scene.agentsCompactPath,
@@ -251,17 +281,27 @@ private struct MainShellView: View {
             scene.agentsCompactPath = nextAgent.compactPath
             scene.agentsSelectedProfileId = nextAgent.selectedProfileId
 
+            let nextWorkItem = HCShellChromePolicy.transitionChatWorkItemRoute(
+                toRegular: nowRegular,
+                activeSection: scene.selectedTab,
+                chatDetailPath: scene.chatDetailPath,
+                presentedWorkItemDetailID: scene.presentedWorkItemDetailID
+            )
+            if scene.chatDetailPath != nextWorkItem.chatDetailPath {
+                scene.chatDetailPath = nextWorkItem.chatDetailPath
+            }
+            if scene.presentedWorkItemDetailID != nextWorkItem.presentedWorkItemDetailID {
+                scene.presentedWorkItemDetailID = nextWorkItem.presentedWorkItemDetailID
+            }
+
             if wasRegular && !nowRegular {
                 // Closing regular Settings Sheet when collapsing to compact switches cleanly to the Settings tab.
                 if scene.settingsSheetPresented {
                     scene.settingsSheetPresented = false
                     scene.selectedTab = .platform
-                }
-                if scene.inspectorPresented {
-                    scene.inspectorPresented = false
-                }
-                if !scene.chatDetailPath.isEmpty {
-                    scene.chatDetailPath = []
+                } else if scene.chatInboxPresented {
+                    // Converge open Inbox sheet into CompactChatWorkbenchView's navigation stack without ghost modals.
+                    scene.selectedTab = .chat
                 }
             } else if !wasRegular && nowRegular {
                 if HCShellChromePolicy.section(for: scene.selectedTab) == .platform {
@@ -269,6 +309,20 @@ private struct MainShellView: View {
                     scene.applyRegularSettingsTabRedirect(.chat)
                 }
             }
+        }
+        .onChange(of: scene.chatDetailPath) { _, newPath in
+            // If a compact-width shell (including a 466pt Duo fold transient with a stale regular trait)
+            // receives a work-item push onto `chatDetailPath`, translate it immediately to the root sheet
+            // so tapping the work-item detail button never silently drops into an unmounted stack.
+            guard !usesSectionShell, !newPath.isEmpty else { return }
+            let nextWorkItem = HCShellChromePolicy.transitionChatWorkItemRoute(
+                toRegular: false,
+                activeSection: scene.selectedTab,
+                chatDetailPath: newPath,
+                presentedWorkItemDetailID: scene.presentedWorkItemDetailID
+            )
+            scene.chatDetailPath = nextWorkItem.chatDetailPath
+            scene.presentedWorkItemDetailID = nextWorkItem.presentedWorkItemDetailID
         }
         .onChange(of: scene.selectedTab) { _, newTab in
             if newTab == .workspaces {
@@ -377,7 +431,6 @@ private struct CompactChatWorkbenchView: View {
             scene.seedSelectionSynchronouslyIfPossible()
             seedInitialCompactRouteIfNeeded()
             consumePendingOpenChatDetail()
-            if scene.inspectorPresented { scene.inspectorPresented = false }
             if scene.chatInboxPresented {
                 compactPath = HCAdaptiveNavigationPolicy.compactChatPath(compactPath, inboxPresented: true)
             }
@@ -443,5 +496,43 @@ private struct CompactChatWorkbenchView: View {
         scene.pendingOpenChatDetail = false
         preferredCompactColumn = .detail
         pushActiveSessionInCompact()
+    }
+}
+
+/// Zero-size sibling modal host mounted above `MainShellView`'s compact ⇄ regular branch so
+/// scene-level sheets (`QuickWorkspaceSwitcherSheet`, `WorkspaceFilesBrowserSheet`,
+/// `BackgroundTasksSheetView`, `HCSafariView`, and `SessionsListModalsHost`) stay alive across
+/// Duo fold/unfold and Book Posture transitions without dismissing drafts or spawning ghost modals (FLP-495).
+private struct MainShellHoistedModalsDriver: View {
+    @Environment(SceneSession.self) private var scene
+
+    var body: some View {
+        @Bindable var bindableSidebarState = scene.sidebarTransientState
+        let store = scene.store
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .background {
+                ChatShellSheetsHost(store: store, scene: scene)
+            }
+            .background {
+                SessionsListModalsHost(
+                    store: store,
+                    scene: scene,
+                    workspacePendingDelete: $bindableSidebarState.workspacePendingDelete,
+                    workspacePendingRename: $bindableSidebarState.workspacePendingRename,
+                    workspaceRenameDraft: $bindableSidebarState.workspaceRenameDraft,
+                    workspaceForIconPicker: $bindableSidebarState.workspaceForIconPicker,
+                    workspaceForFiles: $bindableSidebarState.workspaceForFiles,
+                    settingsWorkspace: $bindableSidebarState.settingsWorkspace,
+                    sessionPendingDelete: $bindableSidebarState.sessionPendingDelete,
+                    sessionProtectedFromDelete: $bindableSidebarState.sessionProtectedFromDelete,
+                    sessionPendingCreateGroup: $bindableSidebarState.sessionPendingCreateGroup,
+                    newCustomGroupNameDraft: $bindableSidebarState.newCustomGroupNameDraft,
+                    sessionPendingRename: $bindableSidebarState.sessionPendingRename,
+                    sessionRenameDraft: $bindableSidebarState.sessionRenameDraft
+                )
+            }
     }
 }

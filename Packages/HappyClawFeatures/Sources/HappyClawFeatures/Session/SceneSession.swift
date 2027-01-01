@@ -113,6 +113,10 @@ public final class SceneSession: Identifiable {
     /// Window-scoped sidebar & in-chat search transient UI state (rename drafts, modals, search bar)
     /// owned by `SceneSession` so global `Esc` / `⌘F` commands and Book Posture swaps share one source of truth.
     let sidebarTransientState = HCSidebarTransientState()
+    /// Window-scoped chat row UI state (expanded code blocks, traces, `<details>`, horizontal code
+    /// scroll offsets) owned by `SceneSession` so Compact⇄Regular and Book Posture transitions keep
+    /// disclosures open without collapsing or jumping scroll; reset on `rebind(to:)` (FLP-495).
+    public private(set) var rowUIState = ChatRowUIStateStore()
     /// True while composer-owned modals (`ModelPickerSheet`, `ComposerPageEditor`, photo/file/camera pickers) are up.
     public var composerModalPresented = false
     /// True while sidebar-owned modals (`SessionsListModalsHost` sheets, alerts, or confirmation dialogs) are up.
@@ -505,6 +509,8 @@ public final class SceneSession: Identifiable {
         settingsSheetPresented = false
         sidebarSearchPresented = false
         sidebarTransientState.reset()
+        rowUIState.pruneScopes(keeping: [])
+        rowUIState = ChatRowUIStateStore()
         composerModalPresented = false
         sidebarModalPresented = false
         rowActionModalPresented = false

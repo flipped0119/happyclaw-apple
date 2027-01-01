@@ -24,6 +24,7 @@ struct AgentsFeatureView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.hcSidebarTransientState) private var shellTransientState
     @State private var fallbackSearchText = ""
+    @State private var measuredWidth: CGFloat = 0
     var embeddedInUnifiedSplit: Bool = false
 
     private var searchText: String {
@@ -59,7 +60,11 @@ struct AgentsFeatureView: View {
     }
 
     private var usesSingleStack: Bool {
-        !isRegularWidth || embeddedInUnifiedSplit
+        HCShellChromePolicy.agentsUsesSingleStack(
+            isRegularWidth: isRegularWidth,
+            embeddedInUnifiedSplit: embeddedInUnifiedSplit,
+            containerWidth: measuredWidth
+        )
     }
 
     private var account: AccountSession? {
@@ -109,7 +114,11 @@ struct AgentsFeatureView: View {
             } else {
                 NavigationSplitView {
                     agentListContent(isSplitView: true, selection: $bindableScene.agentsSelectedProfileId)
+                        #if canImport(UIKit)
+                        .navigationSplitViewColumnWidth(HCShellChromePolicy.fixedUIKitSecondarySplitColumnWidth)
+                        #else
                         .navigationSplitViewColumnWidth(min: 260, ideal: 310, max: 380)
+                        #endif
                 } detail: {
                     NavigationStack {
                         if let profile = selectedProfile {
@@ -125,6 +134,23 @@ struct AgentsFeatureView: View {
                 }
                 .navigationSplitViewStyle(.balanced)
             }
+        }
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { nextWidth in
+            let sanitized = nextWidth.isFinite ? nextWidth : 0
+            if abs(sanitized - measuredWidth) >= 1 {
+                measuredWidth = sanitized
+            }
+        }
+        .onChange(of: usesSingleStack) { _, nowSingleStack in
+            let next = HCAdaptiveNavigationPolicy.transitionAgentSelection(
+                toRegular: !nowSingleStack,
+                compactPath: scene.agentsCompactPath,
+                selectedProfileId: scene.agentsSelectedProfileId
+            )
+            scene.agentsCompactPath = next.compactPath
+            scene.agentsSelectedProfileId = next.selectedProfileId
         }
         .task(id: account?.id) {
             let requestedAccount = account

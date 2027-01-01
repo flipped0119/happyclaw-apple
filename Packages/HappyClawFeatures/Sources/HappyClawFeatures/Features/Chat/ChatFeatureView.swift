@@ -30,15 +30,14 @@ struct ChatFeatureView: View {
     /// Visible viewport slice (content coords), quantized by HCChatScrollPolicy.visibleBandQuantum (RFC-0003 P0-4).
     typealias VisibleBand = ChatVisibleBand
 
-    /// Holds the 6 reference-type chat coordinators behind a single `private` `@State` box so
-    /// SwiftUI's `@State` macro defers allocation lazily instead of heap-allocating 6 instances on
+    /// Holds the reference-type chat coordinators behind a single `private` `@State` box so
+    /// SwiftUI's `@State` macro defers allocation lazily instead of heap-allocating instances on
     /// every parent re-initialization of `ChatFeatureView`.
     @MainActor
     private final class Coordinators {
         let scroll = ChatScrollController()
         let viewport = SwiftUIChatViewportAdapter()
         let tableViewport = TableChatViewportAdapter()
-        let rowUIState = ChatRowUIStateStore()
         let rowPin = ChatRowPin()
         let collectionViewport = CollectionChatViewportAdapter()
         let compactFloating = HCCompactFloatingController()
@@ -107,7 +106,9 @@ struct ChatFeatureView: View {
     var viewport: SwiftUIChatViewportAdapter { coordinators.viewport }
     /// The Mac table engine's adapter (`HCChatListEnginePolicy`); idle on other platforms.
     var tableViewport: TableChatViewportAdapter { coordinators.tableViewport }
-    var rowUIState: ChatRowUIStateStore { coordinators.rowUIState }
+    /// Window-scoped row disclosure/fold state owned by `SceneSession` so Compact⇄Regular and
+    /// Book Posture swaps preserve expanded code blocks, traces, and `<details>` (FLP-495).
+    var rowUIState: ChatRowUIStateStore { scene.rowUIState }
     var rowPin: ChatRowPin { coordinators.rowPin }
     /// Adapter of the `UICollectionView` list engine (`HCChatListEnginePolicy`).
     var collectionViewport: CollectionChatViewportAdapter { coordinators.collectionViewport }
