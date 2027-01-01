@@ -207,53 +207,33 @@ struct DuoAdaptiveLayoutTests {
         #expect(repeated.compactPath == [.inbox])
     }
 
-    @Test("Book Posture transitions preserve lifted unsaved editor drafts and defer while modal editors are active")
+    @Test("HCDuoWindowModalProbeBox defers posture swaps during active modal editors and tracks geometry updates before dismissal")
     @MainActor
-    func bookPostureTransitionPreservesEditingDraftsAndModalDeferral() {
-        let state = HCSidebarTransientState()
-        state.workspaceRenameDraft = "Renamed Home Draft"
-        state.sessionRenameDraft = "Session Draft Title"
-        state.agentsSearchText = "researcher"
-        state.automationsSearchText = "nightly"
-        state.queuedFollowUpEditingId = "queued-42"
-        state.queuedFollowUpEditingDraft = "Unsaved follow-up edit text"
+    func modalProbeDeferralTracksLatestGeometryAndDismissal() {
+        let probe = HCDuoWindowModalProbeBox()
+        var modalOpen = true
+        probe.modalPresentationOverride = { modalOpen }
 
         let halfOpen = HCDuoHingeState(status: .partiallyOpen, angleRadians: 2.1)
         let flat = HCDuoHingeState(status: .fullyOpen, angleRadians: .pi)
 
-        // While a modal file editor is open, posture swap defers cleanly without tearing down the modal.
-        let wantsBook = Layout.isBookPosture(posture: .wideRegular, hingeState: halfOpen, forcedBookOverride: false)
-        #expect(wantsBook)
-        var committed = false
-        committed = HCDuoFoldPosturePolicy.resolvedBookPosture(
-            wantsBookPosture: wantsBook,
-            currentBookPosture: committed,
-            hasActiveModalPresentation: true
-        )
-        #expect(!committed)
+        // Start in Book Posture, open a modal editor, then unfold flat -> swap must defer.
+        var committed = true
+        probe.latestDesiredBookPosture = Layout.isBookPosture(posture: .wideRegular, hingeState: flat, forcedBookOverride: false)
+        committed = probe.resolvedNextPosture(currentBookPosture: committed)
+        #expect(committed, "Active modal editor must hold Book Posture instead of tearing down the modal")
 
-        // Once the modal closes, posture switches to Book Posture and back to Flat while all lifted drafts survive.
-        committed = HCDuoFoldPosturePolicy.resolvedBookPosture(
-            wantsBookPosture: wantsBook,
-            currentBookPosture: committed,
-            hasActiveModalPresentation: false
-        )
-        #expect(committed)
-        let wantsFlat = Layout.isBookPosture(posture: .wideRegular, hingeState: flat, forcedBookOverride: false)
-        #expect(!wantsFlat)
-        committed = HCDuoFoldPosturePolicy.resolvedBookPosture(
-            wantsBookPosture: wantsFlat,
-            currentBookPosture: committed,
-            hasActiveModalPresentation: false
-        )
-        #expect(!committed)
+        // While modal is still open, user rotates to tallRegular and re-folds half-open:
+        // latestDesiredBookPosture updates to false (tallRegular cannot be Book Posture).
+        probe.latestDesiredBookPosture = Layout.isBookPosture(posture: .tallRegular, hingeState: halfOpen, forcedBookOverride: false)
+        #expect(!probe.latestDesiredBookPosture)
+        committed = probe.resolvedNextPosture(currentBookPosture: committed)
+        #expect(committed, "Still held while modal remains open")
 
-        #expect(state.workspaceRenameDraft == "Renamed Home Draft")
-        #expect(state.sessionRenameDraft == "Session Draft Title")
-        #expect(state.agentsSearchText == "researcher")
-        #expect(state.automationsSearchText == "nightly")
-        #expect(state.queuedFollowUpEditingId == "queued-42")
-        #expect(state.queuedFollowUpEditingDraft == "Unsaved follow-up edit text")
+        // Modal dismisses -> reconciles directly to the latest tallRegular non-Book posture.
+        modalOpen = false
+        committed = probe.resolvedNextPosture(currentBookPosture: committed)
+        #expect(!committed)
     }
 
     @Test("ShellLayoutMetrics quantizes Book Posture compact crease threshold at 720pt")

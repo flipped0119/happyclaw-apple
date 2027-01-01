@@ -1,4 +1,5 @@
 import SwiftUI
+import HappyClawChatUI
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
@@ -499,21 +500,18 @@ struct UnifiedRegularSplitShell: View {
     }
 
     private func reconcileBookPosture() {
-        let desired = wantsBookPosture
-        let next = HCDuoFoldPosturePolicy.resolvedBookPosture(
-            wantsBookPosture: desired,
-            currentBookPosture: committedBookPosture,
-            hasActiveModalPresentation: modalProbe.hasActiveModalPresentation
-        )
+        modalProbe.latestDesiredBookPosture = wantsBookPosture
+        let next = modalProbe.resolvedNextPosture(currentBookPosture: committedBookPosture)
         if committedBookPosture != next {
             committedBookPosture = next
         }
-        if committedBookPosture == desired {
+        if committedBookPosture == modalProbe.latestDesiredBookPosture {
             bookPostureReconcileTask?.cancel()
             bookPostureReconcileTask = nil
             return
         }
         guard bookPostureReconcileTask == nil else { return }
+        let probe = modalProbe
         bookPostureReconcileTask = Task { @MainActor in
             defer { bookPostureReconcileTask = nil }
             while !Task.isCancelled {
@@ -522,16 +520,11 @@ struct UnifiedRegularSplitShell: View {
                 } catch {
                     return
                 }
-                let latestDesired = wantsBookPosture
-                let resolved = HCDuoFoldPosturePolicy.resolvedBookPosture(
-                    wantsBookPosture: latestDesired,
-                    currentBookPosture: committedBookPosture,
-                    hasActiveModalPresentation: modalProbe.hasActiveModalPresentation
-                )
+                let resolved = probe.resolvedNextPosture(currentBookPosture: committedBookPosture)
                 if committedBookPosture != resolved {
                     committedBookPosture = resolved
                 }
-                if committedBookPosture == latestDesired {
+                if committedBookPosture == probe.latestDesiredBookPosture {
                     return
                 }
             }

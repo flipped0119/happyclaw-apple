@@ -49,18 +49,35 @@ final class HCSidebarTransientState {
 }
 
 /// Lightweight modal-presentation probe box bound to the shell window so Book Posture transitions
-/// can check whether any descendant sheet/editor is currently presented without rebuilding the view tree.
+/// can check whether any descendant sheet/editor is currently presented and reconcile against the
+/// latest desired posture without capturing stale `UnifiedRegularSplitShell` struct copies.
 @MainActor
 final class HCDuoWindowModalProbeBox {
+    var latestDesiredBookPosture = false
+    /// Test-only hook allowing unit tests to inject modal presentation state deterministically.
+    var modalPresentationOverride: (() -> Bool)?
+
     #if canImport(UIKit)
     weak var window: UIWindow?
 
     var hasActiveModalPresentation: Bool {
-        window?.rootViewController?.presentedViewController != nil
+        if let modalPresentationOverride { return modalPresentationOverride() }
+        return window?.rootViewController?.presentedViewController != nil
     }
     #else
-    var hasActiveModalPresentation: Bool { false }
+    var hasActiveModalPresentation: Bool {
+        if let modalPresentationOverride { return modalPresentationOverride() }
+        return false
+    }
     #endif
+
+    func resolvedNextPosture(currentBookPosture: Bool) -> Bool {
+        HCDuoFoldPosturePolicy.resolvedBookPosture(
+            wantsBookPosture: latestDesiredBookPosture,
+            currentBookPosture: currentBookPosture,
+            hasActiveModalPresentation: hasActiveModalPresentation
+        )
+    }
 }
 
 #if canImport(UIKit)
