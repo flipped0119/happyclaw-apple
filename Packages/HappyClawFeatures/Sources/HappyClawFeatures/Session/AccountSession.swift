@@ -201,6 +201,7 @@ public final class AccountSession: Identifiable {
     func scheduleVoiceTranscriptionProbe() {
         guard !isClosed, taskScope.isActive else { return }
         _ = mountedSyncCoordinator.triggerForegroundHousekeeping(isInitial: true)
+        _ = store.appEnvironment?.scheduleNotificationBootstrapIfNeeded(for: self)
     }
 
     func seedVoiceTranscriptionStatus(_ status: AudioTranscribeStatus) {

@@ -80,8 +80,15 @@ struct APNsSettingsSection: View {
                     Task {
                         defer { isRefreshingStatus = false }
                         await pushCenter.refreshAuthorizationStatus()
+                        if let account = environment.currentSession, account.store === store {
+                            environment.reconcileNotificationAuthorizationState(pushCenter.authorizationState, for: account)
+                        }
                         if pushCenter.authorizationState == .authorized || pushCenter.authorizationState == .provisional {
-                            await store.enableAPNsPushNotifications()
+                            if let account = environment.currentSession, account.store === store {
+                                _ = await environment.enableManualAPNsPushNotifications(for: account)
+                            } else {
+                                await store.enableAPNsPushNotifications()
+                            }
                         }
                         await refreshServerStatus()
                     }
@@ -92,7 +99,14 @@ struct APNsSettingsSection: View {
             case .requestPermission, .resyncToken:
                 Button {
                     Task {
-                        await store.enableAPNsPushNotifications()
+                        if promptAction == .requestPermission {
+                            HCNotificationAutoPromptPolicy.markAutoPrompted(in: environment.userDefaults)
+                        }
+                        if let account = environment.currentSession, account.store === store {
+                            _ = await environment.enableManualAPNsPushNotifications(for: account)
+                        } else {
+                            await store.enableAPNsPushNotifications()
+                        }
                         await refreshServerStatus()
                     }
                 } label: {
@@ -149,6 +163,9 @@ struct APNsSettingsSection: View {
             serverStatus = nil
             serverLoadError = nil
             await pushCenter.refreshAuthorizationStatus()
+            if let account = environment.currentSession, account.store === store {
+                environment.reconcileNotificationAuthorizationState(pushCenter.authorizationState, for: account)
+            }
             await refreshServerStatus()
         }
         .onChange(of: scenePhase) { oldPhase, newPhase in
@@ -156,8 +173,15 @@ struct APNsSettingsSection: View {
             Task {
                 let before = pushCenter.authorizationState
                 await pushCenter.refreshAuthorizationStatus()
+                if let account = environment.currentSession, account.store === store {
+                    environment.reconcileNotificationAuthorizationState(pushCenter.authorizationState, for: account)
+                }
                 if APNsPushCenter.NotificationPromptPolicy.shouldAutoEnable(from: before, to: pushCenter.authorizationState) {
-                    await store.enableAPNsPushNotifications()
+                    if let account = environment.currentSession, account.store === store {
+                        _ = await environment.enableManualAPNsPushNotifications(for: account)
+                    } else {
+                        await store.enableAPNsPushNotifications()
+                    }
                 }
                 await refreshServerStatus()
             }

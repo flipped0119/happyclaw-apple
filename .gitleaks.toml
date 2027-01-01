@@ -33,3 +33,12 @@ regexes = [
   '''^eyJ2IjoyfQ\.sig$''',
   '''^aabbccddeeff00112233445566778899$''',
 ]
+
+[[allowlists]]
+description = "FLP-501 单测里故意构造的假 APNs 设备令牌十六进制样本（FLP501NotificationBootstrapTests）"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = [
+  '''^fedcba9876543210$''',
+  '''^a1b2c3d4e5f60708$''',
+]

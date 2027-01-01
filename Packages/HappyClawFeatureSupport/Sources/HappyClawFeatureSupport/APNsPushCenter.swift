@@ -178,6 +178,7 @@ public final class APNsPushCenter: NSObject {
     public private(set) var deviceTokenHex: String?
     public private(set) var lastRegistrationResult: APNsRegistrationResult?
     public private(set) var lastRegistrationMessage: String?
+    public private(set) var lastRegistrationFailed = false
     public private(set) var pendingDeepLinkTarget: PushDeepLinkTarget?
     public private(set) var pendingWorkItemAction: PushWorkItemActionRequest?
     public var onTokenReceived: ((String) -> Void)?
@@ -272,7 +273,10 @@ public final class APNsPushCenter: NSObject {
         }
     }
 
-    public func requestAuthorizationAndRegister() async -> Bool {
+    /// Requests system notification authorization (`.alert`, `.badge`, `.sound`) without calling
+    /// `registerForRemoteNotifications()`, so callers can fence account/session validity after the
+    /// async permission sheet closes before triggering platform APNs registration (`FLP-501`).
+    public func requestNotificationAuthorization() async -> Bool {
         guard isBuildPushCapable else {
             lastRegistrationMessage = Self.missingEntitlementMessage
             return false
@@ -283,13 +287,7 @@ public final class APNsPushCenter: NSObject {
                 options: [.alert, .badge, .sound]
             )
             await refreshAuthorizationStatus()
-            if granted {
-                #if canImport(UIKit)
-                UIApplication.shared.registerForRemoteNotifications()
-                #elseif canImport(AppKit)
-                NSApplication.shared.registerForRemoteNotifications()
-                #endif
-            } else {
+            if !granted {
                 lastRegistrationMessage = "系统未授予通知权限，可在「设置 → 通知 → HappyClaw」开启。"
             }
             return granted
@@ -299,16 +297,43 @@ public final class APNsPushCenter: NSObject {
         }
     }
 
+    public func requestAuthorizationAndRegister() async -> Bool {
+        let granted = await requestNotificationAuthorization()
+        if granted {
+            registerForRemoteNotificationsSilently()
+        }
+        return granted
+    }
+
+    /// Registers for remote notifications without presenting a system authorization alert.
+    /// Intended for `.authorized` and `.provisional` states during post-login bootstrap (`FLP-501`).
+    public func registerForRemoteNotificationsSilently() {
+        guard isBuildPushCapable else {
+            lastRegistrationFailed = true
+            lastRegistrationMessage = Self.missingEntitlementMessage
+            return
+        }
+        guard UserNotificationCenterAvailability.isAvailable() else { return }
+        lastRegistrationFailed = false
+        #if canImport(UIKit)
+        UIApplication.shared.registerForRemoteNotifications()
+        #elseif canImport(AppKit)
+        NSApplication.shared.registerForRemoteNotifications()
+        #endif
+    }
+
     public func handleRegisteredDeviceToken(_ tokenData: Data) {
         let hex = tokenData.map { String(format: "%02x", $0) }.joined()
         if hex != deviceTokenHex { lastRegistrationResult = nil }
         deviceTokenHex = hex
+        lastRegistrationFailed = false
         userDefaults.set(hex, forKey: Self.cachedTokenKey)
         lastRegistrationMessage = "已获取设备 APNs 令牌，正在同步至服务端…"
         onTokenReceived?(hex)
     }
 
     public func handleRegistrationError(_ error: any Error) {
+        lastRegistrationFailed = true
         if Self.isMissingEntitlementError(error) || !isBuildPushCapable {
             lastRegistrationMessage = Self.missingEntitlementMessage
             return
