@@ -1,0 +1,47 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<!--
+  Offline zero-network KaTeX renderer for HappyClaw Apple.
+  Bundles KaTeX (MIT License, see KaTeX-LICENSE.txt) with embedded WOFF2 data-URI fonts.
+  All external network access is blocked via strict CSP, WKURLSchemeHandler allowlist,
+  WKContentRuleList, and WKNavigationDelegate confinement.
+-->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src data:; img-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="katex.min.css">
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    overflow: visible;
+  }
+  /* Offset away from origin so overhanging accents, fractions, and radicals stay inside the viewport. */
+  #out {
+    position: absolute;
+    left: 64px;
+    top: 64px;
+    display: inline-block;
+    white-space: nowrap;
+  }
+  #out.block {
+    padding: 4px 6px;
+  }
+  #out.inline {
+    padding: 0 1px;
+  }
+  .katex {
+    font-size: 1.05em;
+  }
+  .katex-display {
+    margin: 0;
+  }
+</style>
+<script src="katex.min.js"></script>
+<script src="katex-render.js"></script>
+</head>
+<body><div id="out"></div></body>
+</html>

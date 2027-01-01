@@ -464,9 +464,9 @@ public struct MarkdownBlockView: View, Equatable {
                 .hcProseMeasure(enabled: !exportMode)
         case .math(_, let source):
             if exportMode {
-                Text(HCLaTeXMathFormatter.format(source)).hcFont(.body, weight: .regular, design: .serif)
+                HCLaTeXExportBlockView(latex: source)
             } else {
-                HCLaTeXBlockView(latex: source)
+                HCLaTeXBlockView(latex: source, isStreaming: isStreaming)
                     .hcProseMeasure(enabled: true)
             }
         case .image(_, let alt, let source):
@@ -478,17 +478,12 @@ public struct MarkdownBlockView: View, Equatable {
                 MarkdownImageView(alt: alt, source: source)
             }
         case .paragraph(_, let text):
-            VStack(alignment: .leading, spacing: 10) {
-                inlineText(text, basePointSize: HCMarkdownProseStyle.Level.body.basePointSize)
-                    .font(palette.proseFont(size: 17))
-                    .tracking(HCMarkdownProseStyle.Level.body.trackingPoints(textScale: textScale))
-                    .foregroundStyle(palette.textPrimary)
-                    .lineSpacing(4.5)
-                if !exportMode, MarkdownReader.containsInlineMath(text) {
-                    MarkdownBrowserLink(url: browserURL)
-                }
-            }
-            .hcProseMeasure(enabled: !exportMode && HCMarkdownProseStyle.capsMeasure(for: block))
+            inlineText(text, basePointSize: HCMarkdownProseStyle.Level.body.basePointSize)
+                .font(palette.proseFont(size: 17))
+                .tracking(HCMarkdownProseStyle.Level.body.trackingPoints(textScale: textScale))
+                .foregroundStyle(palette.textPrimary)
+                .lineSpacing(4.5)
+                .hcProseMeasure(enabled: !exportMode && HCMarkdownProseStyle.capsMeasure(for: block))
         }
     }
 
@@ -521,38 +516,47 @@ public struct MarkdownBlockView: View, Equatable {
 
     @ViewBuilder
     private func inlineText(_ raw: String, basePointSize: CGFloat = HCMarkdownProseStyle.Level.body.basePointSize) -> some View {
-        // While streaming an open block, repair unclosed trailing emphasis/links/images so the text
-        // never flashes raw `**` markers and jumps line wraps when the closing delimiter arrives.
         let effective = (isStreaming && !sealed) ? MarkdownStreamingTailRepair.repair(raw) : raw
-        let attributed = HCFormulaMetrics.inlineAttributedText(
-            effective,
-            basePointSize: basePointSize,
-            dynamicTypeSize: dynamicTypeSize,
-            palette: palette,
-            cacheResult: sealed
-        )
-        #if canImport(UIKit)
-        if let links = HCTextLinks(attributed) {
-            if allowSelection {
-                Text(attributed)
-                    .modifier(HCLinkPressModifier(links: links))
-                    .textSelection(.enabled)
+        if MarkdownReader.containsInlineMath(effective), !isStreaming {
+            HCInlineMathProseText(
+                raw: raw,
+                basePointSize: basePointSize,
+                sealed: sealed,
+                isStreaming: isStreaming,
+                allowSelection: allowSelection,
+                exportMode: exportMode
+            )
+        } else {
+            let attributed = HCFormulaMetrics.inlineAttributedText(
+                effective,
+                basePointSize: basePointSize,
+                dynamicTypeSize: dynamicTypeSize,
+                palette: palette,
+                cacheResult: sealed
+            )
+            #if canImport(UIKit)
+            if let links = HCTextLinks(attributed) {
+                if allowSelection {
+                    Text(attributed)
+                        .modifier(HCLinkPressModifier(links: links))
+                        .textSelection(.enabled)
+                } else {
+                    Text(attributed)
+                        .modifier(HCLinkPressModifier(links: links))
+                }
+            } else if allowSelection {
+                Text(attributed).textSelection(.enabled)
             } else {
                 Text(attributed)
-                    .modifier(HCLinkPressModifier(links: links))
             }
-        } else if allowSelection {
-            Text(attributed).textSelection(.enabled)
-        } else {
-            Text(attributed)
+            #else
+            if allowSelection {
+                Text(attributed).textSelection(.enabled)
+            } else {
+                Text(attributed)
+            }
+            #endif
         }
-        #else
-        if allowSelection {
-            Text(attributed).textSelection(.enabled)
-        } else {
-            Text(attributed)
-        }
-        #endif
     }
 }
 

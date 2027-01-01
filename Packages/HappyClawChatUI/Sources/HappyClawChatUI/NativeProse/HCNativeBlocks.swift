@@ -39,6 +39,7 @@ public struct HCNativeQuote: View {
     public let block: MarkdownBlock
     public var allowSelection: Bool = true
     public var browserURL: URL? = nil
+    public var isStreaming: Bool = false
     public var foldPart: Int? = nil
     public var quoteDepth: Int = 0
 
@@ -58,11 +59,12 @@ public struct HCNativeQuote: View {
                     content: text,
                     allowSelection: allowSelection,
                     browserURL: browserURL,
+                    isStreaming: isStreaming,
                     foldPart: foldPart,
                     quoteDepth: quoteDepth + 1
                 )
             } else {
-                HCNativeProseBlocks(blocks: [block])
+                HCNativeProseBlocks(blocks: [block], allowAsyncMath: !isStreaming)
             }
         }
         .padding(.leading, 13)
