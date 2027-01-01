@@ -23,8 +23,11 @@ Usage:
   python3 -I ci/check_perf_guards.py --self-test  run built-in unit tests
 """
 
+from __future__ import annotations
+
 from collections import Counter
 import json
+import math
 from pathlib import Path
 import re
 import sys
@@ -72,7 +75,26 @@ CACHE_DIRECT_DECL_RE = re.compile(
     r"|=\s*NSCache\s*<"
     r")"
 )
-ZERO_LITERAL_RE = re.compile(r"^[+-]?0+(?:_0*)*(?:\.0+(?:_0*)*)?$")
+INT_CAST_NAMES = frozenset({"Int", "Int8", "Int16", "Int32", "Int64", "UInt", "UInt8", "UInt16", "UInt32", "UInt64"})
+FLOAT_CAST_NAMES = frozenset({"Double", "Float"})
+NUMERIC_CAST_NAMES = INT_CAST_NAMES | FLOAT_CAST_NAMES
+SWIFT_ZERO_MEMBER_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:(?:Int|Int8|Int16|Int32|Int64|UInt|UInt8|UInt16|UInt32|UInt64|Double|Float)\s*)?\.\s*zero\b"
+)
+SWIFT_NUM_TOKEN_RE = re.compile(
+    r"""
+    \s*(?:
+        (?P<hexfloat>0[xX][0-9A-Fa-f_]+(?:\.[0-9A-Fa-f_]+)?[pP][+-]?[0-9_]+)
+      | (?P<radix>0[xXbBoO][0-9A-Fa-f_]+)
+      | (?P<float>[0-9][0-9_]*(?:\.[0-9][0-9_]*)?[eE][+-]?[0-9_]+|[0-9][0-9_]*\.[0-9][0-9_]*)
+      | (?P<int>[0-9][0-9_]*)
+      | (?P<ident>[A-Za-z_][A-Za-z0-9_]*)
+      | (?P<op><<|>>|[+\-*/%&|^~()])
+      | (?P<bad>.)
+    )
+    """,
+    re.VERBOSE,
+)
 RETURN_IDENT_RE = re.compile(r"\breturn\s+(\w+)\b")
 
 EXCLUDED_DIRS = {".build", "DerivedData", "Tests", "UITests", "HappyClawDemo"}
@@ -288,16 +310,240 @@ def _strip_outer_parens(expr: str) -> str:
     return s
 
 
-def has_positive_cache_limit(snippet: str, var_name: str) -> bool:
-    """True when `snippet` assigns a non-zero `countLimit` or `totalCostLimit` on `var_name`."""
+class _SwiftConstParser:
+    """Recursive-descent evaluator for constant Swift numeric expressions using Swift precedence."""
+
+    def __init__(self, tokens: list[tuple[str, str]]) -> None:
+        self.tokens = tokens
+        self.pos = 0
+
+    def peek(self) -> tuple[str, str] | None:
+        return self.tokens[self.pos] if self.pos < len(self.tokens) else None
+
+    def consume(self) -> tuple[str, str]:
+        tok = self.tokens[self.pos]
+        self.pos += 1
+        return tok
+
+    def parse(self) -> int | float | None:
+        val = self._parse_additive()
+        if val is None or self.pos != len(self.tokens):
+            return None
+        return val
+
+    # Swift AdditionPrecedence: +, -, |, ^ (left-associative)
+    def _parse_additive(self) -> int | float | None:
+        left = self._parse_multiplicative()
+        if left is None:
+            return None
+        while (tok := self.peek()) is not None and tok[0] == "op" and tok[1] in ("+", "-", "|", "^"):
+            op = self.consume()[1]
+            right = self._parse_multiplicative()
+            if right is None:
+                return None
+            if op == "+":
+                left = left + right
+            elif op == "-":
+                left = left - right
+            elif isinstance(left, int) and isinstance(right, int):
+                left = (left | right) if op == "|" else (left ^ right)
+            else:
+                return None
+        return left
+
+    # Swift MultiplicationPrecedence: *, /, %, & (left-associative)
+    def _parse_multiplicative(self) -> int | float | None:
+        left = self._parse_shift()
+        if left is None:
+            return None
+        while (tok := self.peek()) is not None and tok[0] == "op" and tok[1] in ("*", "/", "%", "&"):
+            op = self.consume()[1]
+            right = self._parse_shift()
+            if right is None:
+                return None
+            if op == "*":
+                left = left * right
+            elif op == "/":
+                if right == 0:
+                    return None
+                if isinstance(left, int) and isinstance(right, int):
+                    quot = abs(left) // abs(right)
+                    left = -quot if (left < 0) ^ (right < 0) else quot
+                else:
+                    left = left / right
+            elif op == "%":
+                if right == 0:
+                    return None
+                if isinstance(left, int) and isinstance(right, int):
+                    rem = abs(left) % abs(right)
+                    left = -rem if left < 0 else rem
+                else:
+                    return None
+            elif isinstance(left, int) and isinstance(right, int):
+                left = left & right
+            else:
+                return None
+        return left
+
+    # Swift BitwiseShiftPrecedence: <<, >> (higher than * and +, left-associative)
+    def _parse_shift(self) -> int | float | None:
+        left = self._parse_unary()
+        if left is None:
+            return None
+        while (tok := self.peek()) is not None and tok[0] == "op" and tok[1] in ("<<", ">>"):
+            op = self.consume()[1]
+            right = self._parse_unary()
+            if right is None or not isinstance(left, int) or not isinstance(right, int):
+                return None
+            if right < 0:
+                return None
+            # Swift `Int` is 64-bit signed on supported Apple platforms:
+            # shifting by >= 64 clears positive values (and `1 << 63` wraps to Int.min < 0).
+            if op == "<<":
+                if right >= 64:
+                    left = 0
+                else:
+                    masked = (left << right) & ((1 << 64) - 1)
+                    left = masked - (1 << 64) if masked >= (1 << 63) else masked
+            else:
+                if right >= 64:
+                    left = -1 if left < 0 else 0
+                else:
+                    left = left >> right
+        return left
+
+    def _parse_unary(self) -> int | float | None:
+        tok = self.peek()
+        if tok is not None and tok[0] == "op" and tok[1] in ("+", "-", "~"):
+            op = self.consume()[1]
+            val = self._parse_unary()
+            if val is None:
+                return None
+            if op == "+":
+                return +val
+            if op == "-":
+                return -val
+            if isinstance(val, int):
+                return ~val
+            return None
+        return self._parse_primary()
+
+    def _parse_primary(self) -> int | float | None:
+        tok = self.peek()
+        if tok is None:
+            return None
+        kind, text = tok
+        if kind == "op" and text == "(":
+            self.consume()
+            val = self._parse_additive()
+            closing = self.peek()
+            if val is None or closing != ("op", ")"):
+                return None
+            self.consume()
+            return val
+        if kind == "ident" and text in NUMERIC_CAST_NAMES:
+            self.consume()
+            if self.peek() != ("op", "("):
+                return None
+            self.consume()
+            val = self._parse_additive()
+            if val is None or self.peek() != ("op", ")"):
+                return None
+            self.consume()
+            if text in INT_CAST_NAMES:
+                if not math.isfinite(val):
+                    return None
+                return int(val)
+            return float(val)
+        if kind == "hexfloat":
+            self.consume()
+            try:
+                return float.fromhex(text.replace("_", ""))
+            except ValueError:
+                return None
+        if kind == "radix":
+            self.consume()
+            raw = text.replace("_", "")
+            prefix, digits = raw[:2].lower(), raw[2:]
+            if not digits:
+                return None
+            base = {"0x": 16, "0b": 2, "0o": 8}[prefix]
+            try:
+                return int(digits, base)
+            except ValueError:
+                return None
+        if kind == "float":
+            self.consume()
+            try:
+                return float(text.replace("_", ""))
+            except ValueError:
+                return None
+        if kind == "int":
+            self.consume()
+            try:
+                return int(text.replace("_", ""), 10)
+            except ValueError:
+                return None
+        return None
+
+
+def _eval_swift_numeric_expr(expr: str) -> int | float | None:
+    """Safely evaluate a constant Swift numeric expression, or return None if symbolic/dynamic."""
+    normalized = SWIFT_ZERO_MEMBER_RE.sub("0", expr.strip())
+    if not normalized:
+        return None
+    tokens: list[tuple[str, str]] = []
+    for m in SWIFT_NUM_TOKEN_RE.finditer(normalized):
+        kind = m.lastgroup
+        if kind is None or kind == "bad":
+            return None
+        tokens.append((kind, m.group(kind)))
+    if not tokens:
+        return None
+    return _SwiftConstParser(tokens).parse()
+
+
+def _is_positive_limit_expr(rhs: str) -> bool:
+    cleaned = _strip_outer_parens(rhs)
+    if not cleaned:
+        return False
+    val = _eval_swift_numeric_expr(cleaned)
+    if val is not None:
+        return val > 0
+    # Symbolic/runtime limit expression (e.g. `memoryCostLimit`, `Self.maxCount`).
+    return True
+
+
+def evaluate_cache_limit_states(
+    snippet: str,
+    var_name: str,
+    initial: dict[str, bool] | None = None,
+) -> dict[str, bool]:
+    """Track final boundedness of `countLimit` and `totalCostLimit` on `var_name` in lexical order."""
+    state: dict[str, bool] = {
+        "countLimit": bool(initial.get("countLimit", False)) if initial else False,
+        "totalCostLimit": bool(initial.get("totalCostLimit", False)) if initial else False,
+    }
     pat = re.compile(
-        rf"\b{re.escape(var_name)}\s*\.\s*(?:countLimit|totalCostLimit)\s*(?<![=!<>])=(?!=)\s*([^\n;}}]+)"
+        rf"(?:\bself\s*\.\s*|(?<!\.))\b{re.escape(var_name)}\s*\.\s*(countLimit|totalCostLimit)\s*"
+        rf"(?:(\*=)|(?<![=!<>+\-*/%&|^])=(?!=))\s*([^\n;}}]+)"
     )
     for m in pat.finditer(snippet):
-        rhs = _strip_outer_parens(m.group(1))
-        if rhs and not ZERO_LITERAL_RE.fullmatch(rhs):
-            return True
-    return False
+        prop = m.group(1)
+        is_mul_assign = m.group(2) is not None
+        rhs = m.group(3)
+        if is_mul_assign:
+            val = _eval_swift_numeric_expr(_strip_outer_parens(rhs))
+            if val is not None and val <= 0:
+                state[prop] = False
+        else:
+            state[prop] = _is_positive_limit_expr(rhs)
+    return state
+
+
+def has_positive_cache_limit(snippet: str, var_name: str) -> bool:
+    """True when `snippet` leaves `countLimit` or `totalCostLimit` on `var_name` positive."""
+    return any(evaluate_cache_limit_states(snippet, var_name).values())
 
 
 def _mask_shadowing_nested_scopes(scope_text: str, scope_offset: int, var_name: str, decl_pos: int) -> str:
@@ -345,31 +591,60 @@ def find_unbounded_caches(src: str) -> list[tuple[str, int]]:
         covered_spans.append((brace_open, brace_close + 1))
         if PERF_OK_RE.search(raw_lines[line - 1]):
             continue
-        # Require the non-zero limit to be set on the actual returned cache instance in its lexical scope
-        # (ignoring nested blocks that shadow the same name or unrelated local caches).
-        returned_names = [rm.group(1) for rm in RETURN_IDENT_RE.finditer(body)]
-        if returned_names:
-            target_names = list(dict.fromkeys(returned_names))
-        else:
-            target_names = [dm.group(1) for dm in CACHE_DIRECT_DECL_RE.finditer(body)]
+        # Require the non-zero limit to be set on each returned cache instance in its lexical scope
+        # (ignoring deeper nested blocks that shadow the same name or unrelated local caches).
+        return_matches = list(RETURN_IDENT_RE.finditer(body))
 
-        def _closure_target_bounded(target: str) -> bool:
+        def _closure_return_states(target: str, return_pos: int | None) -> dict[str, bool]:
             decl_pat = re.compile(rf"\b(?:let|var)\s+{re.escape(target)}\b")
-            top_decl_pos = -1
-            for dm in decl_pat.finditer(body):
-                nested = [b for b in enclosing_brace_positions(body, dm.start()) if b > 0]
-                if not nested:
-                    top_decl_pos = dm.start()
+            enclosing = enclosing_brace_positions(body, return_pos) if return_pos is not None else [0]
+            if not enclosing:
+                enclosing = [0]
+            chosen_scope_open = 0
+            chosen_decl_pos = -1
+            for scope_open in enclosing:
+                scope_close = find_matching_brace(body, scope_open)
+                scope_slice = body[scope_open : scope_close + 1]
+                for dm in decl_pat.finditer(scope_slice):
+                    nested = [b for b in enclosing_brace_positions(scope_slice, dm.start()) if b > 0]
+                    if not nested:
+                        chosen_scope_open = scope_open
+                        chosen_decl_pos = scope_open + dm.start()
+                        break
+                if chosen_decl_pos != -1:
                     break
-            masked_body = _mask_shadowing_nested_scopes(body, 0, target, top_decl_pos)
-            return has_positive_cache_limit(masked_body, target)
+            scope_close = find_matching_brace(body, chosen_scope_open)
+            sub_end = return_pos if return_pos is not None else scope_close + 1
+            sub_body = body[chosen_scope_open : min(sub_end, scope_close + 1)]
+            masked_body = _mask_shadowing_nested_scopes(sub_body, chosen_scope_open, target, chosen_decl_pos)
+            return evaluate_cache_limit_states(masked_body, target)
 
-        if target_names and all(_closure_target_bounded(target) for target in target_names):
-            continue
-        # Fallback: property configured in its enclosing scope (e.g., init of the owning type).
+        if return_matches:
+            initial_states = [_closure_return_states(rm.group(1), rm.start()) for rm in return_matches]
+        else:
+            direct_names = [dm.group(1) for dm in CACHE_DIRECT_DECL_RE.finditer(body)]
+            initial_states = (
+                [_closure_return_states(target, None) for target in direct_names]
+                if direct_names
+                else [{"countLimit": False, "totalCostLimit": False}]
+            )
+
+        # Apply any subsequent assignments on the owning property in its enclosing scope
+        # independently to each returned target (with the closure body masked out so local
+        # names inside the closure never collide).
         scope_text, scope_offset = enclosing_scope_text(m.start())
-        masked_scope = _mask_shadowing_nested_scopes(scope_text, scope_offset, name, m.start())
-        if has_positive_cache_limit(masked_scope, name):
+        scope_chars = list(scope_text)
+        rel_s = max(0, brace_open - scope_offset)
+        rel_e = min(len(scope_chars), brace_close + 1 - scope_offset)
+        for idx in range(rel_s, rel_e):
+            if scope_chars[idx] != "\n":
+                scope_chars[idx] = " "
+        masked_scope = _mask_shadowing_nested_scopes("".join(scope_chars), scope_offset, name, m.start())
+        final_states = [
+            evaluate_cache_limit_states(masked_scope, name, initial=state)
+            for state in initial_states
+        ]
+        if all(any(state.values()) for state in final_states):
             continue
         unbounded.append((name, line))
 
@@ -718,6 +993,155 @@ class PerfGuardTests(unittest.TestCase):
                 "}()\n"
             ),
             [("cache", 1)],
+        )
+        # FLP-493: non-decimal zero literals, constant zero/negative expressions, and overwrite-to-zero
+        for zero_expr in (
+            "0x0",
+            "0x00_00",
+            "0x_0",
+            "0b0",
+            "0b00_00",
+            "0o0",
+            "00",
+            "0e0",
+            "0.0e10",
+            "0x0p0",
+            "0x0.0p+4",
+            "Int.zero",
+            ".zero",
+            "Int(0)",
+            "Int(0x0)",
+            "Int(0.5)",
+            "Int(-0.9)",
+            "1 - 1",
+            "1 << 2 - 4",
+            "(2 + 3) - 5",
+            "0 * 1024",
+            "0 << 8",
+            "1 << 64",
+            "1 << 63",
+            "1 >> 64",
+            "1 & 2",
+            "5 ^ 5",
+            "1 / 2",
+            "-1",
+            "-0x10",
+            "~0",
+        ):
+            with self.subTest(zero_expr=zero_expr):
+                self.assertEqual(
+                    find_unbounded_caches(
+                        f"let c = NSCache<NSString, NSString>()\nc.countLimit = {zero_expr}\n"
+                    ),
+                    [("c", 1)],
+                )
+        # Positive non-decimal / arithmetic expressions still pass
+        for pos_expr in ("0x40", "1 << 6", "16 * 1024 * 1024", "Int(64)", "memoryCostLimit"):
+            with self.subTest(pos_expr=pos_expr):
+                self.assertEqual(
+                    find_unbounded_caches(
+                        f"let c = NSCache<NSString, NSString>()\nc.totalCostLimit = {pos_expr}\n"
+                    ),
+                    [],
+                )
+        # Setting a positive limit then overwriting it to zero leaves the cache unbounded
+        self.assertEqual(
+            find_unbounded_caches(
+                "let c = NSCache<NSString, NSString>()\n"
+                "c.countLimit = 64\n"
+                "c.countLimit = 0\n"
+            ),
+            [("c", 1)],
+        )
+        self.assertEqual(
+            find_unbounded_caches(
+                "let c = NSCache<NSString, NSString>()\n"
+                "c.countLimit = 64\n"
+                "c.countLimit = 1 - 1\n"
+            ),
+            [("c", 1)],
+        )
+        self.assertEqual(
+            find_unbounded_caches(
+                "let c = NSCache<NSString, NSString>()\n"
+                "c.countLimit = 64\n"
+                "c.countLimit *= 0\n"
+            ),
+            [("c", 1)],
+        )
+        # Overwriting one limit to zero while the other limit remains positive is still bounded
+        self.assertEqual(
+            find_unbounded_caches(
+                "let c = NSCache<NSString, NSString>()\n"
+                "c.countLimit = 64\n"
+                "c.totalCostLimit = 0\n"
+            ),
+            [],
+        )
+        # Overwriting a closure-initialized cache's limit to zero in the enclosing scope must fail
+        self.assertEqual(
+            find_unbounded_caches(
+                "final class Holder {\n"
+                "    private let cache: NSCache<NSString, NSData> = {\n"
+                "        let c = NSCache<NSString, NSData>()\n"
+                "        c.countLimit = 64\n"
+                "        return c\n"
+                "    }()\n"
+                "    init() {\n"
+                "        self.cache.countLimit = 0x0\n"
+                "    }\n"
+                "}\n"
+            ),
+            [("cache", 2)],
+        )
+        # Closure sets both limits; enclosing scope clears only countLimit -> totalCostLimit still bounds it
+        self.assertEqual(
+            find_unbounded_caches(
+                "final class Holder {\n"
+                "    private let cache: NSCache<NSString, NSData> = {\n"
+                "        let c = NSCache<NSString, NSData>()\n"
+                "        c.countLimit = 64\n"
+                "        c.totalCostLimit = 1024\n"
+                "        return c\n"
+                "    }()\n"
+                "    init() {\n"
+                "        cache.countLimit = 0\n"
+                "    }\n"
+                "}\n"
+            ),
+            [],
+        )
+        # Early return before limit assignment leaves the early-returned cache unbounded
+        self.assertEqual(
+            find_unbounded_caches(
+                "final class Holder {\n"
+                "    private let cache: NSCache<NSString, NSData> = {\n"
+                "        let a = NSCache<NSString, NSData>()\n"
+                "        if fast { return a }\n"
+                "        a.countLimit = 64\n"
+                "        return a\n"
+                "    }()\n"
+                "}\n"
+            ),
+            [("cache", 2)],
+        )
+        # Multi-return closure where branch A sets countLimit and branch B sets totalCostLimit stays bounded
+        self.assertEqual(
+            find_unbounded_caches(
+                "final class Holder {\n"
+                "    private let cache: NSCache<NSString, NSData> = {\n"
+                "        if flag {\n"
+                "            let a = NSCache<NSString, NSData>()\n"
+                "            a.countLimit = 64\n"
+                "            return a\n"
+                "        }\n"
+                "        let b = NSCache<NSString, NSData>()\n"
+                "        b.totalCostLimit = 1024\n"
+                "        return b\n"
+                "    }()\n"
+                "}\n"
+            ),
+            [],
         )
 
     def test_formatters(self):

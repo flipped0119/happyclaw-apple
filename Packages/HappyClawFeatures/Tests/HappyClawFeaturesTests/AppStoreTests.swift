@@ -1633,18 +1633,22 @@ struct AppStoreTests {
         )
         await store.signIn(serverURL: "https://claw.example.com", username: "alice", password: "Password123!")
 
-        // Trigger a synthetic reply so run_finished schedules the 700ms delayed safety sync,
+        // Trigger a synthetic reply so run_finished schedules the delayed safety sync,
         // then immediately sign out and verify neither in-flight nor delayed fetches mutate state.
         await store.handleSocketEventCommitted(.runStarted(chatJid: "web:main#agent:s1", runId: "r-signout"))
         await store.handleSocketEventCommitted(.streamEvent(chatJid: "web:main#agent:s1", payload: StreamEventPayload(eventType: "text_delta", text: "pending reply")))
         await store.handleSocketEventCommitted(.runFinished(chatJid: "web:main#agent:s1", runId: "r-signout"))
+        let retryTask = try #require(store.postCompletionRetryTasksBySessionKey["web:main#agent:s1"])
+        let pass0Tasks = Array(store.socketSyncTasks.values)
         await store.signOut()
         let fetchesAfterSignOut = postSignOutFetchCount.value
 
-        // Wait past the 700ms delay window to ensure the cancelled delayed task never fires
-        try await Task.sleep(for: .milliseconds(850))
+        // Await cancelled post-completion tasks deterministically instead of sleeping past the delay window.
+        for task in pass0Tasks { await task.value }
+        await retryTask.value
         #expect(store.connectionState == .signedOut)
         #expect(store.messagesBySessionKey.isEmpty)
+        #expect(store.postCompletionRetryTasksBySessionKey.isEmpty)
         #expect(postSignOutFetchCount.value == fetchesAfterSignOut)
     }
 
@@ -4632,18 +4636,68 @@ private final class MergeRaceGate: @unchecked Sendable {
     private let lock = NSLock()
     private var arrivals = 0
     private var released = false
-    func arrive() -> Int { lock.withLock { arrivals += 1; return arrivals } }
-    func release() { lock.withLock { released = true } }
-    func waitForRelease() async {
-        while !lock.withLock({ released }) { try? await Task.sleep(for: .milliseconds(2)) }
-    }
-    func waitForArrivals(_ count: Int, timeout: Duration = .seconds(10)) async -> Bool {
-        let deadline = ContinuousClock.now + timeout
-        while lock.withLock({ arrivals }) < count {
-            if ContinuousClock.now >= deadline { return false }
-            try? await Task.sleep(for: .milliseconds(2))
+    private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
+    private var arrivalWaiters: [UUID: (target: Int, continuation: CheckedContinuation<Bool, Never>, timeout: DispatchWorkItem)] = [:]
+
+    func arrive() -> Int {
+        let (current, satisfied) = lock.withLock { () -> (Int, [CheckedContinuation<Bool, Never>]) in
+            arrivals += 1
+            var ready: [CheckedContinuation<Bool, Never>] = []
+            for (id, waiter) in arrivalWaiters where arrivals >= waiter.target {
+                waiter.timeout.cancel()
+                ready.append(waiter.continuation)
+                arrivalWaiters.removeValue(forKey: id)
+            }
+            return (arrivals, ready)
         }
-        return true
+        for continuation in satisfied { continuation.resume(returning: true) }
+        return current
+    }
+
+    func release() {
+        let waiters = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            released = true
+            let pending = releaseWaiters
+            releaseWaiters.removeAll()
+            return pending
+        }
+        for waiter in waiters { waiter.resume() }
+    }
+
+    func waitForRelease() async {
+        await withCheckedContinuation { continuation in
+            let alreadyReleased = lock.withLock { () -> Bool in
+                if released { return true }
+                releaseWaiters.append(continuation)
+                return false
+            }
+            if alreadyReleased {
+                continuation.resume()
+            }
+        }
+    }
+
+    func waitForArrivals(_ count: Int, timeout: Duration = .seconds(10)) async -> Bool {
+        await withCheckedContinuation { continuation in
+            let waiterId = UUID()
+            let timeoutItem = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                let expired = self.lock.withLock { self.arrivalWaiters.removeValue(forKey: waiterId) }
+                expired?.continuation.resume(returning: false)
+            }
+            let alreadyMet = lock.withLock { () -> Bool in
+                if arrivals >= count { return true }
+                arrivalWaiters[waiterId] = (target: count, continuation: continuation, timeout: timeoutItem)
+                return false
+            }
+            if alreadyMet {
+                timeoutItem.cancel()
+                continuation.resume(returning: true)
+            } else {
+                let seconds = Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + max(0.01, seconds), execute: timeoutItem)
+            }
+        }
     }
 }
 
@@ -5143,6 +5197,8 @@ extension AppStoreTests {
         ]
         await store.handleSocketEventCommitted(.runStarted(chatJid: key, runId: "run-race"))
         await store.handleSocketEventCommitted(.runFinished(chatJid: key, runId: "run-race"))
+        let retryTask = try #require(store.postCompletionRetryTasksBySessionKey[key])
+        let pass0Tasks = Array(store.socketSyncTasks.values)
 
         // Wait until Pass 0 has actually dispatched /follow-ups and /context-usage.
         await waitUntil {
@@ -5161,16 +5217,13 @@ extension AppStoreTests {
             sourceKind: "sdk_final"
         )))
 
-        // Release both blocked Pass 0 responses.
+        // Release both blocked Pass 0 responses and await both Pass 0 and the cancelled retry task.
         releaseFollowUps.continuation.yield(())
         releaseContext.continuation.yield(())
+        for task in pass0Tasks { await task.value }
+        await retryTask.value
 
-        await waitUntil {
-            (store.followUpsBySessionKey[key]?.isEmpty ?? false)
-                && store.contextUsageBySessionKey[key]?.usedTokens == 4200
-        }
-        // Give any accidental retry loop a chance to fire — there must be none beyond Pass 0.
-        try? await Task.sleep(for: .milliseconds(80))
+        #expect(store.postCompletionRetryTasksBySessionKey[key] == nil)
         #expect(store.followUpsBySessionKey[key]?.isEmpty == true)
         #expect(store.contextUsageBySessionKey[key]?.usedTokens == 4200)
         #expect(state.withLock { $0.messagesCalls } == 1)

@@ -109,7 +109,7 @@ struct SystemIntegrationStoreTests {
         #expect(a.selectedSessionId == nil && b.selectedSessionId == nil)
         #expect(a.composerText.isEmpty && b.composerText.isEmpty)
         #expect(!a.inspectorPresented && !b.inspectorPresented)
-        #expect(!session.store.isCurrentGeneration(previous))
+        #expect(session.store.taskScope.isClosed && env.activeStore.loginGeneration != previous)
         #expect(env.activeStore.connectionState == .signedOut)
     }
     @Test func routeStagesDraftWithoutSendingAndRefusesToOverwrite() async {
@@ -196,9 +196,45 @@ struct SystemIntegrationStoreTests {
 
 private actor RouteGate {
     var waiting: CheckedContinuation<Void, Never>?
+    var startedWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
     var started = false
-    func suspend() async { started = true; await withCheckedContinuation { waiting = $0 } }
-    func release() { waiting?.resume(); waiting = nil }
+    var released = false
+    var finished = false
+    func suspend() async {
+        started = true
+        let waiters = startedWaiters.values
+        startedWaiters.removeAll()
+        for waiter in waiters { waiter.resume(returning: true) }
+        guard !released else { return }
+        await withCheckedContinuation { waiting = $0 }
+    }
+    func markFinished() {
+        finished = true
+        let waiters = startedWaiters.values
+        startedWaiters.removeAll()
+        for waiter in waiters { waiter.resume(returning: started) }
+    }
+    private func timeoutWaiter(_ id: UUID) {
+        if let waiter = startedWaiters.removeValue(forKey: id) {
+            waiter.resume(returning: started)
+        }
+    }
+    func waitUntilStarted(timeoutSeconds: Double = 10) async -> Bool {
+        if started || finished { return started }
+        let id = UUID()
+        return await withCheckedContinuation { continuation in
+            startedWaiters[id] = continuation
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeoutSeconds) { [weak self] in
+                guard let self else { return }
+                Task { await self.timeoutWaiter(id) }
+            }
+        }
+    }
+    func release() {
+        released = true
+        waiting?.resume()
+        waiting = nil
+    }
 }
 
 @MainActor
@@ -224,11 +260,12 @@ struct SystemRouteGenerationTests {
         store.apiClient = store.makeAPIClient(baseURL: URL(string: "https://route.example")!)
         let workspace = store.workspaces[0].jid
         // New-session deep links now stop at confirmation. Exercise a late existing-session lookup instead.
-        let task = Task { await store.performSystemRoute(.newTask(workspace: workspace, prompt: "过期任务", newSession: false)) }
-        for _ in 0..<500 {
-            if await gate.started { break }
-            try? await Task.sleep(for: .milliseconds(2))
+        let task = Task {
+            let result = await store.performSystemRoute(.newTask(workspace: workspace, prompt: "过期任务", newSession: false))
+            await gate.markFinished()
+            return result
         }
+        #expect(await gate.waitUntilStarted())
         #expect(await gate.started)
         _ = store.closeAccountSession(reason: .switchAccount)
         store.connectionState = .connected(demo: true)

@@ -3,6 +3,7 @@ import HappyClawChatUI
 import HappyClawCore
 import HappyClawDemo
 import HappyClawKit
+import Observation
 import Testing
 @testable import HappyClawFeatures
 import HappyClawFeatureSupport
@@ -56,6 +57,7 @@ struct AuditRegressionTests {
         let key = store.activeSessionKey!
         let originalNamespace = store.identityNamespace
         let originalGeneration = store.loginGeneration
+        let originalScope = store.taskScope
         let cache = store.stateCacheDirectory
         store.composerText = "secret"
         store.followUpsBySessionKey[key] = []
@@ -63,7 +65,7 @@ struct AuditRegressionTests {
         store.turnTraceFailedKeys.insert("trace")
         store.addComposerAttachment(OutgoingImageAttachment(data: "aGVsbG8=", mimeType: "image/png"))
         await store.signOut()
-        #expect(!store.isCurrentGeneration(originalGeneration))
+        #expect(originalScope.isClosed && store.loginGeneration != originalGeneration)
         #expect(store.followUpsBySessionKey.isEmpty && store.activeRunIdBySessionKey.isEmpty)
         #expect(store.turnTraceFailedKeys.isEmpty && store.composerAttachments.isEmpty)
         #expect(store.draftsBySessionKey["\(originalNamespace)::\(key)"]?.text == "secret")
@@ -783,8 +785,25 @@ struct AuditRegressionTests {
         await store.selectSession(workspaceJid: "web:other", sessionId: "next")
         #expect(store.loadingMessageKeys.contains(target))
         released.continuation.yield(())
-        for _ in 0..<200 where store.loadingMessageKeys.contains(target) {
-            try await Task.sleep(for: .milliseconds(10))
+        let hydrationDeadline = ContinuousClock.now + .seconds(10)
+        while store.loadingMessageKeys.contains(target) && ContinuousClock.now < hydrationDeadline {
+            let remaining = hydrationDeadline - ContinuousClock.now
+            let seconds = max(0.01, Double(remaining.components.seconds) + Double(remaining.components.attoseconds) / 1e18)
+            let gate = LockedBox(false)
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let resumeOnce: @Sendable () -> Void = {
+                    if gate.withLock({ if $0 { return false }; $0 = true; return true }) {
+                        continuation.resume()
+                    }
+                }
+                let timeout = DispatchWorkItem(block: resumeOnce)
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + seconds, execute: timeout)
+                withObservationTracking {
+                    _ = store.loadingMessageKeys.contains(target)
+                } onChange: {
+                    resumeOnce()
+                }
+            }
         }
         #expect(!store.loadingMessageKeys.contains(target))
         #expect(store.sessionContentLoadsInFlight.isEmpty)
@@ -1020,10 +1039,7 @@ struct AuditRegressionTests {
         let realTimed = ComposerVoiceDictation(errorAutoDismissDuration: .milliseconds(30))
         realTimed.presentError("系统听写失败，请重试。")
         #expect(realTimed.errorMessage == "系统听写失败，请重试。")
-        let deadline = ContinuousClock.now + .seconds(2)
-        while realTimed.errorMessage != nil && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(15))
-        }
+        await realTimed.waitForPendingErrorDismiss()
         #expect(realTimed.errorMessage == nil)
     }
 

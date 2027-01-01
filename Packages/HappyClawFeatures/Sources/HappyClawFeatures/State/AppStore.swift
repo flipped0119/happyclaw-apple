@@ -430,10 +430,6 @@ public final class AppStore {
         if busyRequests[flag]?.isEmpty == true { busyRequests[flag] = nil }
     }
 
-    func isCurrentGeneration(_ generation: UUID) -> Bool {
-        generation == loginGeneration && !taskScope.isClosed && !Task.isCancelled
-    }
-
     func draftKey(_ sessionKey: String) -> String { "\(identityNamespace)::\(sessionKey)" }
     func scopedDefaultsKey(_ key: String) -> String { "\(key).\(identityNamespace)" }
 

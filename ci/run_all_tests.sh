@@ -17,10 +17,11 @@ if [ "${CI:-false}" = "true" ] || [ "${1:-}" = "--include-keychain-selftest" ]; 
   INCLUDE_KEYCHAIN_SELFTEST=true
 fi
 
-# The SwiftPM suites build and test in 5 lanes that start now, alongside the script checks below:
-# HappyClawFeatures and HappyClawChatUI each get a lane of their own, and the remaining eight
-# packages share three. Each lane runs its packages one after another at low priority (nice) so
-# the machine stays responsive; HC_TEST_LANES=1 runs every package in one lane.
+# The SwiftPM suites build and test across up to 5 logical lanes that start alongside the script
+# checks below: HappyClawFeatures and HappyClawChatUI lead the heaviest lanes, and the remaining
+# eight packages share three. Effective concurrent lanes auto-scale from available CPUs and current
+# load average so high-load or low-core hosts never oversubscribe cores under nice; HC_TEST_LANES
+# accepts 1..5 to override (1 = single serial lane).
 # Each package's output is printed in full, in the usual order, once all lanes are done.
 SWIFT_LANES=(
   "Packages/HappyClawFeatures"
@@ -41,6 +42,138 @@ SWIFT_PACKAGES=(
   Packages/HappyClawChatUI
   Packages/HappyClawFeatures
 )
+
+resolve_ncpu() {
+  local ncpu="${HC_TEST_NCPU_OVERRIDE:-}"
+  if [ -z "$ncpu" ]; then
+    ncpu="$(sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)"
+  fi
+  case "$ncpu" in ''|*[!0-9]*|0) ncpu=8 ;; esac
+  echo "$ncpu"
+}
+
+resolve_load_int() {
+  if [ -n "${HC_TEST_LOAD1_OVERRIDE:-}" ]; then
+    case "$HC_TEST_LOAD1_OVERRIDE" in ''|*[!0-9]*) echo 0 ;; *) echo "$HC_TEST_LOAD1_OVERRIDE" ;; esac
+    return 0
+  fi
+  local raw=""
+  if raw="$(sysctl -n vm.loadavg 2>/dev/null)"; then
+    raw="$(printf '%s\n' "$raw" | awk '{ gsub(/[{}]/, ""); print int($1 + 0) }')"
+  elif [ -r /proc/loadavg ]; then
+    raw="$(awk '{ print int($1 + 0) }' /proc/loadavg)"
+  fi
+  case "$raw" in ''|*[!0-9]*) raw=0 ;; esac
+  echo "$raw"
+}
+
+resolve_lane_limit() {
+  local max_defined="$1"
+  local requested="${HC_TEST_LANES:-}"
+  if [ -n "$requested" ]; then
+    case "$requested" in
+      ''|*[!0-9]*|0)
+        echo "ci/run_all_tests.sh: HC_TEST_LANES must be an integer between 1 and ${max_defined}; got '${requested}'" >&2
+        return 2
+        ;;
+    esac
+    if [ "$requested" -gt "$max_defined" ]; then
+      echo "ci/run_all_tests.sh: HC_TEST_LANES must be between 1 and ${max_defined}; got '${requested}'" >&2
+      return 2
+    fi
+    echo "$requested"
+    return 0
+  fi
+  if [ "${DEV_TURN:-}" = "1" ]; then
+    # Under `dev check` (shared multi-agent host), default to 1 serial lane so a single
+    # heavy check respects the host concurrency budget instead of fanning out parallel builds.
+    echo 1
+    return 0
+  fi
+  local ncpu load1 cap
+  ncpu="$(resolve_ncpu)"
+  load1="$(resolve_load_int)"
+  if [ "$ncpu" -le 8 ]; then
+    cap=2
+  elif [ "$ncpu" -le 12 ]; then
+    cap=3
+  elif [ "$ncpu" -le 16 ]; then
+    cap=4
+  else
+    cap="$max_defined"
+  fi
+  [ "$cap" -gt "$max_defined" ] && cap="$max_defined"
+  if [ "$load1" -ge $(( ncpu * 2 )) ]; then
+    cap=1
+  elif [ "$load1" -ge "$ncpu" ]; then
+    cap=$(( cap / 2 ))
+    [ "$cap" -lt 1 ] && cap=1
+  fi
+  echo "$cap"
+}
+
+pack_swift_lanes() {
+  local target="$1"
+  if [ "$target" -le 1 ]; then
+    SWIFT_LANES=("${SWIFT_PACKAGES[*]}")
+    return 0
+  fi
+  if [ "$target" -ge "${#SWIFT_LANES[@]}" ]; then
+    return 0
+  fi
+  local packed=() i bucket
+  for ((i = 0; i < target; i++)); do
+    packed+=("${SWIFT_LANES[$i]}")
+  done
+  # Keep lane 0 (HappyClawFeatures) solo whenever target >= 2; pack remaining lanes into 1..(target-1).
+  local span=$(( target - 1 ))
+  for ((i = target; i < ${#SWIFT_LANES[@]}; i++)); do
+    bucket=$(( 1 + ((i - target) % span) ))
+    packed[$bucket]="${packed[$bucket]} ${SWIFT_LANES[$i]}"
+  done
+  SWIFT_LANES=("${packed[@]}")
+}
+
+# Derive compile parallelism dynamically from DEV_JOBS or hw.ncpu so concurrent lanes never
+# oversubscribe all cores (lanes x jobs <= ncpu) and single-lane runs scale cleanly per host.
+resolve_jobs() {
+  local lane_count="$1"
+  if [ -n "${DEV_JOBS:-}" ]; then
+    case "$DEV_JOBS" in ''|*[!0-9]*|0) ;; *) echo "$DEV_JOBS"; return 0 ;; esac
+  fi
+  local ncpu jobs
+  ncpu="$(resolve_ncpu)"
+  if [ "$lane_count" -le 1 ]; then
+    jobs=$(( ncpu / 2 ))
+    [ "$jobs" -lt 2 ] && jobs=2
+  else
+    jobs=$(( ncpu / lane_count ))
+    [ "$jobs" -lt 1 ] && jobs=1
+  fi
+  [ "$jobs" -gt 8 ] && jobs=8
+  echo "$jobs"
+}
+
+if [ "${1:-}" = "--self-test" ]; then
+  _expected_pkgs="$(for f in Packages/*/Package.swift; do dirname "$f"; done | LC_ALL=C sort)"
+  _orig_lanes=("${SWIFT_LANES[@]}")
+  for _k in 1 2 3 4 5; do
+    SWIFT_LANES=("${_orig_lanes[@]}")
+    pack_swift_lanes "$_k"
+    [ "${#SWIFT_LANES[@]}" -eq "$_k" ] || { echo "SELF-TEST FAIL: expected $_k lanes, got ${#SWIFT_LANES[@]}" >&2; exit 1; }
+    [ "$(printf '%s\n' ${SWIFT_LANES[*]} | LC_ALL=C sort)" = "$_expected_pkgs" ] || { echo "SELF-TEST FAIL: lane packing for $_k lost or duplicated packages" >&2; exit 1; }
+  done
+  [ "$(HC_TEST_LANES='' DEV_TURN='' HC_TEST_NCPU_OVERRIDE=4 HC_TEST_LOAD1_OVERRIDE=0 resolve_lane_limit 5)" -eq 2 ] || { echo "SELF-TEST FAIL: 4-core idle should use 2 lanes" >&2; exit 1; }
+  [ "$(HC_TEST_LANES='' DEV_TURN='' HC_TEST_NCPU_OVERRIDE=8 HC_TEST_LOAD1_OVERRIDE=8 resolve_lane_limit 5)" -eq 1 ] || { echo "SELF-TEST FAIL: 8-core saturated should throttle to 1 lane" >&2; exit 1; }
+  [ "$(HC_TEST_LANES='' DEV_TURN='' HC_TEST_NCPU_OVERRIDE=12 HC_TEST_LOAD1_OVERRIDE=0 resolve_lane_limit 5)" -eq 3 ] || { echo "SELF-TEST FAIL: 12-core idle should use 3 lanes" >&2; exit 1; }
+  [ "$(HC_TEST_LANES='' DEV_TURN='' HC_TEST_NCPU_OVERRIDE=20 HC_TEST_LOAD1_OVERRIDE=0 resolve_lane_limit 5)" -eq 5 ] || { echo "SELF-TEST FAIL: 20-core idle should use 5 lanes" >&2; exit 1; }
+  [ "$(HC_TEST_LANES=3 DEV_TURN='' resolve_lane_limit 5)" -eq 3 ] || { echo "SELF-TEST FAIL: explicit HC_TEST_LANES=3 must be honored" >&2; exit 1; }
+  [ "$(DEV_JOBS='' HC_TEST_NCPU_OVERRIDE=4 resolve_jobs 2)" -eq 2 ] || { echo "SELF-TEST FAIL: 4-core/2-lane jobs should be 2" >&2; exit 1; }
+  [ "$(DEV_JOBS='' HC_TEST_NCPU_OVERRIDE=2 resolve_jobs 2)" -eq 1 ] || { echo "SELF-TEST FAIL: 2-core/2-lane jobs should be 1 (no oversubscription)" >&2; exit 1; }
+  echo "run_all_tests.sh self-test passed."
+  exit 0
+fi
+
 # Every package is tested, in exactly one lane.
 expected_pkgs="$(for f in Packages/*/Package.swift; do dirname "$f"; done | LC_ALL=C sort)"
 if [ "$(printf '%s\n' "${SWIFT_PACKAGES[@]}" | LC_ALL=C sort)" != "$expected_pkgs" ] \
@@ -48,38 +181,8 @@ if [ "$(printf '%s\n' "${SWIFT_PACKAGES[@]}" | LC_ALL=C sort)" != "$expected_pkg
   echo "ci/run_all_tests.sh: SWIFT_PACKAGES and SWIFT_LANES must each list every Packages/*/Package.swift exactly once" >&2
   exit 1
 fi
-effective_lanes="${HC_TEST_LANES:-}"
-if [ -z "$effective_lanes" ] && [ "${DEV_TURN:-}" = "1" ]; then
-  # Under `dev check` (shared multi-agent host), default to 1 serial lane so a single
-  # heavy check respects the host concurrency budget instead of fanning out 5 parallel builds.
-  effective_lanes=1
-fi
-case "$effective_lanes" in
-  "") ;;
-  1) SWIFT_LANES=("${SWIFT_PACKAGES[*]}") ;;
-  *) echo "ci/run_all_tests.sh: HC_TEST_LANES may only be 1 (one serial lane); got '${effective_lanes}'" >&2; exit 2 ;;
-esac
-
-# Derive compile parallelism dynamically from DEV_JOBS or hw.ncpu so standalone runs never
-# oversubscribe all cores across 5 lanes (5 x ncpu) and single-lane runs scale cleanly per host.
-resolve_jobs() {
-  local lane_count="$1"
-  if [ -n "${DEV_JOBS:-}" ]; then
-    case "$DEV_JOBS" in ''|*[!0-9]*|0) ;; *) echo "$DEV_JOBS"; return 0 ;; esac
-  fi
-  local ncpu
-  ncpu="$(sysctl -n hw.ncpu 2>/dev/null || echo 8)"
-  case "$ncpu" in ''|*[!0-9]*|0) ncpu=8 ;; esac
-  local jobs
-  if [ "$lane_count" -le 1 ]; then
-    jobs=$(( ncpu / 2 ))
-  else
-    jobs=$(( ncpu / lane_count ))
-  fi
-  [ "$jobs" -lt 2 ] && jobs=2
-  [ "$jobs" -gt 8 ] && jobs=8
-  echo "$jobs"
-}
+effective_lanes="$(resolve_lane_limit "${#SWIFT_LANES[@]}")"
+pack_swift_lanes "$effective_lanes"
 SWIFT_JOBS="$(resolve_jobs "${#SWIFT_LANES[@]}")"
 IOS_JOBS="$(resolve_jobs 1)"
 
@@ -137,6 +240,7 @@ bash -n ci/check_architecture_guards.sh
 bash ci/check_architecture_guards.sh --self-test
 bash ci/check_architecture_guards.sh
 bash -n ci/run_all_tests.sh
+bash ci/run_all_tests.sh --self-test
 bash -n ci/run_ios_smoke_and_audit.sh
 bash ci/run_ios_smoke_and_audit.sh --self-test
 bash -n ci/clean_test_defaults.sh

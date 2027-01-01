@@ -1,6 +1,6 @@
 # RFC-0009: Apple HIG 极限 UI 优化（Widgets/全端 Liquid Glass、SwiftUI 性能与数据流、iPhone Duo/iPad 多窗解耦）
 
-- **状态**：In Progress
+- **状态**：Implemented（`#359` 已合入）
 - **关联 Issue**：#355（子项 #356、#357、#358）
 - **基线**：承接 RFC-0008（#349）与工作区切换器精修 / APNs 静默修复
 - **日期**：2026-12-29

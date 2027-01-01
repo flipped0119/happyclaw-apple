@@ -1,6 +1,6 @@
 # RFC-0010: iOS 27.x 高级平台特性全面落地（Toolbar 27 / App Intents 27 / 非 List 滑动与拖拽排序 / 端侧 FoundationModels）
 
-- **状态**：In Progress
+- **状态**：Implemented（`#378` / `FLP-426` 已合入）
 - **关联工单**：Multica `FLP-426`
 - **基线**：承接 RFC-0009（`#355`），保留 `iOS 26.0 / macOS 26.0` 最低部署目标，基于 Xcode 27.2 / iOS 27.x SDK 渐进增强
 - **日期**：2026-12-31

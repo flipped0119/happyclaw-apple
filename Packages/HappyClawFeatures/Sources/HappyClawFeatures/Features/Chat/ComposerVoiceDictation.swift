@@ -99,6 +99,10 @@ final class ComposerVoiceDictation {
         lastDictatedText = nil
     }
 
+    func waitForPendingErrorDismiss() async {
+        await errorDismissTask?.value
+    }
+
     func emitDictatedText(_ text: String, via handler: (@MainActor (String) -> Void)?) {
         lastDictatedText = text
         handler?(text)

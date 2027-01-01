@@ -61,7 +61,8 @@ extension HappyClawWebSocketClient {
     func sendChatControl(_ type: String, jid: String?) async -> Bool {
         guard isTransportConnected, let activeTransport else { return false }
         let frame: [String: Any] = ["type": type, "chatJid": jid as Any? ?? NSNull()]
-        guard let data = try? JSONSerialization.data(withJSONObject: frame) else { return false }
+        guard JSONSerialization.isValidJSONObject(frame),
+              let data = try? JSONSerialization.data(withJSONObject: frame) else { return false }
         do {
             try await activeTransport.sendText(String(decoding: data, as: UTF8.self))
             return true

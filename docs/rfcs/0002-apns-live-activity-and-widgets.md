@@ -1,6 +1,6 @@
 # RFC-0002: APNs 生产级加固、推送驱动 Fleet 灵动岛与原生小组件家族接入
 
-- **状态**：Approved（Codex `gpt-6.3-astra` `high` 对抗终审 **95 / 100，0 Blockers**）
+- **状态**：Implemented（`#337` 已合入；Codex `gpt-6.3-astra` `high` 对抗终审 **95 / 100，0 Blockers**）
 - **关联 RFC**：[RFC-0001](0001-architecture-reset.md)（含 [修订 1](0001-amendment-1.md) / [修订 2](0001-amendment-2.md)，架构边界与 `AppStore` 冻结）、[RFC-0003](0003-ios-fluidity-and-hig-polish.md)（渲染预算与 120Hz 约束）；承接 `#112`
 - **覆盖仓库**：`happyclaw`（服务端，当前 Schema v97）、`happyclaw-apple`（iOS / iPadOS / macOS / Widget Extension）
 - **日期**：2026-12-28
