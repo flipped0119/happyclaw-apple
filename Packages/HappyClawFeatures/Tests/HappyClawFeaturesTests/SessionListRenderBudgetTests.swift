@@ -177,19 +177,23 @@ struct SessionListRenderBudgetTests {
         #expect(model.fullRebuildCount == rebuildsBefore)
     }
 
-    @Test("Saved workspace scope persists per account and falls back to all if deleted")
+    @Test("Recent scope defaults to all across restarts and falls back to all if filtered workspace is deleted")
     func savedScopePersistsAndFallsBack() throws {
         let (store, defaults, suite) = try makeStore(sessionCount: 5)
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let model1 = SessionFeedModel(store: store, promotePinned: false, userDefaults: defaults)
         model1.setScope(.workspace(Self.workspaceJid))
+        #expect(model1.scope == .workspace(Self.workspaceJid))
 
+        // FLP-505: restarting Recent Conversations clears any single-workspace lock back to `.all`.
         let model2 = SessionFeedModel(store: store, promotePinned: false, userDefaults: defaults)
         model2.restoreSavedScopeIfNeeded()
-        #expect(model2.scope == .workspace(Self.workspaceJid))
+        #expect(model2.scope == .all)
 
-        // Workspace removed -> reconciles cleanly back to .all.
+        // Active in-session single-workspace filter still reconciles back to `.all` if that workspace is deleted.
+        model2.setScope(.workspace(Self.workspaceJid))
+        #expect(model2.scope == .workspace(Self.workspaceJid))
         store.workspaces = []
         model2.sync(now: Self.fixedNow, calendar: Self.utcCalendar)
         #expect(model2.scope == .all)

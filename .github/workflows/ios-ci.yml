@@ -856,9 +856,11 @@ jobs:
         run: |
           set -euo pipefail
           # .gitleaks.toml (repository root) extends the default rules with value-level allowlists.
+          # Restrict to commits reachable from HEAD so unrelated unmerged remote branches never
+          # cross-contaminate PRs or pushes to main.
           # Exit 2 means findings; gitleaks itself exits 1 on any other error (e.g. a broken config).
           status=0
-          "$RUNNER_TEMP/gitleaks" git . --redact --no-banner --exit-code 2 || status=$?
+          "$RUNNER_TEMP/gitleaks" git . --log-opts="HEAD" --redact --no-banner --exit-code 2 || status=$?
           case "$status" in
             0) ;;
             2) echo "::error::gitleaks found possible secrets (redacted above). Revoke real ones; allow-list false positives by value in .gitleaks.toml."; exit 1 ;;
