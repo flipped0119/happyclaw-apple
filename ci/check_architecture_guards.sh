@@ -108,6 +108,8 @@ metric appstore_lines 10
 metric appstore_external_ext_lines 4
 metric shared_app_data_lines 3
 metric unguarded_json_serialization 0
+metric env_appstore_views 0
+metric row_inline_openurl_env 0
 metric is_demo_mode 0
 metric is_current_generation 0
 metric view_api_client 0
@@ -615,6 +617,67 @@ EOF
   printf 'let marker = "/*"\n' > "$tmp/Apps/Shared/ZZA.swift"
   assert_fail "comment marker in a string does not hide the next source file" "metric task_detached_calls = 1, baseline 0"
   rm -f "$tmp/Apps/Shared/ZZA.swift" "$tmp/Apps/Shared/ZZB.swift"
+
+  # 10. FLP-493: @Environment(AppStore.self) and row-level inline .environment(\.openURL) guards
+  local row_file="$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/SampleMessageRow.swift"
+  local list_file="$tmp/Packages/HappyClawFeatures/Sources/HappyClawFeatures/Features/Chat/SampleListPresenter.swift"
+  cat > "$row_file" <<'EOF'
+import SwiftUI
+struct SampleMessageRow: View {
+    @Environment(AppStore.self) private var store
+    var body: some View { Text("row") }
+}
+EOF
+  assert_fail "@Environment(AppStore.self) exceeds baseline" "metric env_appstore_views = 1, baseline 0"
+  cat > "$row_file" <<'EOF'
+import SwiftUI
+struct SampleMessageRow: View {
+    @Environment( HappyClawFeatures.AppStore.self ) private var store
+    var body: some View { Text("row") }
+}
+EOF
+  assert_fail "module-qualified @Environment(AppStore.self) exceeds baseline" "metric env_appstore_views = 1, baseline 0"
+  cat > "$row_file" <<'EOF'
+import SwiftUI
+// @Environment(AppStore.self) in comment is ignored
+struct SampleMessageRow: View {
+    let hint = "@Environment(AppStore.self) and .environment(\\.openURL)"
+    var body: some View { Text(hint) }
+}
+EOF
+  assert_pass "@Environment(AppStore.self) and openURL inside comments/strings are ignored"
+  cat > "$row_file" <<'EOF'
+import SwiftUI
+struct SampleMessageRow: View {
+    var body: some View {
+        Text("row")
+            .environment(\.openURL, OpenURLAction { _ in .handled })
+    }
+}
+EOF
+  assert_fail "row file inline .environment(\\.openURL) exceeds baseline" "metric row_inline_openurl_env = 1, baseline 0"
+  rm -f "$row_file"
+
+  cat > "$list_file" <<'EOF'
+import SwiftUI
+struct SampleRowActionPresenter: ViewModifier {
+    func body(content: Content) -> some View {
+        content.environment(\.openURL, OpenURLAction { _ in .handled })
+    }
+}
+EOF
+  assert_pass "list-level presenter .environment(\\.openURL) is allowed"
+  cat > "$list_file" <<'EOF'
+import SwiftUI
+struct InlineMessageRow: View {
+    var body: some View {
+        Text("row")
+            .environment(\.openURL, OpenURLAction { _ in .handled })
+    }
+}
+EOF
+  assert_fail "row struct inside non-Row file inline .environment(\\.openURL) exceeds baseline" "metric row_inline_openurl_env = 1, baseline 0"
+  rm -f "$list_file"
 
   assert_pass "clean fixture after negative checks"
   check_cases

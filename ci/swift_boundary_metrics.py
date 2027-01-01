@@ -74,6 +74,10 @@ DECL = re.compile(r"\b(?:(extension)\s+(?:[A-Za-z_]\w*\s*\.\s*)?(AppStore|HCShar
                   r"(?:class|struct|actor|enum)\s+(HCSharedAppData))\b(?!\s*\.)[^{};]*\{")
 UI = re.compile(r"^\s*#(?:else)?if\b.*\bcanImport\s*\(\s*(?:UIKit|AppKit)\b(?:\s*\.[A-Za-z_]\w*)*\s*(?:,|\))")
 CALL = re.compile(r"\bJSONSerialization\s*\.\s*data\s*\(\s*withJSONObject\s*:\s*")
+ENV_APPSTORE = re.compile(r"@Environment\s*\(\s*(?:HappyClawFeatures\s*\.\s*)?AppStore\s*\.\s*self\s*\)")
+ROW_FILE = re.compile(r"Row(?:s|View|Views)?(?:\+[^/]+)?\.swift$")
+ROW_DECL = re.compile(r"\b(?:struct|extension)\s+(?:[A-Za-z_]\w*\s*\.\s*)?[A-Za-z_]\w*Row(?:View)?\b(?!\s*\.)[^{};]*\{")
+OPEN_URL_ENV = re.compile(r"\.\s*environment\s*\(\s*\\\s*\.\s*openURL\b")
 VALID = re.compile(r"\b(guard|if)\s+(?:([^{};]*?)(?:,|&&)\s*)?"
                    r"JSONSerialization\s*\.\s*isValidJSONObject\s*\(\s*([\w.]+)\s*\)")
 IMMEDIATE_CALL_PREFIX = re.compile(
@@ -82,14 +86,36 @@ IMMEDIATE_CALL_PREFIX = re.compile(
 )
 
 
-def block_lines(code, declaration, path):
+def block_end(code, declaration, path):
     depth = 1
     for brace in re.finditer(r"[{}]", code[declaration.end():]):
         depth += 1 if brace[0] == "{" else -1
         if not depth:
-            end = declaration.end() + brace.end()
-            return 1 + code.count("\n", declaration.start(), end)
+            return declaration.end() + brace.end()
     sys.exit(f"ERROR: unmatched declaration brace in {path}")
+
+
+def block_lines(code, declaration, path):
+    end = block_end(code, declaration, path)
+    return 1 + code.count("\n", declaration.start(), end)
+
+
+def count_row_inline_openurl_env(path, code):
+    matches = list(OPEN_URL_ENV.finditer(code))
+    if not matches:
+        return 0
+    if ROW_FILE.search(path.name):
+        return len(matches)
+    row_spans = [
+        (decl.end(), block_end(code, decl, path))
+        for decl in ROW_DECL.finditer(code)
+    ]
+    if not row_spans:
+        return 0
+    return sum(
+        any(start <= m.start() < end for start, end in row_spans)
+        for m in matches
+    )
 
 
 def guarded(code, call):
@@ -139,7 +165,7 @@ def is_appstore_core_file(name, path):
 
 
 def main():
-    external = shared = unguarded = 0
+    external = shared = unguarded = env_appstore = row_openurl = 0
     found = set()
     for line in sys.stdin:
         name = line.rstrip("\n")
@@ -155,6 +181,8 @@ def main():
                     sys.exit(f"ERROR: {name}:{number}: forbidden UI canImport directive")
         if name.startswith("Packages/HappyClawKit/Sources/"):
             unguarded += sum(not guarded(code, call) for call in CALL.finditer(code))
+        env_appstore += len(ENV_APPSTORE.findall(code))
+        row_openurl += count_row_inline_openurl_env(path, code)
         for decl in DECL.finditer(code):
             if decl[1] and not is_appstore_core_file(name, path):
                 found.add(name)
@@ -170,6 +198,8 @@ def main():
     print(f"metric appstore_external_ext_lines {external}")
     print(f"metric shared_app_data_lines {shared}")
     print(f"metric unguarded_json_serialization {unguarded}")
+    print(f"metric env_appstore_views {env_appstore}")
+    print(f"metric row_inline_openurl_env {row_openurl}")
 
 
 if __name__ == "__main__":

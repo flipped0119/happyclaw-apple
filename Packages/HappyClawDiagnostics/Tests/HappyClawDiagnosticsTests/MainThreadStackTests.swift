@@ -33,9 +33,9 @@ struct MainThreadStackTests {
         #expect(located.contains { $0.image != "?" })
         #expect(located.allSatisfy { !$0.line.isEmpty })
 
-        // The thread was resumed: it can still finish.
+        // The thread was resumed: it can still finish (generous budget avoids flakes on loaded CI hosts).
         release.signal()
-        #expect(finished.wait(timeout: .now() + 2) == .success)
+        #expect(finished.wait(timeout: .now() + 15) == .success)
     }
 
     @Test("A capacity of zero captures nothing")

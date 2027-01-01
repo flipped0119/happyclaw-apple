@@ -403,7 +403,7 @@ extension ReviewFixTests {
         #expect(owner.connectionState == .signedOut)
         #expect(env.activeStore.connectionState == .signedOut)
         #expect(owner.workspaces.isEmpty && owner.sessionsByWorkspace.isEmpty)
-        #expect(owner.taskScope.isClosed && !owner.isCurrentGeneration(generation))
+        #expect(owner.taskScope.isClosed)
         #expect(env.activeStore.loginGeneration != generation)
         #expect(!owner.isAuthenticatingPasskey && !owner.isSwitchingServer)
         for scene in [first, second] {

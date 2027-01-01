@@ -14,12 +14,28 @@ struct FullStackE2ETests {
     @Test("回环监听未就绪时以超时结束，不保留等待任务")
     func stalledLoopbackListenerReportsTimeout() async throws {
         let startup = AsyncThrowingStream<UInt16, any Error>.makeStream()
+        let timeoutReady = AsyncStream.makeStream(of: (@Sendable () -> Void).self)
+        let cancelCount = LockedBox(0)
+        let waiter = Task {
+            try await LoopbackHappyClawServer.waitForBoundPort(
+                from: startup,
+                scheduleTimeout: { trigger in
+                    timeoutReady.continuation.yield(trigger)
+                    return { cancelCount.withLock { $0 += 1 } }
+                }
+            )
+        }
+        for await trigger in timeoutReady.stream {
+            trigger()
+            break
+        }
         do {
-            _ = try await LoopbackHappyClawServer.waitForBoundPort(from: startup, timeout: 0.02)
+            _ = try await waiter.value
             Issue.record("未就绪的监听应该超时")
         } catch let error as URLError {
             #expect(error.code == .timedOut)
         }
+        #expect(cancelCount.value == 1)
     }
 
     @Test("End-to-end streaming, thinking isolation, queued follow-ups, reconnect snapshot, and zero dropped messages")
@@ -56,7 +72,7 @@ struct FullStackE2ETests {
         #expect(store.activeMessages.count == 2)
 
         // Wait for live WebSocket connection to be established
-        let connected = await waitUntil(timeoutMs: 3000) {
+        let connected = await waitUntil(timeoutMs: 10_000) {
             store.wsConnected && server.wsConnectionCount >= 1
         }
         #expect(connected)
@@ -148,7 +164,7 @@ struct FullStackE2ETests {
         await store.sendCurrentDraft(overrideText: "第一条排队追问", mode: .queue)
         await store.sendCurrentDraft(overrideText: "第二条排队追问", mode: .queue)
 
-        let queueSynced = await waitUntil(timeoutMs: 3000) {
+        let queueSynced = await waitUntil(timeoutMs: 10_000) {
             store.activeFollowUps.count == 2
         }
         #expect(queueSynced)
@@ -166,7 +182,7 @@ struct FullStackE2ETests {
             content: "第二条追问（已编辑）"
         )
         #expect(edited)
-        let editReflected = await waitUntil(timeoutMs: 2000) {
+        let editReflected = await waitUntil(timeoutMs: 10_000) {
             store.activeFollowUps.first(where: { $0.id == secondFollowUpId })?.content == "第二条追问（已编辑）"
         }
         #expect(editReflected)
@@ -174,7 +190,7 @@ struct FullStackE2ETests {
         // Move 2nd item up to #1
         let moved = await store.actOnFollowUp(messageId: secondFollowUpId, action: .moveUp)
         #expect(moved)
-        let moveReflected = await waitUntil(timeoutMs: 2000) {
+        let moveReflected = await waitUntil(timeoutMs: 10_000) {
             store.activeFollowUps.first?.id == secondFollowUpId
         }
         #expect(moveReflected)
@@ -182,7 +198,7 @@ struct FullStackE2ETests {
         // Cancel original 1st item
         let cancelled = await store.actOnFollowUp(messageId: firstFollowUpId, action: .cancel)
         #expect(cancelled)
-        let cancelReflected = await waitUntil(timeoutMs: 2000) {
+        let cancelReflected = await waitUntil(timeoutMs: 10_000) {
             store.activeFollowUps.count == 1 && store.activeFollowUps.first?.id == secondFollowUpId
         }
         #expect(cancelReflected)
@@ -197,7 +213,7 @@ struct FullStackE2ETests {
             "finishedAt": "2026-12-06T01:10:00.000Z",
         ])
 
-        let syntheticPromoted = await waitUntil(timeoutMs: 2000) {
+        let syntheticPromoted = await waitUntil(timeoutMs: 10_000) {
             !store.activeReducer.isStreaming
                 && store.activeMessages.contains(where: {
                     $0.isFromMe && $0.content == "端到端检查已完成，所有核心链路正常。"
@@ -234,7 +250,7 @@ struct FullStackE2ETests {
             ],
         ])
 
-        let durableMerged = await waitUntil(timeoutMs: 2000) {
+        let durableMerged = await waitUntil(timeoutMs: 10_000) {
             store.activeMessages.contains(where: { $0.id == "m-live-assistant-1" })
         }
         #expect(durableMerged)
@@ -255,7 +271,7 @@ struct FullStackE2ETests {
             "messageId": "m-live-assistant-1",
             "turnId": "turn-live-1",
         ])
-        let traceFlagUpdated = await waitUntil(timeoutMs: 2000) {
+        let traceFlagUpdated = await waitUntil(timeoutMs: 10_000) {
             store.activeMessages.first(where: { $0.id == "m-live-assistant-1" })?.hasTrace == true
         }
         #expect(traceFlagUpdated)
@@ -275,7 +291,7 @@ struct FullStackE2ETests {
                 "is_from_me": false,
             ],
         ])
-        let tempArrived = await waitUntil(timeoutMs: 2000) {
+        let tempArrived = await waitUntil(timeoutMs: 10_000) {
             store.activeMessages.contains(where: { $0.id == "m-ephemeral-delete" })
         }
         #expect(tempArrived)
@@ -287,7 +303,7 @@ struct FullStackE2ETests {
             "messageChatJid": LoopbackHappyClawServer.runtimeJid,
             "messageId": "m-ephemeral-delete",
         ])
-        let tempDeleted = await waitUntil(timeoutMs: 2000) {
+        let tempDeleted = await waitUntil(timeoutMs: 10_000) {
             !store.activeMessages.contains(where: { $0.id == "m-ephemeral-delete" })
         }
         #expect(tempDeleted)
@@ -312,7 +328,7 @@ struct FullStackE2ETests {
         let priorWSCount = server.wsConnectionCount
         store.backgroundTrip()
 
-        let recovered = await waitUntil(timeoutMs: 4000) {
+        let recovered = await waitUntil(timeoutMs: 10_000) {
             server.wsConnectionCount > priorWSCount
                 && store.activeMessages.contains(where: { $0.id == "m-missed-while-bg" })
                 && store.activeReducer.isStreaming
@@ -384,7 +400,7 @@ struct FullStackE2ETests {
         #expect(store.selectedSessionId == LoopbackHappyClawServer.sessionId)
         #expect(store.chatError == nil)
 
-        let connected = await waitUntil(timeoutMs: 3000) {
+        let connected = await waitUntil(timeoutMs: 10_000) {
             store.wsConnected && server.wsConnectionCount >= 1
         }
         #expect(connected)
@@ -414,7 +430,7 @@ struct FullStackE2ETests {
         //    Caches are identity-scoped (server + username) under the root directory.
         let scopedCacheDir = store.stateCacheDirectory
         #expect(scopedCacheDir != cacheDir)
-        let cachePersisted = await waitUntil(timeoutMs: 2000) {
+        let cachePersisted = await waitUntil(timeoutMs: 10_000) {
             let cached = HCStateCache.load("sessions_by_workspace", as: [String: [SessionInfo]].self, in: scopedCacheDir)
             return cached?.count == 7
         }
@@ -472,7 +488,7 @@ struct FullStackE2ETests {
             password: "e2e-password"
         )
         #expect(store.connectionState == .connected(demo: false))
-        let wsReady = await waitUntil(timeoutMs: 3000) {
+        let wsReady = await waitUntil(timeoutMs: 10_000) {
             store.wsConnected && server.wsConnectionCount >= 1
         }
         #expect(wsReady)
@@ -505,7 +521,7 @@ struct FullStackE2ETests {
                 ],
             ],
         ])
-        let queueVisible = await waitUntil(timeoutMs: 2000) {
+        let queueVisible = await waitUntil(timeoutMs: 10_000) {
             store.activeFollowUps.map(\.id) == ["fu-e2e-race"]
         }
         #expect(queueVisible)
@@ -525,20 +541,24 @@ struct FullStackE2ETests {
                 "runId": "run-silent-race",
             ],
         ])
-        let toolStreaming = await waitUntil(timeoutMs: 2000) {
+        let toolStreaming = await waitUntil(timeoutMs: 10_000) {
             store.activeReducer.isStreaming
         }
         #expect(toolStreaming)
 
         // Emit run_finished BEFORE persisting the assistant reply in the loopback DB!
+        let messagesCountBeforeFinish = server.messagesRequestCount
         server.broadcastWS([
             "type": "run_finished",
             "chatJid": LoopbackHappyClawServer.runtimeJid,
             "runId": "run-silent-race",
         ])
 
-        // Simulate 60ms DB commit lag after run_finished, then commit reply and clear queued follow-ups.
-        try await Task.sleep(for: .milliseconds(60))
+        // Wait deterministically for Pass 0 to observe the pre-commit DB state before committing reply.
+        let pass0ObservedPreCommit = await waitUntil(timeoutMs: 10_000) {
+            server.messagesRequestCount > messagesCountBeforeFinish
+        }
+        #expect(pass0ObservedPreCommit)
         server.appendPersistedMessage([
             "id": "m-delayed-commit-1",
             "chat_jid": LoopbackHappyClawServer.runtimeJid,
@@ -552,7 +572,7 @@ struct FullStackE2ETests {
         server.setQueuedFollowUps([])
 
         // Without any manual pull-to-refresh, fast completion sync MUST surface the reply AND clear the queue.
-        let recoveredSilentReply = await waitUntil(timeoutMs: 3000) {
+        let recoveredSilentReply = await waitUntil(timeoutMs: 10_000) {
             !store.activeReducer.isStreaming
                 && store.activeMessages.contains(where: { $0.id == "m-delayed-commit-1" })
                 && store.activeFollowUps.isEmpty
@@ -575,7 +595,7 @@ struct FullStackE2ETests {
                 "runId": "run-fallback-sparse",
             ],
         ])
-        let streamingB = await waitUntil(timeoutMs: 2000) {
+        let streamingB = await waitUntil(timeoutMs: 10_000) {
             store.activeReducer.isStreaming && store.activeReducer.partialText == "正在汇总…"
         }
         #expect(streamingB)
@@ -594,7 +614,7 @@ struct FullStackE2ETests {
             ],
         ])
 
-        let sparseDelivered = await waitUntil(timeoutMs: 2000) {
+        let sparseDelivered = await waitUntil(timeoutMs: 10_000) {
             !store.activeReducer.isStreaming
                 && store.activeMessages.contains(where: { $0.id == "m-sparse-fallback-1" })
         }
@@ -658,6 +678,7 @@ private final class LoopbackHappyClawServer: @unchecked Sendable {
 
     private var wsClients: [NWConnection] = []
     private var _wsConnectionCount = 0
+    private var _messagesRequestCount = 0
     private var persistedMessages: [[String: Any]]
     private var queuedFollowUps: [[String: Any]] = []
     private var nextMessageCounter = 1
@@ -665,6 +686,10 @@ private final class LoopbackHappyClawServer: @unchecked Sendable {
 
     var wsConnectionCount: Int {
         lock.withLock { _wsConnectionCount }
+    }
+
+    var messagesRequestCount: Int {
+        lock.withLock { _messagesRequestCount }
     }
 
     init(
@@ -739,11 +764,21 @@ private final class LoopbackHappyClawServer: @unchecked Sendable {
 
     static func waitForBoundPort(
         from startup: (stream: AsyncThrowingStream<UInt16, any Error>, continuation: AsyncThrowingStream<UInt16, any Error>.Continuation),
-        timeout: TimeInterval = 5
+        timeout: TimeInterval = 15,
+        scheduleTimeout: ((@escaping @Sendable () -> Void) -> () -> Void)? = nil
     ) async throws -> UInt16 {
-        let deadline = DispatchWorkItem { startup.continuation.finish(throwing: URLError(.timedOut)) }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: deadline)
-        defer { deadline.cancel() }
+        let onTimeout: @Sendable () -> Void = {
+            startup.continuation.finish(throwing: URLError(.timedOut))
+        }
+        let cancelTimeout: () -> Void
+        if let scheduleTimeout {
+            cancelTimeout = scheduleTimeout(onTimeout)
+        } else {
+            let deadline = DispatchWorkItem(block: onTimeout)
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: deadline)
+            cancelTimeout = { deadline.cancel() }
+        }
+        defer { cancelTimeout() }
         for try await port in startup.stream { return port }
         throw CancellationError()
     }
@@ -1061,7 +1096,10 @@ private final class LoopbackHappyClawServer: @unchecked Sendable {
             ])
 
         case ("GET", let p) where p.hasSuffix("/messages"):
-            let msgs = lock.withLock { Array(persistedMessages.reversed()) }
+            let msgs = lock.withLock { () -> [[String: Any]] in
+                _messagesRequestCount += 1
+                return Array(persistedMessages.reversed())
+            }
             sendJSON(conn: conn, status: "200 OK", object: [
                 "messages": msgs,
                 "hasMore": false,

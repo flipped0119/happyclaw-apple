@@ -79,40 +79,6 @@ public struct HCStatusBadge: View {
     }
 }
 
-// MARK: - Floating Liquid Glass Circle Icon Button
-
-public struct HCGlassCircleButton: View {
-    @Environment(\.hcPalette) private var palette
-    let systemImage: String
-    let accessibilityLabel: String
-    let tint: Color?
-    let action: () -> Void
-
-    public init(
-        systemImage: String,
-        accessibilityLabel: String,
-        tint: Color? = nil,
-        action: @escaping () -> Void
-    ) {
-        self.systemImage = systemImage
-        self.accessibilityLabel = accessibilityLabel
-        self.tint = tint
-        self.action = action
-    }
-
-    public var body: some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .hcScaledFont(size: 16, weight: .semibold)
-                .foregroundStyle(tint ?? palette.textPrimary)
-                .frame(width: 24, height: 24)
-        }
-        .hcNativeGlassButtonStyle(prominent: false, tint: tint, shape: .circle)
-        .frame(minWidth: 44, minHeight: 44)
-        .accessibilityLabel(accessibilityLabel)
-    }
-}
-
 // MARK: - Metric Tile
 
 public struct HCMetricTile: View {
@@ -183,58 +149,6 @@ public struct HCSectionHeader: View {
             }
         }
         .padding(.horizontal, 4)
-    }
-}
-
-// MARK: - Empty State
-
-public struct HCEmptyStateView: View {
-    @Environment(\.hcPalette) private var palette
-    let icon: String
-    let title: String
-    let subtitle: String
-    let actionTitle: String?
-    let action: (() -> Void)?
-
-    public init(
-        icon: String,
-        title: String,
-        subtitle: String,
-        actionTitle: String? = nil,
-        action: (() -> Void)? = nil
-    ) {
-        self.icon = icon
-        self.title = title
-        self.subtitle = subtitle
-        self.actionTitle = actionTitle
-        self.action = action
-    }
-
-    public var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: icon)
-                .hcScaledFont(size: 32, weight: .medium)
-                .foregroundStyle(palette.accent)
-                .frame(width: 60, height: 60)
-                .background(Circle().fill(palette.accentSoft))
-            Text(title)
-                .font(.headline)
-                .foregroundStyle(palette.textPrimary)
-            Text(subtitle)
-                .font(.subheadline)
-                .foregroundStyle(palette.textMuted)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 280)
-            if let actionTitle, let action {
-                Button(actionTitle, action: action)
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-                    .tint(palette.accent)
-                    .padding(.top, 4)
-            }
-        }
-        .padding(28)
-        .frame(maxWidth: .infinity)
     }
 }
 

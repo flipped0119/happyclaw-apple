@@ -100,7 +100,7 @@ public struct HCTelegramSelectableRow<Content: View>: View {
     }
 }
 
-// MARK: - Telegram macOS 26 Floating Liquid Glass 4-Tab Sidebar Footer Dock
+// MARK: - Sidebar Tab Item Model
 
 public struct HCGlassTabItem: Identifiable, Hashable, Sendable {
     public let id: String
@@ -113,84 +113,6 @@ public struct HCGlassTabItem: Identifiable, Hashable, Sendable {
         self.title = title
         self.systemImage = systemImage
         self.hasBadgeDot = hasBadgeDot
-    }
-}
-
-/// Compact 4-icon floating Liquid Glass switcher docked at the bottom of the single macOS sidebar
-/// (modeled after Telegram macOS 26), eliminating nested double sidebars and maximizing chat width.
-public struct HCGlassTabSwitcherBar: View {
-    @Environment(\.hcPalette) private var palette
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Namespace private var activeTabNS
-
-    public let items: [HCGlassTabItem]
-    public let selectedId: String
-    public let onSelect: (String) -> Void
-
-    @State private var hoveredId: String?
-
-    public init(
-        items: [HCGlassTabItem],
-        selectedId: String,
-        onSelect: @escaping (String) -> Void
-    ) {
-        self.items = items
-        self.selectedId = selectedId
-        self.onSelect = onSelect
-    }
-
-    public var body: some View {
-        HStack(spacing: 4) {
-            ForEach(items) { item in
-                let active = item.id == selectedId
-                Button {
-                    HCHaptics.light()
-                    withAnimation(HCMotion.resolve(HCMotion.bouncy, reduceMotion: reduceMotion)) {
-                        onSelect(item.id)
-                    }
-                } label: {
-                    VStack(spacing: 3) {
-                        ZStack(alignment: .topTrailing) {
-                            Image(systemName: item.systemImage)
-                                .hcFont(.body, weight: active ? .semibold : .medium)
-                                .foregroundStyle(active ? palette.accent : palette.textSecondary)
-                                .hcSymbolBounce(value: active)
-                            if item.hasBadgeDot {
-                                Circle()
-                                    .fill(palette.success)
-                                    .frame(width: 6, height: 6)
-                                    .offset(x: 4, y: -2)
-                            }
-                        }
-                        Text(item.title)
-                            .hcFont(.micro, weight: active ? .semibold : .medium)
-                            .foregroundStyle(active ? palette.accent : palette.textMuted)
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 7)
-                    .background {
-                        if active {
-                            Capsule()
-                                .fill(palette.accent.opacity(palette.isDark ? 0.22 : 0.13))
-                                .matchedGeometryEffect(id: "hc-glass-tab-pill", in: activeTabNS)
-                        } else if hoveredId == item.id {
-                            Capsule()
-                                .fill(palette.isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.04))
-                        }
-                    }
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .onHover { hovering in
-                    hoveredId = hovering ? item.id : (hoveredId == item.id ? nil : hoveredId)
-                }
-                .accessibilityLabel(item.title)
-                .accessibilityAddTraits(active ? .isSelected : [])
-            }
-        }
-        .padding(5)
-        .hcLiquidGlass(in: Capsule(), interactive: true)
     }
 }
 

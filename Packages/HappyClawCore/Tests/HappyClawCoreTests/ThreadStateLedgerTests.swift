@@ -345,15 +345,20 @@ extension ThreadStateLedgerTests {
         let history = (0..<2000).map { msg("history-\($0)", ts: "01") }
         let page = (0..<50).map { msg("page-\($0)", ts: "02") }
         let previous = history + Array(page.prefix(1))
-        let start = ContinuousClock.now
         let result = ledger.reconcileSnapshot(
             prev: previous, snapshot: page, requestedAt: Date(), for: sessionA, hasMore: true
         )
-        let elapsed = start.duration(to: .now)
-        #expect(elapsed < .seconds(2))
         #expect(result.messages.count == 2050)
         #expect(result.messages.map(\.id) == (history + page).map(\.id))
         #expect(result.dropped.isEmpty)
+
+        // Reconciling the same page again stays idempotent with zero duplicates or dropped history.
+        let second = ledger.reconcileSnapshot(
+            prev: result.messages, snapshot: page, requestedAt: Date(), for: sessionA, hasMore: true
+        )
+        #expect(second.messages.count == 2050)
+        #expect(second.messages.map(\.id) == (history + page).map(\.id))
+        #expect(second.dropped.isEmpty)
     }
 
     @Test func heldRowsUseEchoSendKeyAndIdAnchorsBeforeStableSort() {

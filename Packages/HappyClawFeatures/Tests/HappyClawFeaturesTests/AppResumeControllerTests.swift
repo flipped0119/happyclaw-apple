@@ -331,7 +331,8 @@ struct AppResumeControllerTests {
         await store.handleSocketEventCommitted(.connected(resuming: true))
         await store.handleSocketEventCommitted(.resumed(replayed: 3, gap: false))
         await store.resume.resyncTask?.value
-        try await Task.sleep(for: .milliseconds(100))
+        await Task.yield()
+        #expect(store.resume.resyncTask == nil)
         #expect(store.resume.resyncCount == 0)
         let afterNoGap = requests.value
         #expect(afterNoGap.isEmpty, "gap:false must not pull: \(afterNoGap)")

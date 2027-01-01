@@ -1,11 +1,11 @@
 # RFC-0005: 深化本地 Swift Packages 模块拆分与原生 Xcode Synchronized Folders 工程化
 
-- **状态**：Proposed
+- **状态**：Partially Implemented（Track A Wave A1+A2 `#322` 已合入；Track B 原生 `.xcodeproj` 暂缓）
 - **关联 Issue**：#319（联动 RFC-0001 `#83` / `#84` / `#89` / `#91` / `#92` / `#103` / `#110`）
 - **作者**：@flipped0119
 - **日期**：2026-12-27
 - **代码基线**：`main @ c982bc9`
-- **编号说明**：`RFC-0002` 已按 [`0001-amendment-1.md`](0001-amendment-1.md) 与 `#112` 预留给「服务端 APNs 推送、可操作通知、Live Activity 与 Watch 回归」；`RFC-0003` 为 [`0003-ios-fluidity-and-hig-polish.md`](0003-ios-fluidity-and-hig-polish.md)（`#167`）；`RFC-0004` 已由在途分支 `docs/rfc-0004-workflow-transfer-delta` 占用；本提案采用 `RFC-0005`。
+- **编号说明**：`RFC-0002` 为 [`0002-apns-live-activity-and-widgets.md`](0002-apns-live-activity-and-widgets.md)（`#112` / `#337`）；`RFC-0003` 为 [`0003-ios-fluidity-and-hig-polish.md`](0003-ios-fluidity-and-hig-polish.md)（`#167`）；`RFC-0004` 协议能力已并入 `#320` / `#336` 落地而未单独入库；本提案采用 `RFC-0005`。
 
 ---
 
