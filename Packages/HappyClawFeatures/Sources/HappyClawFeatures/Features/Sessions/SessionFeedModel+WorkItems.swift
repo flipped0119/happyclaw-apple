@@ -89,17 +89,58 @@ extension SessionFeedModel {
             )
         }
         let runtimeKey = SessionAddress.runtimeJid(workspaceJid: row.workspaceJid, sessionId: row.session.id)
+        let usesBadgeFold = foldsWorkItemsIntoRowBadge && !children.isEmpty
+        let isExpanded = foldInput.expansion.isExpanded(row.id)
+        let badge: SessionRowWorkItemBadge?
+        if usesBadgeFold {
+            let effectiveChildren = children.map { child -> WorkItemSessionFolding.Child in
+                let key = SessionAddress.runtimeJid(workspaceJid: child.row.workspaceJid, sessionId: child.row.session.id)
+                return liveInput.waitingAnswerKeys.contains(key) ? child.waitingOnYou() : child
+            }
+            let rollup = WorkItemSessionFolding.Rollup(effectiveChildren)
+            badge = SessionRowWorkItemBadge(
+                total: rollup.total,
+                needsYouCount: rollup.needsYouCount,
+                activeCount: rollup.activeCount,
+                isExpanded: isExpanded
+            )
+        } else {
+            badge = nil
+        }
         let rowState = liveInput.makeRowViewState(
             for: row,
             showWorkspaceTag: showWorkspaceTag,
             boundaries: boundaries,
             calendar: calendar,
             worker: worker,
-            hasWorkItemFold: !children.isEmpty,
+            hasWorkItemFold: !children.isEmpty && (!usesBadgeFold || isExpanded),
+            workItemFoldBadge: badge,
             customGroup: activeCustomGroupPrefs?.customGroup(forSessionKey: runtimeKey),
             isArchived: activeCustomGroupPrefs?.isSessionArchived(runtimeKey) == true
         )
         guard !children.isEmpty else { return [.row(rowState)] }
+        if usesBadgeFold {
+            // Expanded sidebar defaults to folded subtasks (parent row carries minimalist `• N` badge).
+            // Only emit subtask detail rows after the user explicitly expands this parent's badge.
+            guard isExpanded else { return [.row(rowState)] }
+            let lines = liveInput.makeWorkItemFoldEntries(
+                parentRowId: row.id,
+                parentTitle: row.session.name,
+                children: children,
+                expansion: foldInput.expansion,
+                busyItemIds: foldInput.busyItemIds,
+                keepsSelectedVisible: keepsSelectedWorkerVisible,
+                boundaries: boundaries,
+                calendar: calendar
+            )
+            let capped = WorkItemEndedInlineCapPolicy.apply(lines)
+            // Omit the redundant disclosure row because the parent row's `• N` badge itself toggles fold.
+            let detailLines = capped.filter { line in
+                if case .disclosure = line { return false }
+                return true
+            }
+            return [.row(rowState)] + detailLines.map(SessionFeedRenderedEntry.workItem)
+        }
         let lines = liveInput.makeWorkItemFoldEntries(
             parentRowId: row.id,
             parentTitle: row.session.name,

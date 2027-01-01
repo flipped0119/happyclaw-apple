@@ -1056,7 +1056,7 @@ struct AuditRegressionTests {
 
     @Test("Composer and queued follow-up layout policy prevents keyboard clipping, avoids blank voids, and scales width/lines adaptively (Issue #33)")
     func composerAndQueuedFollowUpLayoutPolicy() {
-        // 1. Keyboard closed with 1-3 unexpanded items uses intrinsic sizing (no greedy 220pt ScrollView blank void).
+        // 1. Keyboard closed with 1-3 unexpanded items uses intrinsic sizing (no greedy 220pt ScrollView blank void, no verbose footer hint).
         for count in 1 ... 3 {
             let sizing = HCComposerLayoutPolicy.queuedListSizing(
                 itemCount: count,
@@ -1065,7 +1065,7 @@ struct AuditRegressionTests {
             )
             #expect(sizing.usesScrollView == false)
             #expect(sizing.fixedHeight == nil)
-            #expect(sizing.showFooterHint == true)
+            #expect(sizing.showFooterHint == false)
         }
 
         // 2. Keyboard closed with >3 items or an expanded/editing row scrolls with explicit bounded height.
@@ -1076,7 +1076,7 @@ struct AuditRegressionTests {
         )
         #expect(closedMany.usesScrollView == true)
         #expect(closedMany.fixedHeight == 216)
-        #expect(closedMany.showFooterHint == true)
+        #expect(closedMany.showFooterHint == false)
 
         // 3. Keyboard open with 1 item uses intrinsic sizing so it can NEVER be crushed to ~12pt.
         let kbSingle = HCComposerLayoutPolicy.queuedListSizing(
@@ -1098,14 +1098,14 @@ struct AuditRegressionTests {
         #expect((kbTwo.fixedHeight ?? 0) >= 72 && (kbTwo.fixedHeight ?? 0) <= 128)
         #expect(kbTwo.showFooterHint == false)
 
-        // 5. Multi-line composer starts roomy (2...8) when unobstructed and adapts cleanly with keyboard + queue.
-        #expect(HCComposerLayoutPolicy.composerLineLimit(isKeyboardActive: false, hasQueuedItems: false) == (2 ... 8))
-        #expect(HCComposerLayoutPolicy.composerLineLimit(isKeyboardActive: false, hasQueuedItems: true) == (2 ... 6))
-        #expect(HCComposerLayoutPolicy.composerLineLimit(isKeyboardActive: true, hasQueuedItems: false) == (2 ... 8))
+        // 5. Slim empty composer starts compact (1...8 lines, 40pt resting / 44pt editing) and adapts cleanly with keyboard + queue.
+        #expect(HCComposerLayoutPolicy.composerLineLimit(isKeyboardActive: false, hasQueuedItems: false) == (1 ... 8))
+        #expect(HCComposerLayoutPolicy.composerLineLimit(isKeyboardActive: false, hasQueuedItems: true) == (1 ... 6))
+        #expect(HCComposerLayoutPolicy.composerLineLimit(isKeyboardActive: true, hasQueuedItems: false) == (1 ... 8))
         #expect(HCComposerLayoutPolicy.composerLineLimit(isKeyboardActive: true, hasQueuedItems: true) == (1 ... 5))
-        #expect(HCComposerLayoutPolicy.composerTextMinHeight(isKeyboardActive: false, hasQueuedItems: false) == 52)
-        #expect(HCComposerLayoutPolicy.composerTextMinHeight(isKeyboardActive: true, hasQueuedItems: true) == 48)
-        #expect(HCComposerLayoutPolicy.composerTextMinHeight(isKeyboardActive: true, hasQueuedItems: false) == 48)
+        #expect(HCComposerLayoutPolicy.composerTextMinHeight(isKeyboardActive: false, hasQueuedItems: false) == 40)
+        #expect(HCComposerLayoutPolicy.composerTextMinHeight(isKeyboardActive: true, hasQueuedItems: true) == 44)
+        #expect(HCComposerLayoutPolicy.composerTextMinHeight(isKeyboardActive: true, hasQueuedItems: false) == 44)
 
         // 6. Adaptive horizontal padding maximizes width on compact/Duo displays while keeping generous margins on regular screens.
         #expect(HCComposerLayoutPolicy.composerHorizontalPadding(isRegularWidth: false, hasVerticalSideToolbar: false) == 8)

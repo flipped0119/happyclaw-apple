@@ -66,7 +66,7 @@ extension SessionsListContentView {
             .listRowSeparator(isSidebarColumn ? .hidden : .automatic)
             .listRowBackground(directoryRowBackground)
         }
-        if projection.showsFilter {
+        if projection.showsFilter && !isSidebarColumn {
             @Bindable var bindableUIState = uiState
             Section {
                 Picker("筛选工作区", selection: $bindableUIState.directoryFilterMode) {

@@ -9,25 +9,21 @@ import HappyClawDesignTokens
 import HappyClawKit
 import HappyClawFeatureSupport
 
-/// Combines the bottom canvas fog and floating scroll overlay into a single `.overlay` modifier
-/// to trim SwiftUI Debug generic type depth around the chat scroll surface.
+/// Lightweight floating scroll overlay wrapper (FLP-498: opaque `HCFooterFog` removed so scrolled
+/// messages flow cleanly beneath translucent Liquid Glass controls).
 struct ChatScrollBottomOverlays: View {
-    @Environment(\.hcPalette) private var palette
     let scroll: ChatScrollController
     let showsLiveTurn: Bool
     let horizontalPadding: CGFloat
     var hideJumpButton: Bool = false
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            HCFooterFog(color: palette.canvas)
-            ChatScrollOverlay(
-                scroll: scroll,
-                showsLiveTurn: showsLiveTurn,
-                horizontalPadding: horizontalPadding,
-                hideJumpButton: hideJumpButton
-            )
-        }
+        ChatScrollOverlay(
+            scroll: scroll,
+            showsLiveTurn: showsLiveTurn,
+            horizontalPadding: horizontalPadding,
+            hideJumpButton: hideJumpButton
+        )
     }
 }
 
@@ -57,6 +53,64 @@ struct ChatTopFloatingChromeBar: View {
         }
     }
 }
+
+/// Isolated leaf so scrolling updates to `scroll.showsJumpToBottom` / `scroll.isNearBottom`
+/// never invalidate `ChatBottomInsetDockView` or `GlassChatComposer`.
+private struct ChatBottomInlineJumpSlot: View {
+    let scroll: ChatScrollController
+    let showsLiveTurn: Bool
+    let hideJumpButton: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let showsJump = ChatFloatingScrollAccessoryPolicy.showsJumpToBottomButton(
+            showsJumpToBottom: scroll.showsJumpToBottom,
+            showsLiveTurn: showsLiveTurn,
+            isNearBottom: scroll.isNearBottom,
+            hideJumpButton: hideJumpButton
+        )
+        Group {
+            if showsJump {
+                ChatJumpToBottomButton(scroll: scroll, showsLiveTurn: showsLiveTurn)
+                    .transition(.scale(scale: 0.85).combined(with: .opacity))
+            }
+        }
+        .animation(HCMotion.resolve(HCMotion.composerChrome, reduceMotion: reduceMotion), value: showsJump)
+    }
+}
+
+/// Floating `↓` jump row mounted above the steady dock ONLY when `BackgroundWorkDockView` is hidden,
+/// keeping its height outside the dock's `contentInset.bottom` measurement so scrolling back to bottom
+/// never shifts `maxOffsetY`.
+private struct ChatBottomFloatingJumpRow: View {
+    let scroll: ChatScrollController
+    let showsLiveTurn: Bool
+    let horizontalPadding: CGFloat
+    let hideJumpButton: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let showsJump = ChatFloatingScrollAccessoryPolicy.showsJumpToBottomButton(
+            showsJumpToBottom: scroll.showsJumpToBottom,
+            showsLiveTurn: showsLiveTurn,
+            isNearBottom: scroll.isNearBottom,
+            hideJumpButton: hideJumpButton
+        )
+        HStack(alignment: .center, spacing: 8) {
+            Spacer(minLength: 4)
+            if showsJump {
+                ChatJumpToBottomButton(scroll: scroll, showsLiveTurn: showsLiveTurn)
+                    .transition(.scale(scale: 0.85).combined(with: .opacity))
+            }
+        }
+        .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
+        .padding(.horizontal, horizontalPadding)
+        .padding(.bottom, showsJump ? 8 : 0)
+        .frame(maxWidth: .infinity)
+        .allowsHitTesting(showsJump)
+        .animation(HCMotion.resolve(HCMotion.composerChrome, reduceMotion: reduceMotion), value: showsJump)
+    }
+}
 #endif
 
 /// Concrete non-generic wrapper for the bottom dock (`BackgroundWorkDockView`, approval banner,
@@ -66,6 +120,7 @@ struct ChatBottomInsetDockView: View {
     let scene: SceneSession
     let scroll: ChatScrollController
     let compactFloating: HCCompactFloatingController
+    let showsLiveTurn: Bool
     let horizontalPadding: CGFloat
     let composerHorizontalPadding: CGFloat
     let isKeyboardActive: Bool
@@ -74,19 +129,67 @@ struct ChatBottomInsetDockView: View {
     let centersComposer: Bool
     let centeredComposerLift: CGFloat
     let reduceMotion: Bool
+    #if canImport(UIKit)
+    let dockInsetBridge: ChatFeatureView.ChatFloatingDockInsetBridge
+    #endif
     @Binding var isComposerFocused: Bool
     @Binding var composerHeight: CGFloat
+    @State private var hasBackgroundWorkCapsule = false
 
     var body: some View {
-        @Bindable var bindableCompactFloating = compactFloating
         VStack(spacing: 0) {
-            // Unified background work dock (delegated Workers + SDK background tasks) above composer.
-            // Self-hiding and observation-isolated, and kept mounted across compact composer collapse
-            // so inline worker follow-up drafts and expansion state are never destroyed.
-            BackgroundWorkDockView(isKeyboardActive: isKeyboardActive)
-                .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
-                .padding(.horizontal, horizontalPadding)
-                .frame(maxWidth: .infinity)
+            #if canImport(UIKit)
+            if !hasBackgroundWorkCapsule {
+                ChatBottomFloatingJumpRow(
+                    scroll: scroll,
+                    showsLiveTurn: showsLiveTurn,
+                    horizontalPadding: horizontalPadding,
+                    hideJumpButton: isCompactFloatingCollapsed
+                )
+            }
+            #endif
+
+            steadyDockContent
+                #if canImport(UIKit)
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.frame(in: .named(ChatFeatureView.surfaceChromeSpace)).minY
+                } action: { minY in
+                    dockInsetBridge.updateDockMinY(minY)
+                }
+                #endif
+        }
+    }
+
+    private var steadyDockContent: some View {
+        @Bindable var bindableCompactFloating = compactFloating
+        return VStack(spacing: 0) {
+            // Unified slim (~28–30pt) background work capsule shared on the exact same horizontal
+            // row with the circular `↓` jump-to-bottom button so neither stacks into two tiers.
+            HStack(alignment: .center, spacing: 8) {
+                BackgroundWorkDockView(
+                    isKeyboardActive: isKeyboardActive,
+                    bottomSpacing: 0,
+                    onVisibilityChange: { visible in
+                        if hasBackgroundWorkCapsule != visible {
+                            hasBackgroundWorkCapsule = visible
+                        }
+                    }
+                )
+                #if canImport(UIKit)
+                if hasBackgroundWorkCapsule {
+                    Spacer(minLength: 4)
+                    ChatBottomInlineJumpSlot(
+                        scroll: scroll,
+                        showsLiveTurn: showsLiveTurn,
+                        hideJumpButton: isCompactFloatingCollapsed
+                    )
+                }
+                #endif
+            }
+            .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
+            .padding(.horizontal, horizontalPadding)
+            .padding(.bottom, hasBackgroundWorkCapsule ? 6 : 0)
+            .frame(maxWidth: .infinity)
 
             // Leaf view reading `workItemsStore` directly so `ChatFeatureView.body` stays
             // unsubscribed from full `workItems` updates while keeping approvals pinned above composer.
@@ -113,8 +216,8 @@ struct ChatBottomInsetDockView: View {
                     )
                 }
                 .padding(.trailing, 14)
-                .padding(.top, 6)
-                .padding(.bottom, 10)
+                .padding(.top, 4)
+                .padding(.bottom, 8)
                 .transition(.scale(scale: 0.92).combined(with: .opacity))
                 #else
                 Color.clear
@@ -133,8 +236,8 @@ struct ChatBottomInsetDockView: View {
                     )
                     .frame(maxWidth: HCReadingColumnPolicy.composerMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
                     .padding(.horizontal, composerHorizontalPadding)
-                    .padding(.top, 4)
-                    .padding(.bottom, isKeyboardActive ? 4 : 0)
+                    .padding(.top, 0)
+                    .padding(.bottom, isSoftwareKeyboardCoveringComposer ? 4 : 4)
                     // Only the macOS centred composer reads these heights; on iOS they changed every
                     // keyboard frame and re-rendered the page for nothing, so iOS reports a constant.
                     .onGeometryChange(for: CGFloat.self) { ChatFeatureView.macOnlyHeight($0) } action: { composerHeight = $0 }
@@ -143,7 +246,9 @@ struct ChatBottomInsetDockView: View {
                     .animation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion), value: centersComposer)
                     .animation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion), value: scene.activeFollowUps.count)
                 }
-                .background { ChatComposerDockBacking() }
+                .background {
+                    ChatComposerDockBacking(isSoftwareKeyboardVisible: isSoftwareKeyboardCoveringComposer)
+                }
             }
         }
     }
@@ -152,11 +257,14 @@ struct ChatBottomInsetDockView: View {
 private struct ChatComposerDockBacking: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let isSoftwareKeyboardVisible: Bool
 
     var body: some View {
+        let opaque = isSoftwareKeyboardVisible || reduceTransparency || palette.reduceGlassEffects
         palette.canvas
-            .opacity((reduceTransparency || palette.reduceGlassEffects) ? 1 : 0)
+            .opacity(opaque ? 1 : 0)
             .ignoresSafeArea(edges: .bottom)
+            .allowsHitTesting(false)
     }
 }
 
@@ -172,6 +280,7 @@ struct ChatCollectionSurfaceView: View {
     let rowPin: ChatRowPin
     @Binding var rowAction: ChatRowAction?
     @Binding var collectionTopSafeAreaInset: CGFloat
+    let dockInsetBridge: ChatFeatureView.ChatFloatingDockInsetBridge
     let isContentUnderTopBar: Bool
     let showsLiveTurn: Bool
     let horizontalPadding: CGFloat
@@ -184,8 +293,16 @@ struct ChatCollectionSurfaceView: View {
             adapter: adapter,
             callbacks: callbacks
         )
-        // Scroll under the navigation bar like the SwiftUI `ScrollView`; UIKit insets the content.
-        .ignoresSafeArea(.container, edges: .top)
+        // Measure the full-bleed expanded list bottom edge INSIDE `.ignoresSafeArea` so
+        // `dockInsetBridge` computes the exact overlap to sync into `contentInset.bottom`.
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.frame(in: .named(ChatFeatureView.surfaceChromeSpace)).maxY
+        } action: { maxY in
+            dockInsetBridge.updateListMaxY(maxY)
+        }
+        // Full-bleed under both top navigation bar and bottom Home Indicator (never ignoring
+        // `.keyboard`, so the collection view shrinks cleanly above the software keyboard).
+        .ignoresSafeArea(.container, edges: [.top, .bottom])
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.safeAreaInsets.top
         } action: { topInset in
@@ -200,14 +317,6 @@ struct ChatCollectionSurfaceView: View {
         .environment(\.chatRowUIState, rowUIState)
         .modifier(ChatRowActionPresenter(action: $rowAction))
         .environment(\.chatRowPin, rowPin)
-        .overlay(alignment: .bottom) {
-            ChatScrollBottomOverlays(
-                scroll: scroll,
-                showsLiveTurn: showsLiveTurn,
-                horizontalPadding: horizontalPadding,
-                hideJumpButton: hideJumpButton
-            )
-        }
         .onAppear(perform: onAppear)
     }
 }
@@ -226,6 +335,10 @@ struct ChatSwiftUISurfaceView: View {
     let showsLiveTurn: Bool
     let horizontalPadding: CGFloat
     let hideJumpButton: Bool
+    #if canImport(UIKit)
+    let dockInsetBridge: ChatFeatureView.ChatFloatingDockInsetBridge
+    @State private var bottomDockOverlap: CGFloat = 0
+    #endif
     let content: () -> AnyView
     let onScrollSample: (ScrollSample, ScrollSample) -> Void
     let onAppearWithProxy: (ScrollViewProxy) -> Void
@@ -235,6 +348,15 @@ struct ChatSwiftUISurfaceView: View {
             ScrollView {
                 content()
             }
+            #if canImport(UIKit)
+            .contentMargins(.bottom, bottomDockOverlap, for: .scrollContent)
+            .onGeometryChange(for: CGFloat.self) { geo in
+                geo.frame(in: .named(ChatFeatureView.surfaceChromeSpace)).maxY
+            } action: { maxY in
+                dockInsetBridge.updateListMaxY(maxY)
+            }
+            .ignoresSafeArea(.container, edges: .bottom)
+            #endif
             .hcSoftScrollEdge()
             .hcTopScrollEdgeBlur(isContentUnderBar: isContentUnderTopBar)
             .accessibilityIdentifier("chat-message-scroll")
@@ -264,6 +386,7 @@ struct ChatSwiftUISurfaceView: View {
             } action: { old, new in
                 onScrollSample(old, new)
             }
+            #if !canImport(UIKit)
             .overlay(alignment: .bottom) {
                 ChatScrollBottomOverlays(
                     scroll: scroll,
@@ -272,7 +395,16 @@ struct ChatSwiftUISurfaceView: View {
                     hideJumpButton: hideJumpButton
                 )
             }
+            #endif
             .onAppear {
+                #if canImport(UIKit)
+                bottomDockOverlap = dockInsetBridge.currentOverlap
+                dockInsetBridge.onOverlapChangedForSwiftUI = { overlap in
+                    if abs(bottomDockOverlap - overlap) > 0.5 {
+                        bottomDockOverlap = overlap
+                    }
+                }
+                #endif
                 onAppearWithProxy(proxy)
             }
         }

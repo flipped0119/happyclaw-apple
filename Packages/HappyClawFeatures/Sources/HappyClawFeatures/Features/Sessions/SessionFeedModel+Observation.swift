@@ -1,5 +1,26 @@
 import Foundation
 import Observation
+import HappyClawKit
+
+/// Pure coalescing-throttle policy preventing concurrent background-task bursts from flooding
+/// the main thread with repeated full sidebar rebuilds (FLP-498).
+enum SidebarObservationThrottlePolicy {
+    static let defaultIntervalSeconds: TimeInterval = 0.25
+
+    /// Returns the remaining delay (in seconds) before flushing an observation-driven sync,
+    /// or `0` when the update should flush immediately (first update after idle, selection change,
+    /// or account identity change).
+    static func flushDelay(
+        elapsedSinceLastSync: TimeInterval?,
+        selectionOrIdentityChanged: Bool,
+        interval: TimeInterval = defaultIntervalSeconds
+    ) -> TimeInterval {
+        guard !selectionOrIdentityChanged, interval > 0 else { return 0 }
+        guard let elapsed = elapsedSinceLastSync, elapsed >= 0 else { return 0 }
+        let remaining = interval - elapsed
+        return remaining > 0.005 ? remaining : 0
+    }
+}
 
 extension SessionFeedModel {
     /// Begins coarse-grained observation of `AppStore` properties relevant to the session list,
@@ -14,6 +35,8 @@ extension SessionFeedModel {
         let lifecycleGeneration = observationGeneration
         let passGeneration = observationPassGeneration
         cachedIdentityNamespace = store.sharedData.identityNamespace
+        lastObservedSelectionKey = currentObservedSelectionKey()
+        lastObservationSyncUptime = ProcessInfo.processInfo.systemUptime
         restoreSavedScopeIfNeeded()
         sync()
         scheduleObservationPass(generation: passGeneration)
@@ -60,12 +83,19 @@ extension SessionFeedModel {
             // Sync unconditionally before replacing the observation pass so any mutation that landed
             // while hidden (even before its queued `onChange` MainActor task ran) is never dropped.
             // When nothing changed, `sync` returns immediately via Fast Path 1.
+            observationThrottleTask?.cancel()
+            observationThrottleTask = nil
             isDirty = false
+            lastObservationSyncUptime = ProcessInfo.processInfo.systemUptime
+            lastObservedSelectionKey = currentObservedSelectionKey()
             sync(now: now, calendar: calendar)
             if isObserving {
                 observationPassGeneration &+= 1
                 scheduleObservationPass(generation: observationPassGeneration)
             }
+        } else {
+            observationThrottleTask?.cancel()
+            observationThrottleTask = nil
         }
     }
 
@@ -73,8 +103,38 @@ extension SessionFeedModel {
         isObserving = false
         observationGeneration &+= 1
         observationPassGeneration &+= 1
+        observationThrottleTask?.cancel()
+        observationThrottleTask = nil
         dayChangeTask?.cancel()
         dayChangeTask = nil
+    }
+
+    private func currentObservedSelectionKey() -> String? {
+        let ws = sceneSession?.selectedWorkspaceJid ?? store.selectedWorkspaceJid
+        let sid = sceneSession?.selectedSessionId ?? store.selectedSessionId
+        guard let ws, let sid else { return nil }
+        return SessionAddress.runtimeJid(workspaceJid: ws, sessionId: sid)
+    }
+
+    private func flushObservationSync(generation: UInt64) {
+        guard isObserving, generation == observationPassGeneration else { return }
+        observationThrottleTask?.cancel()
+        observationThrottleTask = nil
+        let ns = store.sharedData.identityNamespace
+        if ns != cachedIdentityNamespace {
+            cachedIdentityNamespace = ns
+            didRestoreSavedScope = false
+            restoreSavedScopeIfNeeded()
+            restart()
+        }
+        lastObservedSelectionKey = currentObservedSelectionKey()
+        lastObservationSyncUptime = ProcessInfo.processInfo.systemUptime
+        if !isSidebarVisible {
+            isDirty = true
+            return
+        }
+        sync()
+        scheduleObservationPass(generation: generation)
     }
 
     private func scheduleObservationPass(generation: UInt64) {
@@ -109,21 +169,30 @@ extension SessionFeedModel {
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.isObserving, generation == self.observationPassGeneration else { return }
-                let ns = self.store.sharedData.identityNamespace
-                if ns != self.cachedIdentityNamespace {
-                    self.cachedIdentityNamespace = ns
-                    self.didRestoreSavedScope = false
-                    self.restoreSavedScopeIfNeeded()
-                    self.restart()
-                }
                 if !self.isSidebarVisible {
                     // Defer layout/projection while the sidebar drawer/column is closed;
                     // `setSidebarVisible(true)` flushes synchronously on reveal.
                     self.isDirty = true
                     return
                 }
-                self.sync()
-                self.scheduleObservationPass(generation: generation)
+                let identityChanged = self.store.sharedData.identityNamespace != self.cachedIdentityNamespace
+                let selectionChanged = self.currentObservedSelectionKey() != self.lastObservedSelectionKey
+                let now = ProcessInfo.processInfo.systemUptime
+                let elapsed = self.lastObservationSyncUptime.map { now - $0 }
+                let delay = SidebarObservationThrottlePolicy.flushDelay(
+                    elapsedSinceLastSync: elapsed,
+                    selectionOrIdentityChanged: identityChanged || selectionChanged,
+                    interval: self.observationThrottleInterval
+                )
+                if delay <= 0 {
+                    self.flushObservationSync(generation: generation)
+                } else if self.observationThrottleTask == nil {
+                    self.observationThrottleTask = Task { @MainActor [weak self] in
+                        try? await Task.sleep(for: .milliseconds(Int((delay * 1000).rounded())))
+                        guard let self, !Task.isCancelled else { return }
+                        self.flushObservationSync(generation: generation)
+                    }
+                }
             }
         }
     }

@@ -20,6 +20,7 @@ extension ChatFeatureView {
             rowPin: rowPin,
             rowAction: $rowAction,
             collectionTopSafeAreaInset: $collectionTopSafeAreaInset,
+            dockInsetBridge: dockInsetBridge,
             isContentUnderTopBar: isContentUnderTopBar,
             showsLiveTurn: showsLiveTurn,
             horizontalPadding: horizontalPadding,
@@ -163,7 +164,8 @@ extension ChatFeatureView {
                 isComposerFocused = false
                 return true
             },
-            collectionViewDidAttach: { collectionView in
+            collectionViewDidAttach: { [dockInsetBridge] collectionView in
+                dockInsetBridge.attach(collectionView)
                 #if DEBUG
                 ChatStressAutopilot.shared.collectionView = collectionView
                 #endif

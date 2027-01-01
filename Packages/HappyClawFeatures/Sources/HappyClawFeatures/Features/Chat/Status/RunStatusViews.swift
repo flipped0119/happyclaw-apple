@@ -21,6 +21,39 @@ enum HCStreamingElapsedFormatter {
     }
 }
 
+/// Deterministic visibility rules for floating chat scroll chrome above the composer (FLP-498).
+///
+/// - Never floats a duplicate `RunStatusBar` pill above the composer (the live `StreamingTurnRow`
+///   already displays phase + elapsed timer inline when at the bottom, preventing overlapping
+///   "思考中" pills over the avatar/timer).
+/// - When scrolled away from the bottom (or away from a live turn), shows only a single circular
+///   native `.glass` `↓` button with a subtle running indicator dot when streaming.
+enum ChatFloatingScrollAccessoryPolicy {
+    static func showsFloatingRunStatusBar(showsLiveTurn: Bool, isNearBottom: Bool) -> Bool {
+        false
+    }
+
+    static func showsJumpToBottomButton(
+        showsJumpToBottom: Bool,
+        showsLiveTurn: Bool,
+        isNearBottom: Bool,
+        hideJumpButton: Bool
+    ) -> Bool {
+        guard !hideJumpButton else { return false }
+        return showsJumpToBottom || (showsLiveTurn && !isNearBottom)
+    }
+
+    static func showsLiveRunIndicatorDot(
+        showsLiveTurn: Bool,
+        isNearBottom: Bool,
+        unseenCount: Int,
+        hasUnseenBottomContent: Bool
+    ) -> Bool {
+        guard unseenCount <= 0 else { return false }
+        return hasUnseenBottomContent || (showsLiveTurn && !isNearBottom)
+    }
+}
+
 /// Floating RunStatusBar pill matching Web's live phase + elapsed timer badge above the composer.
 struct RunStatusBar: View {
     @Environment(\.hcPalette) private var palette
