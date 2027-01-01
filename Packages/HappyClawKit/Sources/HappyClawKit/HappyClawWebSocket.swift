@@ -25,7 +25,7 @@ public enum HappyClawSocketEvent: Sendable {
     case channelAccountStatus(accountId: String, transportStatus: String, lastError: OptionalPatchValue<String>, connectedAt: String?)
     case contextUsage(chatJid: String, usage: ContextUsage)
     case runnerState(chatJid: String, state: String)
-    case agentError(chatJid: String, message: String)
+    case agentError(chatJid: String, message: String, runId: String? = nil)
     case fleetSnapshot(FleetSnapshotWireFrame)
     case ignoredSequencedFrame(type: String)
 }
@@ -307,6 +307,7 @@ public actor HappyClawWebSocketClient {
     /// failing on a replaced transport can never clear the new transport's connected flag.
     private var transportGeneration: UInt64 = 0
     var lastReceivedSeq: Int = 0
+    var cursorAckGeneration: UInt64 = 0
     /// The `streamId` of the last `ws_resume_ack` that carried one. Sent back with the next
     /// `afterSeq` so the server can tell a cursor from an older sequence space (a restart) and
     /// answer `gap: true` instead of replaying the wrong frames. Only ever compared for equality.
@@ -395,7 +396,7 @@ public actor HappyClawWebSocketClient {
 
     /// Like `events()`, but each event carries the frame's `seq`, `streamId` and, for a
     /// `ws_resume_ack`, its cursor fields, so a single writer (EventRouter) can own the cursor.
-    public func frames() -> AsyncStream<HappyClawSocketFrame> {
+    public func frames(deferResumeCursorToConsumer: Bool = false) -> AsyncStream<HappyClawSocketFrame> {
         stopActiveConnection()
         connectionGeneration &+= 1
         let generation = connectionGeneration
@@ -405,7 +406,7 @@ public actor HappyClawWebSocketClient {
 
         let (stream, continuation) = AsyncStream.makeStream(of: HappyClawSocketFrame.self)
         let runner = Task {
-            await self.connectLoop(generation: generation, continuation: continuation)
+            await self.connectLoop(generation: generation, continuation: continuation, deferResumeCursor: deferResumeCursorToConsumer)
         }
         receiveTask = runner
         continuation.onTermination = { _ in
@@ -492,16 +493,6 @@ public actor HappyClawWebSocketClient {
     /// TestFlight build as a rollback switch and is deleted with it in the next one.
     public func forceReconnect() {
         resume()
-    }
-
-    /// Forgets the resume cursor, so the next connect is a fresh one (no `afterSeq`) and
-    /// the app pulls once. The app calls this whenever it drops an event it cannot apply:
-    /// the cursor already counted that frame, so a resume would never replay it.
-    public func invalidateResumeCursor() {
-        lastReceivedSeq = 0
-        // The stream id only qualifies a cursor; without one there is nothing to qualify.
-        // The next connect's ack names the stream again.
-        lastStreamId = nil
     }
 
     /// Current highest acknowledged server event sequence number (`0` before the first frame/ack).
@@ -595,7 +586,8 @@ public actor HappyClawWebSocketClient {
 
     private func connectLoop(
         generation: UInt64,
-        continuation: AsyncStream<HappyClawSocketFrame>.Continuation
+        continuation: AsyncStream<HappyClawSocketFrame>.Continuation,
+        deferResumeCursor: Bool
     ) async {
         var backoffSeconds: UInt64 = 1
 
@@ -655,10 +647,8 @@ public actor HappyClawWebSocketClient {
                 }
                 defer { pingTask.cancel() }
 
-                // `EventFrameSequence` checks task cancellation before calling `receive()` and
-                // relies on `disconnect()` / `resume()` invoking `transport.close()` to unblock
-                // any in-flight `receive()` with a thrown error; the post-receive guard drops
-                // any frame delivered concurrently with shutdown.
+                // `EventFrameSequence` checks cancellation before `receive()` and unblocks via `close()`.
+                var observedSeq = lastReceivedSeq, observedStreamId = lastStreamId
                 for try await message in transport.frames {
                     guard !Task.isCancelled && !isStopped && generation == connectionGeneration else { break }
                     let rawText: String?
@@ -669,9 +659,9 @@ public actor HappyClawWebSocketClient {
                         rawText = String(data: data, encoding: .utf8)
                     }
                     if let rawText {
-                        let cursor = Self.advanceCursor(lastReceivedSeq, streamId: lastStreamId, with: rawText)
-                        lastReceivedSeq = cursor.seq
-                        lastStreamId = cursor.streamId
+                        let cursor = Self.advanceCursor(deferResumeCursor ? observedSeq : lastReceivedSeq, streamId: deferResumeCursor ? observedStreamId : lastStreamId, with: rawText)
+                        if deferResumeCursor { observedSeq = cursor.seq; observedStreamId = cursor.streamId }
+                        else { lastReceivedSeq = cursor.seq; lastStreamId = cursor.streamId }
                         if let parsed = Self.parseFrame(rawText) {
                             var event = parsed
                             if cursor.regressed, case let .resumed(replayed, _) = parsed {

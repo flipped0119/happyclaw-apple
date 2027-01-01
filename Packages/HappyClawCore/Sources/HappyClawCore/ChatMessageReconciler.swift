@@ -438,7 +438,14 @@ public enum ChatMessageReconciler: Sendable {
         public let shouldClearAssistantTracking: Bool
     }
 
-    public static func appendMessageIfNeeded(_ message: ChatMessage, to messages: [ChatMessage]) -> AppendMessageResult {
+    public static func appendMessageIfNeeded(
+        _ message: ChatMessage,
+        to messages: [ChatMessage],
+        isTombstoned: (String) -> Bool = { _ in false }
+    ) -> AppendMessageResult {
+        guard !isTombstoned(message.id) else {
+            return AppendMessageResult(messages: messages, appended: false, shouldClearAssistantTracking: false)
+        }
         let append = !messages.contains { $0.id == message.id }
         return AppendMessageResult(
             messages: append ? messages + [message] : messages,

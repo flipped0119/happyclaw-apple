@@ -15,14 +15,16 @@ extension SceneSession {
     public func applySessionSelection(
         workspaceJid: String,
         sessionId: String,
-        switchToChat: Bool
+        switchToChat: Bool,
+        markLoadingIfUncached: Bool = true
     ) -> String {
         applySessionSelection(
             workspaceJid: workspaceJid,
             sessionId: sessionId,
             switchToChat: switchToChat,
             persistDefaults: true,
-            isProvisionalSeed: false
+            isProvisionalSeed: false,
+            markLoadingIfUncached: markLoadingIfUncached
         )
     }
 
@@ -32,7 +34,8 @@ extension SceneSession {
         sessionId: String,
         switchToChat: Bool,
         persistDefaults: Bool,
-        isProvisionalSeed: Bool
+        isProvisionalSeed: Bool,
+        markLoadingIfUncached: Bool = true
     ) -> String {
         let perf = HCPerf.begin(.sessionOpen)
         defer { HCPerf.end(perf) }
@@ -104,7 +107,7 @@ extension SceneSession {
         isSwitchingSessionDraft = false
 
         backing.scheduleHydrateCachedMessages(for: key)
-        if !isProvisionalSeed, backing.apiClient != nil, backing.messagesBySessionKey[key] == nil {
+        if markLoadingIfUncached, !isProvisionalSeed, backing.apiClient != nil, backing.messagesBySessionKey[key] == nil {
             backing.loadingMessageKeys.insert(key)
         }
         requestContentPlacement()
@@ -160,10 +163,14 @@ extension SceneSession {
         switchToChat: Bool = false,
         loadContent: Bool = true
     ) async {
+        let targetKey = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
+        let canLoad = loadContent && (accountSession.map { !$0.isClosed } ?? false)
+        let hasActiveLoad = accountSession?.isSessionContentLoadOrResyncInFlight(for: targetKey) == true
         let key = applySessionSelection(
             workspaceJid: workspaceJid,
             sessionId: sessionId,
-            switchToChat: switchToChat
+            switchToChat: switchToChat,
+            markLoadingIfUncached: canLoad || hasActiveLoad
         )
         guard loadContent, let session = accountSession, !session.isClosed else { return }
         await Self.loadSelectedSessionContent(
@@ -178,11 +185,19 @@ extension SceneSession {
     /// Compact-width tap entry: sets selection & cached draft synchronously before NavigationStack
     /// pushes the chat view, then loads network content asynchronously.
     public func beginSelectingSession(workspaceJid: String, sessionId: String) {
-        guard selectedWorkspaceJid != workspaceJid || selectedSessionId != sessionId else { return }
+        let targetKey = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
+        if selectedWorkspaceJid == workspaceJid && selectedSessionId == sessionId {
+            guard let session = accountSession, !session.isClosed,
+                  session.store.messagesBySessionKey[targetKey] == nil,
+                  !session.isSessionContentLoadOrResyncInFlight(for: targetKey) else {
+                return
+            }
+        }
         let key = applySessionSelection(
             workspaceJid: workspaceJid,
             sessionId: sessionId,
-            switchToChat: false
+            switchToChat: false,
+            markLoadingIfUncached: accountSession.map { !$0.isClosed } ?? false
         )
         guard let session = accountSession, !session.isClosed else { return }
         let env = environment

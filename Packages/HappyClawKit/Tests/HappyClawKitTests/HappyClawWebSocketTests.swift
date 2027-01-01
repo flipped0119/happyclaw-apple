@@ -245,9 +245,10 @@ struct HappyClawWebSocketTests {
         }
 
         let errorJSON = #"{"type":"agent_error","chatJid":"web:w1#agent:s1","error":"rate limited"}"#
-        if case let .agentError(chatJid, message) = HappyClawWebSocketClient.parseFrame(errorJSON) {
+        if case let .agentError(chatJid, message, runId) = HappyClawWebSocketClient.parseFrame(errorJSON) {
             #expect(chatJid == "web:w1#agent:s1")
             #expect(message == "rate limited")
+            #expect(runId == nil)
         } else {
             Issue.record("Expected agentError")
         }

@@ -14,11 +14,18 @@ public struct PushDeepLinkTarget: Sendable, Equatable {
     public let workspaceJid: String
     public let sessionId: String?
     public let workItemId: String?
+    public let accountHash: String?
 
-    public init(workspaceJid: String, sessionId: String?, workItemId: String? = nil) {
+    public init(
+        workspaceJid: String,
+        sessionId: String?,
+        workItemId: String? = nil,
+        accountHash: String? = nil
+    ) {
         self.workspaceJid = workspaceJid
         self.sessionId = sessionId
         self.workItemId = workItemId
+        self.accountHash = accountHash
     }
 }
 
@@ -442,8 +449,14 @@ public final class APNsPushCenter: NSObject {
         let workItemId = firstPayloadString(in: userInfo, keys: ["workItemId", "work_item_id"])
         let workspaceJid = firstPayloadString(in: userInfo, keys: ["workspaceJid", "workspace_jid", "chatJid", "chat_jid"]) ?? ""
         let sessionId = firstPayloadString(in: userInfo, keys: ["sessionId", "session_id", "agentId", "agent_id"])
+        let accountHash = firstPayloadString(in: userInfo, keys: ["accountHash", "account_hash"])?.lowercased()
         guard !workspaceJid.isEmpty || workItemId != nil else { return nil }
-        return PushDeepLinkTarget(workspaceJid: workspaceJid, sessionId: sessionId, workItemId: workItemId)
+        return PushDeepLinkTarget(
+            workspaceJid: workspaceJid,
+            sessionId: sessionId,
+            workItemId: workItemId,
+            accountHash: accountHash
+        )
     }
 }
 

@@ -37,7 +37,7 @@ private final class RecordingProjectionSink: EventRouterProjectionSink {
             eventOrder.append("commit:newMessage:\(jid):\(msg.id)")
         case let .runFinished(jid, _):
             eventOrder.append("commit:runFinished:\(jid)")
-        case let .agentError(jid, _):
+        case let .agentError(jid, _, _):
             eventOrder.append("commit:agentError:\(jid)")
         default:
             eventOrder.append("commit:other")

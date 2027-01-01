@@ -604,6 +604,25 @@ public final class AppEnvironment {
 
     /// Routes an incoming APNs notification tap via `SceneRegistry.resolveTargetScene(for:)`.
     public func handlePushDeepLink(_ target: PushDeepLinkTarget) async {
+        let expectedAccountHash = target.accountHash?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let hasExpectedHash = expectedAccountHash?.isEmpty == false
+        if hasExpectedHash, let restoreTask = initialRestoreTask,
+           currentSession == nil || currentSession?.state == .restoring {
+            await restoreTask.value
+        }
+        if let expectedHash = expectedAccountHash, !expectedHash.isEmpty {
+            guard let session = currentSession, !session.isClosed, !session.isEphemeral,
+                  let resolvedHash = resolveAccountHash(for: session),
+                  resolvedHash == expectedHash else {
+                HCDiagnosticSink.record(
+                    category: .app,
+                    level: .warning,
+                    title: "Dropped push deep link for mismatched or unavailable account",
+                    detail: "expectedHashPrefix=\(expectedHash.prefix(8))"
+                )
+                return
+            }
+        }
         if let workItemId = target.workItemId?.trimmingCharacters(in: .whitespacesAndNewlines),
            !workItemId.isEmpty,
            target.workspaceJid.isEmpty || target.sessionId?.isEmpty != false {

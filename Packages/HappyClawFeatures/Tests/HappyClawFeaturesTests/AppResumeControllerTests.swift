@@ -228,6 +228,7 @@ struct AppResumeControllerTests {
         let (controller, executor, clock) = makeController()
         executor.socketState = .unavailable
         trip(controller, scene: scene, window: store)
+        await controller.resyncTask?.value
         controller.handle(.networkRestored)
         trip(controller, scene: scene, window: store)
         #expect(controller.resyncCount == 1)

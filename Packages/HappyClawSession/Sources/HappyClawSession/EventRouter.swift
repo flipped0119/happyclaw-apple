@@ -44,7 +44,18 @@ public final class EventRouter: AccountSessionEventRouterHook {
 
     var pendingResyncTargetCursor: Int64?
     var pendingResyncTargetStreamId: String?
-    var resyncBuffer: [SequencedSocketFrame] = []
+    var resyncFollowUpTargetCursor: Int64?
+    var resyncIsStreamReset = false
+    var resyncBuffer: [(frame: SequencedSocketFrame, runEpoch: UInt64)] = []
+    var resyncRunEpochBySessionKey: [String: UInt64] = [:]
+    var resyncObservedRunIdBySessionKey: [String: String] = [:]
+    var resyncSeenRunIdsBySessionKey: [String: Set<String>] = [:]
+    var recentLiveRunIdsBySessionKey: [String: [String]] = [:]
+    var resyncBackfilledSessions: Set<String> = []
+    var transportCursorGeneration: UInt64 = 0
+    var transportCursorTaskTail: Task<Void, Never>?
+    /// Single ordered sink for transport resume-cursor updates (`seq != nil`) and invalidations (`seq == nil`).
+    public var onTransportCursorMutation: (@MainActor (_ seq: Int64?, _ streamId: String?, _ generation: UInt64) async -> Void)?
     var pendingStreamDeltasBySession: [String: [StreamEventPayload]] = [:]
     var lastStreamFlushAtBySession: [String: Date] = [:]
     var streamFlushTask: Task<Void, Never>?
@@ -67,9 +78,11 @@ public final class EventRouter: AccountSessionEventRouterHook {
     /// A durable frame was evicted from a full buffer: the backfill must not advance the cursor
     /// past it, so the next frame re-detects the gap instead of silently skipping history.
     var resyncBufferDroppedFrame = false
-    /// Identifies one buffering episode for the watchdog; bumped on every begin/abort.
+    /// Identifies one buffering episode for the watchdog; bumped on every begin/abort/epoch reset.
     public internal(set) var resyncGeneration = 0
-    var isBackfillRunning = false
+    /// Generation currently executing `performResyncBackfill`, or nil when idle.
+    var activeBackfillGeneration: Int?
+    var isBackfillRunning: Bool { activeBackfillGeneration != nil }
     var resyncWatchdogTask: Task<Void, Never>?
     /// How long buffering may wait for a backfill to take over before the router gives up and
     /// asks for a resync again. Injectable so tests drive the watchdog without real sleeps.
@@ -204,6 +217,7 @@ public final class EventRouter: AccountSessionEventRouterHook {
         lastStreamFlushAtBySession.removeAll()
         abortResyncBuffering()
         await drainPendingWrites()
+        await drainTransportCursorMutations()
     }
 
     /// Waits for all background SQLite write operations enqueued so far to finish committing.
@@ -252,11 +266,16 @@ public final class EventRouter: AccountSessionEventRouterHook {
             }
             cursor = nextCursor
             streamId = nextStreamId
+            enqueueTransportCursorCommit()
             return decision
 
         case let .gap(nextCursor, nextStreamId, reason):
-            beginResyncBuffering(targetCursor: nextCursor, targetStreamId: nextStreamId)
-            projectionSink?.eventRouterDidDetectGap(reason)
+            let previousGeneration = resyncGeneration
+            let resetsEpoch = reason.resetsStreamEpoch || nextCursor < cursor || adoptBaseline
+            beginResyncBuffering(targetCursor: nextCursor, targetStreamId: nextStreamId, resetsStreamEpoch: resetsEpoch)
+            if resyncGeneration != previousGeneration || !isResyncActive {
+                projectionSink?.eventRouterDidDetectGap(reason)
+            }
             return decision
         }
     }
@@ -270,8 +289,10 @@ public final class EventRouter: AccountSessionEventRouterHook {
         guard !isStopped else { return nil }
 
         if isBufferingForResync {
-            if let seq = frame.seq {
-                observeBufferedSequence(seq)
+            let epochAction = handleBufferedStreamEpoch(seq: frame.seq, streamId: frame.streamId)
+            if case .dropStale = epochAction {
+                droppedDuplicateFrameCount += 1
+                return nil
             }
             // Only sequenced durable frames wait for the backfill. Lifecycle frames
             // (`.connected`, `.disconnected`, ...) and stream deltas apply now so the UI and the
@@ -282,7 +303,11 @@ public final class EventRouter: AccountSessionEventRouterHook {
                 }
                 appendToResyncBuffer(frame)
             } else {
+                recordResyncImmediateRunBoundary(for: frame.event)
                 try await applyContiguousOrUnsequenced(event: frame.event, nextCursor: nil, nextStreamId: nil)
+            }
+            if case let .switchedEpoch(expected, actual) = epochAction {
+                projectionSink?.eventRouterDidDetectGap(.streamIdMismatch(expected: expected, actual: actual))
             }
             return nil
         }
@@ -310,7 +335,7 @@ public final class EventRouter: AccountSessionEventRouterHook {
                 return classification
 
             case let .gap(_, _, reason):
-                beginResyncBuffering(targetCursor: nil, targetStreamId: frame.streamId)
+                beginResyncBuffering(targetCursor: nil, targetStreamId: frame.streamId, resetsStreamEpoch: reason.resetsStreamEpoch)
                 resyncContiguousSeq = seq
                 if Self.isPersistentMessageEvent(frame.event) {
                     if let sessionKey = Self.sessionKeyRequiringStreamFlush(for: frame.event) {
@@ -318,6 +343,7 @@ public final class EventRouter: AccountSessionEventRouterHook {
                     }
                     appendToResyncBuffer(frame)
                 } else {
+                    recordResyncImmediateRunBoundary(for: frame.event)
                     try await applyContiguousOrUnsequenced(event: frame.event, nextCursor: nil, nextStreamId: nil)
                 }
                 projectionSink?.eventRouterDidDetectGap(reason)
@@ -435,18 +461,17 @@ public final class EventRouter: AccountSessionEventRouterHook {
         if case .ignoredSequencedFrame = event {
             if let nextCursor { cursor = nextCursor }
             if let nextStreamId { streamId = nextStreamId }
+            if nextCursor != nil || nextStreamId != nil { enqueueTransportCursorCommit() }
             return
         }
 
         // High-frequency streaming deltas never write to SQLite.
         if case let .streamEvent(chatJid, payload) = event, Self.isHighFrequencyStreamDelta(payload) {
+            recordLiveRunIdentity(for: event)
             enqueueStreamDelta(payload, for: chatJid)
-            if let nextCursor {
-                cursor = nextCursor
-            }
-            if let nextStreamId {
-                streamId = nextStreamId
-            }
+            if let nextCursor { cursor = nextCursor }
+            if let nextStreamId { streamId = nextStreamId }
+            if nextCursor != nil || nextStreamId != nil { enqueueTransportCursorCommit() }
             return
         }
 
@@ -497,12 +522,10 @@ public final class EventRouter: AccountSessionEventRouterHook {
         removalCommitted = true
 
         // Advance in-memory cursor/streamId ONLY AFTER SQLite transaction commits.
-        if let nextCursor {
-            cursor = nextCursor
-        }
-        if let nextStreamId {
-            streamId = nextStreamId
-        }
+        if let nextCursor { cursor = nextCursor }
+        if let nextStreamId { streamId = nextStreamId }
+        if nextCursor != nil || nextStreamId != nil { enqueueTransportCursorCommit() }
+        recordLiveRunIdentity(for: event)
 
         projectionSink?.eventRouterDidCommitSocketEvent(event)
         if let terminalKey = Self.terminalSessionKey(for: event) {
@@ -544,21 +567,6 @@ public final class EventRouter: AccountSessionEventRouterHook {
             self.streamFlushTask = nil
             self.flushAllStreamDeltas()
         }
-    }
-
-    func appendToResyncBuffer(_ frame: SequencedSocketFrame) {
-        if resyncBuffer.count >= budget.maxBufferedFrames {
-            bufferedFrameOverflowCount += 1
-            resyncBufferDroppedFrame = true
-            resyncBuffer.removeFirst()
-            HCDiagnosticSink.record(
-                category: .websocket,
-                level: .warning,
-                title: "EventRouter resync buffer reached capacity",
-                detail: "maxBufferedFrames=\(budget.maxBufferedFrames) droppedOldest=\(bufferedFrameOverflowCount)"
-            )
-        }
-        resyncBuffer.append(frame)
     }
 
     func resolveWriteTargetStore(captured: LocalStore) -> LocalStore {
@@ -683,7 +691,7 @@ public final class EventRouter: AccountSessionEventRouterHook {
             return chatJid
         case let .runFinished(chatJid, _):
             return chatJid
-        case let .agentError(chatJid, _):
+        case let .agentError(chatJid, _, _):
             return chatJid
         default:
             return nil
@@ -696,7 +704,7 @@ public final class EventRouter: AccountSessionEventRouterHook {
             return chatJid
         case let .agentReply(chatJid, _, _),
              let .runFinished(chatJid, _),
-             let .agentError(chatJid, _),
+             let .agentError(chatJid, _, _),
              let .streamSnapshot(chatJid, _, _),
              let .runStarted(chatJid, _):
             return chatJid

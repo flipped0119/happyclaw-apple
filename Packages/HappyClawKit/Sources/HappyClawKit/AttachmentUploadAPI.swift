@@ -443,7 +443,7 @@ extension HappyClawAPIClient {
         do {
             return try await request("POST", path: "/api/messages", body: body)
         } catch let err as URLError where retryTransientErrors && Self.isTransientNetworkError(err) {
-            try? await Task.sleep(nanoseconds: 450_000_000)
+            try await Task.sleep(nanoseconds: 450_000_000)
             try await beforeMessageDispatch?()
             return try await request("POST", path: "/api/messages", body: body)
         }

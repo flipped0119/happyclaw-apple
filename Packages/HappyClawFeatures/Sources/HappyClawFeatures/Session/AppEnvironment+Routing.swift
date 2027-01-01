@@ -148,7 +148,7 @@ extension AppEnvironment {
         let resolution = sceneRegistry.resolveTargetScene(for: targetSessionKey)
         if let targetID = resolution.targetSceneID, let scene = sceneSession(for: targetID) {
             guard scene.accountSession === session else { return false }
-            let skipFetch = session.isResyncInFlight && targetSessionKey != nil
+            let skipFetch = targetSessionKey.map { session.isSessionContentLoadOrResyncInFlight(for: $0) } ?? false
             return await scene.applySystemRoute(
                 route,
                 send: send,

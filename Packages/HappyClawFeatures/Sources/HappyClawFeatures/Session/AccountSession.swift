@@ -126,6 +126,14 @@ public final class AccountSession: Identifiable {
         let coordinator = store.resume.coordinator
         self.mountedSyncCoordinator = coordinator
         self.syncCoordinator = coordinator
+        router.onTransportCursorMutation = { [weak self] seq, streamId, generation in
+            guard let self, !self.isClosed, let ws = self.store.wsClient else { return }
+            if let seq {
+                await ws.acknowledgeCommittedCursor(seq: seq, streamId: streamId, generation: generation)
+            } else {
+                await ws.invalidateResumeCursor(generation: generation)
+            }
+        }
         coordinator.onForegroundHousekeeping = { [weak self] in
             guard let self, !self.isClosed, self.taskScope.isActive else { return }
             guard case .connected = self.store.connectionState, self.apiClient != nil else { return }
@@ -155,6 +163,11 @@ public final class AccountSession: Identifiable {
 
     public var isResyncInFlight: Bool {
         mountedSyncCoordinator.isResyncInFlight
+    }
+
+    public func isSessionContentLoadOrResyncInFlight(for sessionKey: String) -> Bool {
+        store.sessionContentLoadsInFlight.contains(sessionKey)
+            || store.resume.isSessionMessageResyncInFlight(for: sessionKey)
     }
 
     public var isClosed: Bool {

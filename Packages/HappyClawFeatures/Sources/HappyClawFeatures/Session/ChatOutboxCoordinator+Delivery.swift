@@ -235,6 +235,13 @@ extension ChatOutboxCoordinator {
         let dispatch = DispatchState()
         let createdAt = pending.createdAt
         let userEpoch = store.sharedData.messageCacheUserEpoch
+        let clearWatermark = store.sharedData.threadLedger.captureOrReuseClearWatermark(
+            for: key,
+            clientMessageId: id,
+            existingMessages: store.messagesBySessionKey[key] ?? [],
+            existingFollowUpIds: (store.followUpsBySessionKey[key] ?? []).map(\.id),
+            at: clock()
+        )
         func isSameDeliveryIdentity() -> Bool {
             scope.isActive
                 && store.admitsIdentity(generation) && store.maySubmitOutbox
@@ -303,24 +310,56 @@ extension ChatOutboxCoordinator {
                 }
             )
             guard isSameDeliveryIdentity() else { return false }
+            store.sharedData.threadLedger.discardClearWatermark(for: id)
             acknowledgePendingMessage(id)
             if response.cleared == true {
+                let existing = store.messagesBySessionKey[key] ?? []
+                let clearOutcome = store.sharedData.threadLedger.clearSession(
+                    key,
+                    watermark: clearWatermark,
+                    existingMessages: existing,
+                    at: store.now()
+                )
                 store.markAuthoritativeMessageReconcile(for: key)
-                store.sharedData.threadLedger.clearSession(key, at: store.now())
-                store.messagesBySessionKey[key] = []
+                store.messagesBySessionKey[key] = clearOutcome.preservedMessages
                 store.hasMoreMessagesBySessionKey[key] = false
-                store.recentWebSocketMessageIdsBySessionKey.removeValue(forKey: key)
-                store.followUpsBySessionKey[key] = []
+                let preservedIds = Set(clearOutcome.preservedMessages.map(\.id))
+                if preservedIds.isEmpty {
+                    store.recentWebSocketMessageIdsBySessionKey.removeValue(forKey: key)
+                    store.evictCachedMessages(for: key)
+                } else {
+                    if let recent = store.recentWebSocketMessageIdsBySessionKey[key] {
+                        let kept = recent.filter { preservedIds.contains($0) }
+                        store.recentWebSocketMessageIdsBySessionKey[key] = kept.isEmpty ? nil : kept
+                    }
+                    store.persistCachedMessages(for: key)
+                }
+                if clearOutcome.shouldClearFollowUps {
+                    store.followUpsBySessionKey[key] = []
+                } else if let currentQueue = store.followUpsBySessionKey[key] {
+                    store.followUpsBySessionKey[key] = currentQueue.filter { !clearWatermark.preClearFollowUpIds.contains($0.id) }
+                }
                 store.cachePlaceholderIdsBySessionKey.removeValue(forKey: key)
                 store.serverConfirmedSessions.insert(key)
-                store.evictCachedMessages(for: key)
-                store.reducerBySessionKey[key]?.reset()
+                if clearOutcome.shouldClearActiveRun {
+                    store.reducerBySessionKey[key]?.reset()
+                    store.activeRunIdBySessionKey[key] = nil
+                    store.sharedData.reducerOwnerRunIdBySessionKey.removeValue(forKey: key)
+                    store.runnerStates[key] = "idle"
+                }
                 guard admitDelivery?() ?? true else { return false }
                 store.showToast("已清空当前会话上下文")
                 return true
             }
             let hasAuthoritativeId = response.messageId.map { !$0.isEmpty } ?? false
             let messageId = hasAuthoritativeId ? (response.messageId ?? "local-\(UUID().uuidString)") : "local-\(UUID().uuidString)"
+            let isDeletedMessage = (hasAuthoritativeId && store.sharedData.threadLedger.isTombstoned(messageId, for: key))
+                || store.sharedData.threadLedger.isTombstoned(id, for: key)
+            if isDeletedMessage {
+                // Message was already deleted (e.g. from another device) before this delayed HTTP
+                // receipt returned: keep the outbox acknowledged without resurrecting message/queue/run.
+                return true
+            }
             let timestamp = response.timestamp ?? pendingTimestamp
             let isQueued = response.disposition == "queued"
             let confirmed = ChatMessage(
@@ -366,6 +405,7 @@ extension ChatOutboxCoordinator {
                         )
                     )
                     store.followUpsBySessionKey[key] = queue
+                    store.sharedData.threadLedger.recordQueuedFollowUpReceipt(for: key)
                 }
                 scheduleReceiptRefresh(for: key, scope: scope)
             } else if response.disposition == "steered" {

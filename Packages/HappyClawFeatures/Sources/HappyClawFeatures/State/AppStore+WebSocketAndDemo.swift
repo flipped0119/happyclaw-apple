@@ -141,9 +141,9 @@ extension AppStore {
             initialActiveChatJid: accountSession?.transportChatJid ?? activeSessionKey
         )
         wsClient = ws
-
+        if activeEventRouter.onTransportCursorMutation == nil { activeEventRouter.onTransportCursorMutation = { [weak self] seq, sid, gen in guard let self, self.taskScope.isActive, let ws = self.wsClient else { return }; if let seq { await ws.acknowledgeCommittedCursor(seq: seq, streamId: sid, generation: gen) } else { await ws.invalidateResumeCursor(generation: gen) } } }
         wsListenerTask = taskScope.spawnKeyed("ws-listener") { [weak self] in
-            let stream = await ws.frames() // seq/streamId/resume-ack go to the single writer (#111)
+            let stream = await ws.frames(deferResumeCursorToConsumer: true) // seq/streamId/resume-ack go to the single writer (#111)
             for await frame in stream {
                 guard let self, scope.isActive, self.wsClient === ws else { break }
                 await self.activeEventRouter.consume(socketFrame: frame)

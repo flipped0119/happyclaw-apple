@@ -25,12 +25,13 @@ extension SocketEventProjector {
 
         // Keep only the fetch fences across suspension, so the task cannot keep its store alive.
         @MainActor
-        func beginFetch(_ store: AppStore?) -> (UInt64, ThreadStateLedger.FetchTicket, UInt64)? {
+        func beginFetch(_ store: AppStore?) -> (UInt64, ThreadStateLedger.FetchTicket, UInt64, UInt64)? {
             guard let store, scope.isActive, store.apiClient === client else { return nil }
             let generation = store.currentLiveMessageGen(for: chatJid)
             let ticket = store.sharedData.threadLedger.beginFetch(for: chatJid, at: store.now())
             let followUpTicket = store.sharedData.threadLedger.beginFollowUpFetch(for: chatJid)
-            return (generation, ticket, followUpTicket)
+            let contextTicket = store.sharedData.threadLedger.beginContextUsageFetch(for: chatJid)
+            return (generation, ticket, followUpTicket, contextTicket)
         }
 
         @MainActor
@@ -70,7 +71,7 @@ extension SocketEventProjector {
         let pass0TaskId = UUID()
         let pass0Task = store.taskScope.spawn { [weak store = self.store] in
             defer { store?.socketSyncTasks.removeValue(forKey: pass0TaskId) }
-            guard let (pass0LiveGen, pass0Ticket, pass0FollowUpRev) = beginFetch(store) else { return }
+            guard let (pass0LiveGen, pass0Ticket, pass0FollowUpRev, pass0ContextTicket) = beginFetch(store) else { return }
 
             async let pageTask = try? client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid)
             async let followUpsTask = try? client.fetchFollowUps(chatJid: chatJid)
@@ -78,7 +79,8 @@ extension SocketEventProjector {
 
             applyMessagesPage(await pageTask, to: store, startedAtLiveGen: pass0LiveGen, ticket: pass0Ticket)
             applyFollowUps(await followUpsTask, to: store, followUpTicket: pass0FollowUpRev)
-            if let ctx = await contextTask, let store, scope.isActive, store.apiClient === client {
+            if let ctx = await contextTask, let store, scope.isActive, store.apiClient === client,
+               store.sharedData.threadLedger.commitContextUsageFetch(pass0ContextTicket, for: chatJid) {
                 store.contextUsageBySessionKey[chatJid] = ctx
             }
         }
@@ -101,7 +103,7 @@ extension SocketEventProjector {
             for delay in delays {
                 try? await Task.sleep(for: delay)
                 guard scope.isActive, store?.apiClient === client, !isSettled(store),
-                      let (retryLiveGen, retryTicket, retryFollowUpRev) = beginFetch(store) else { return }
+                      let (retryLiveGen, retryTicket, retryFollowUpRev, _) = beginFetch(store) else { return }
 
                 async let retryPage = try? client.fetchMessagesPage(workspaceJid: wsJid, sessionId: sid)
                 async let retryFollowUps = try? client.fetchFollowUps(chatJid: chatJid)
@@ -194,7 +196,9 @@ extension SocketEventProjector {
         let perf = HCPerf.begin(.streamDelta)
         defer { HCPerf.end(perf) }
         var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
+        let wasStreamingInitially = reducer.isStreaming
         var mutated = false
+        var startedNewStreamInBatch = false
         for payload in batch.events {
             let isNestedEvent = (payload.isNested == true) || !(payload.parentToolUseId?.isEmpty ?? true)
             if let runId = Self.normalizedRunId(payload.runId) {
@@ -222,29 +226,42 @@ extension SocketEventProjector {
             if !reducer.isStreaming, store.sharedData.threadLedger.preRunPersistedBaselineBySessionKey[chatJid] == nil {
                 capturePreRunPersistedBaseline(for: chatJid, startedExplicitly: false)
             }
+            let wasStreamingBeforeApply = reducer.isStreaming
             reducer.apply(payload, nowMs: store.now().timeIntervalSince1970 * 1000)
+            if !wasStreamingBeforeApply && reducer.isStreaming && !wasStreamingInitially {
+                startedNewStreamInBatch = true
+            }
             mutated = true
         }
         if mutated {
+            if startedNewStreamInBatch {
+                store.sharedData.threadLedger.markRunActivity(for: chatJid)
+            }
             store.reducerBySessionKey[chatJid] = reducer
         }
     }
 
     /// REST acknowledgements and WebSocket starts can arrive in either order.
-    func startRun(chatJid: String, runId: String?, fromExplicitRunStarted: Bool = false) {
+    @discardableResult
+    func startRun(chatJid: String, runId: String?, fromExplicitRunStarted: Bool = false) -> Bool {
         let runId = Self.normalizedRunId(runId)
         let previous = effectiveActiveRunId(for: chatJid)
         if let runId, hasStarted(runId, in: chatJid) {
-            // Re-attach activeRunId idempotently after a queued-only snapshot when the same
-            // actively streaming owner resumes emitting frames, without mutating run history or
-            // restarting a frozen interrupted reducer.
+            // Re-attach activeRunId idempotently after a queued-only snapshot or REST-first
+            // `started` receipt when the same actively streaming owner receives matching WS frames,
+            // without mutating run history, bumping post-clear run-start activity, or restarting
+            // a frozen interrupted reducer.
             if previous == runId,
-               store.activeRunIdBySessionKey[chatJid] == nil,
                store.reducerBySessionKey[chatJid]?.isStreaming == true {
-                store.activeRunIdBySessionKey[chatJid] = runId
+                if store.activeRunIdBySessionKey[chatJid] == nil {
+                    store.activeRunIdBySessionKey[chatJid] = runId
+                }
+                return true
             }
-            return
+            return false
         }
+        store.sharedData.threadLedger.markRunActivity(for: chatJid)
+        if let runId { store.activeEventRouter.noteKnownRunId(runId, for: chatJid) }
         store.flushPendingStreamDeltas(for: chatJid)
         var reducer = store.reducerBySessionKey[chatJid] ?? StreamTurnReducer()
         let hasPriorStreamContent = !reducer.partialText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -361,6 +378,7 @@ extension SocketEventProjector {
             }
         }
         store.reducerBySessionKey[chatJid] = reducer
+        return true
     }
 
     /// Active or frozen-backup workflow runs owned by the session's in-flight/interrupted turn
