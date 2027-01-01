@@ -43,52 +43,90 @@ public struct StreamRevealText: View {
 public final class StreamRevealDriver {
     public private(set) var shown = ""
     @ObservationIgnored private var reveal = StreamReveal()
+    @ObservationIgnored private let pacer: HCStreamPacer
 
-    public init() {}
+    public init(pacer: HCStreamPacer = .shared) {
+        self.pacer = pacer
+    }
     @ObservationIgnored private var ticker: StreamFrameTicker?
     public var isTicking: Bool { ticker?.isRunning == true }
     @ObservationIgnored private var publishedRevision: Int?
+    @ObservationIgnored private var lastPublishAt: CFTimeInterval?
+    @ObservationIgnored private var holdsPacerMonitor = false
 
-    public func receive(_ text: String, revealing: Bool) {
-        reveal.receive(text, at: CACurrentMediaTime())
-        if !revealing { reveal.finish() }
-        publish()
+    public func receive(_ text: String, revealing: Bool, at now: CFTimeInterval = CACurrentMediaTime()) {
+        reveal.receive(text, at: now)
+        if !revealing {
+            reveal.finish()
+            publish(at: now)
+            stop()
+            return
+        }
+        if shown.isEmpty || pacer.shouldPublish(at: now, lastPublishAt: lastPublishAt) || reveal.caughtUp {
+            publish(at: now)
+        }
         if reveal.caughtUp { stop() } else { start() }
     }
 
-    public func finish() {
+    public func finish(at now: CFTimeInterval = CACurrentMediaTime()) {
         reveal.finish()
-        publish()
+        publish(at: now)
         stop()
     }
 
     public func stop() {
         ticker?.invalidate()
         ticker = nil
+        if holdsPacerMonitor {
+            holdsPacerMonitor = false
+            pacer.releaseRunLoopMonitor()
+        }
     }
 
-    private func publish() {
+    /// Advances the driver deterministically at `time` (used by display-link frames and unit tests).
+    public func step(at time: CFTimeInterval) {
+        tick(at: time)
+    }
+
+    private func publish(at time: CFTimeInterval) {
         // Copy only when the reveal moved: comparing the whole reply every tick and token was O(n) each.
         guard reveal.revision != publishedRevision else { return }
         publishedRevision = reveal.revision
         let next = String(reveal.shown)
-        if next.utf8.count != shown.utf8.count || next != shown { shown = next }
+        if next.utf8.count != shown.utf8.count || next != shown {
+            shown = next
+            lastPublishAt = time
+        }
     }
 
     private func start() {
         guard ticker == nil else { return }
-        // The ticker holds the driver weakly and stops itself once the driver is gone.
+        if !holdsPacerMonitor {
+            holdsPacerMonitor = true
+            pacer.acquireRunLoopMonitor()
+        }
+        let pacerRef = pacer
+        // The ticker holds the driver weakly and releases its monitor ref if the driver deallocates.
         ticker = StreamFrameTicker { [weak self] time in
-            guard let self else { return false }
+            guard let self else {
+                pacerRef.releaseRunLoopMonitor()
+                return false
+            }
             self.tick(at: time)
             return true
         }
     }
 
     private func tick(at time: CFTimeInterval) {
+        guard pacer.shouldPublish(at: time, lastPublishAt: lastPublishAt) else { return }
         let perf = HCPerf.begin(.streamReveal)
         defer { HCPerf.end(perf) }
-        if reveal.advance(to: time) { publish() }
+        let maxStep = pacer.isThrottled(at: time)
+            ? HCStreamPacerState.throttledInterval
+            : StreamReveal.maxStep
+        if reveal.advance(to: time, maxStep: maxStep) {
+            publish(at: time)
+        }
         if reveal.caughtUp { stop() }
     }
 }

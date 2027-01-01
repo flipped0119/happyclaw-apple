@@ -57,6 +57,9 @@ struct ComposerTextInputLeaf: View {
         @Bindable var bindableScene = scene
         fieldView(text: $bindableScene.composerText)
             .onChange(of: scene.composerText) { oldValue, newValue in
+                if oldValue != newValue {
+                    HCStreamPacer.noteTyping()
+                }
                 autocompleteSelection = 0
                 #if !canImport(UIKit) && canImport(AppKit)
                 onSyncMacCaretSelection(newValue, nil)
