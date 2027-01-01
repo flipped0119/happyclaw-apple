@@ -186,6 +186,7 @@ extension SessionFeedModel {
                             calendar: calendar,
                             worker: existing.worker,
                             hasWorkItemFold: existing.hasWorkItemFold,
+                            workItemFoldBadge: existing.workItemFoldBadge,
                             customGroup: groupPrefs?.customGroup(forSessionKey: existing.runtimeKey),
                             isArchived: groupPrefs?.isSessionArchived(existing.runtimeKey) == true
                         )

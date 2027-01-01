@@ -44,6 +44,7 @@ struct ChatFeatureView: View {
         let compactFloating = HCCompactFloatingController()
         #if canImport(UIKit)
         let windowBox = WeakWindowBox()
+        let dockInsetBridge = ChatFloatingDockInsetBridge()
         #endif
     }
 
@@ -53,6 +54,50 @@ struct ChatFeatureView: View {
     @MainActor
     final class WeakWindowBox {
         weak var window: UIWindow?
+    }
+
+    /// Imperative non-`@Observable` bridge syncing measured floating dock overlap directly into the
+    /// live `ChatMessageCollectionView` (`contentInset.bottom`) without re-evaluating `ChatFeatureView.body`
+    /// on keyboard animations or composer height transitions (Alma PM-409).
+    @MainActor
+    final class ChatFloatingDockInsetBridge {
+        weak var collectionView: ChatMessageCollectionView?
+        var onOverlapChangedForSwiftUI: ((CGFloat) -> Void)?
+        private var listMaxY: CGFloat = 0
+        private var dockMinY: CGFloat = 0
+        private var lastAppliedOverlap: CGFloat = -1
+
+        var currentOverlap: CGFloat {
+            guard listMaxY > 0, dockMinY > 0 else { return 0 }
+            return ChatCollectionBottomInset.overlap(listMaxY: listMaxY, dockMinY: dockMinY)
+        }
+
+        func attach(_ view: ChatMessageCollectionView) {
+            collectionView = view
+            let overlap = currentOverlap
+            lastAppliedOverlap = overlap
+            view.updateBottomDockOverlap(overlap)
+        }
+
+        func updateListMaxY(_ maxY: CGFloat) {
+            guard maxY.isFinite, maxY > 0, abs(listMaxY - maxY) > 0.5 else { return }
+            listMaxY = maxY
+            applyIfNeeded()
+        }
+
+        func updateDockMinY(_ minY: CGFloat) {
+            guard minY.isFinite, minY > 0, abs(dockMinY - minY) > 0.5 else { return }
+            dockMinY = minY
+            applyIfNeeded()
+        }
+
+        private func applyIfNeeded() {
+            let overlap = currentOverlap
+            guard abs(lastAppliedOverlap - overlap) > 0.5 else { return }
+            lastAppliedOverlap = overlap
+            collectionView?.updateBottomDockOverlap(overlap)
+            onOverlapChangedForSwiftUI?(overlap)
+        }
     }
     #endif
 
@@ -69,6 +114,7 @@ struct ChatFeatureView: View {
     var compactFloating: HCCompactFloatingController { coordinators.compactFloating }
     #if canImport(UIKit)
     var windowBox: WeakWindowBox { coordinators.windowBox }
+    var dockInsetBridge: ChatFloatingDockInsetBridge { coordinators.dockInsetBridge }
     #endif
 
     @State var isContentUnderTopBar = false
@@ -143,6 +189,9 @@ struct ChatFeatureView: View {
 
     /// Coordinate space of the scroll content, shared by the row extents and the visible band.
     nonisolated static let contentSpace = "chat-scroll-content"
+    /// Shared coordinate space spanning the full-bleed scroll surface and floating bottom dock
+    /// so `ChatFloatingDockInsetBridge` computes exact bottom overlap across keyboard transitions.
+    nonisolated static let surfaceChromeSpace = "chat-surface-chrome"
 
     var isKeyboardActive: Bool {
         isComposerFocused || isSoftwareKeyboardCoveringComposer

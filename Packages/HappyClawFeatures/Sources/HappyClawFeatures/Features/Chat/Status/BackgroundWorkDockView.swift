@@ -60,20 +60,27 @@ struct BackgroundWorkDockCapsulePresentation: Equatable, Sendable {
     let accessibilityLabel: String
 }
 
-/// Alma-style single floating native Liquid Glass status capsule docked above the composer.
+/// Slim (~28–30pt) floating native Liquid Glass status capsule docked above the composer.
 ///
 /// - Data observation lives in `BackgroundWorkDockObserver`, which feeds `BackgroundWorkDockModel`
 ///   via versioned fingerprints so SwiftUI `body` never sorts/filters on every redraw.
 /// - Empty state renders `EmptyView` with zero vertical footprint.
-/// - Active tasks collapse to one compact `.glass` capsule (~34-36pt height); tapping opens
+/// - Active tasks collapse to one slim `.glass` capsule (~28–30pt height); tapping opens
 ///   `BackgroundTasksSheetView` for full inspection and controls.
+/// - Reports visibility changes via `onVisibilityChange` so the parent bottom dock can share
+///   the exact same horizontal row with the circular `↓` jump-to-bottom button without stacking.
 struct BackgroundWorkDockView: View {
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var isKeyboardActive: Bool = false
+    var bottomSpacing: CGFloat = 6
+    var onVisibilityChange: ((Bool) -> Void)? = nil
 
     @State private var model = BackgroundWorkDockModel()
+
+    static let slimCapsuleMinHeight: CGFloat = 28
+    static let slimCapsuleMaxHeight: CGFloat = 30
 
     var body: some View {
         let _ = model.revision
@@ -82,23 +89,28 @@ struct BackgroundWorkDockView: View {
             snapshot: snapshot,
             isKeyboardActive: isKeyboardActive
         ) ? Self.capsulePresentation(for: snapshot) : nil
+        let isVisible = presentation != nil
 
         // Concrete zero-spacing VStack keeps `.background { BackgroundWorkDockObserver(...) }`
         // mounted when empty while occupying 0pt vertical space (`EmptyView`).
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
             if let presentation {
                 statusCapsule(presentation)
-                    .padding(.bottom, 6)
+                    .padding(.bottom, bottomSpacing)
                     .transition(.scale(scale: 0.94).combined(with: .opacity))
             } else {
                 EmptyView()
             }
         }
-        .animation(HCMotion.resolve(HCMotion.composerChrome, reduceMotion: reduceMotion), value: presentation != nil)
+        .animation(HCMotion.resolve(HCMotion.composerChrome, reduceMotion: reduceMotion), value: isVisible)
+        .onChange(of: isVisible, initial: true) { _, visible in
+            onVisibilityChange?(visible)
+        }
         .background {
             BackgroundWorkDockObserver(model: model)
         }
         .onDisappear {
+            onVisibilityChange?(false)
             model.cancelPendingWork()
         }
     }
@@ -112,26 +124,26 @@ struct BackgroundWorkDockView: View {
                 scene.openBackgroundTasksSheet()
             }
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Circle()
                     .fill(dotColor(for: presentation.tone))
-                    .frame(width: 6.5, height: 6.5)
+                    .frame(width: 6, height: 6)
                     .accessibilityHidden(true)
                 Text(presentation.title)
-                    .font(.footnote.weight(.medium))
+                    .font(.caption.weight(.medium))
                     .monospacedDigit()
-                    .foregroundStyle(palette.textPrimary.opacity(0.88))
+                    .foregroundStyle(palette.textPrimary.opacity(0.90))
                     .lineLimit(1)
                 Image(systemName: "chevron.right")
-                    .hcScaledFont(size: 10, weight: .semibold)
+                    .hcScaledFont(size: 9, weight: .semibold)
                     .foregroundStyle(palette.textMuted)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, 2)
-            .frame(minHeight: 22)
+            .padding(.horizontal, 4)
+            .frame(minHeight: 18)
         }
         .hcNativeGlassButtonStyle(prominent: false, tint: nil, shape: .capsule)
-        .controlSize(.small)
+        .controlSize(.mini)
         .accessibilityLabel(presentation.accessibilityLabel)
         .accessibilityIdentifier("chat-background-work-capsule")
     }

@@ -62,17 +62,37 @@ extension ChatFeatureView {
                         onOpenInspectorFromMenu: { openInspectorFromMenu() }
                     )
                 }
-                #endif
-                // Mount composer & bottom docks in `.safeAreaInset(edge: .bottom)` outside `.id`
-                // so session switches preserve composer focus while `ScrollView` extends beneath
-                // the translucent Liquid Glass capsule without occluding the tail message.
-                // Keep `BackgroundWorkDockView` and approval banner outside the compact collapse
-                // branch so collapsing the composer never destroys inline worker follow-up drafts.
+                // True floating Liquid Glass bottom (FLP-498 / Alma): the scroll list extends full-bleed
+                // behind the Home Indicator while the dock floats in `.overlay(alignment: .bottom)` and
+                // syncs its exact overlap into `UICollectionView.contentInset.bottom`.
+                .overlay(alignment: .bottom) {
+                    ChatBottomInsetDockView(
+                        scene: scene,
+                        scroll: scroll,
+                        compactFloating: compactFloating,
+                        showsLiveTurn: showsLiveTurn,
+                        horizontalPadding: horizontalPadding,
+                        composerHorizontalPadding: composerHorizontalPadding,
+                        isKeyboardActive: isKeyboardActive,
+                        isSoftwareKeyboardCoveringComposer: isSoftwareKeyboardCoveringComposer,
+                        isCompactFloatingCollapsed: isCompactFloatingCollapsed,
+                        centersComposer: centersComposer,
+                        centeredComposerLift: centeredComposerLift,
+                        reduceMotion: reduceMotion,
+                        dockInsetBridge: dockInsetBridge,
+                        isComposerFocused: $isComposerFocused,
+                        composerHeight: $composerHeight
+                    )
+                }
+                .coordinateSpace(.named(Self.surfaceChromeSpace))
+                #else
+                // macOS keeps `.safeAreaInset(edge: .bottom)` for `MacChatTableView` and centered composer.
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     ChatBottomInsetDockView(
                         scene: scene,
                         scroll: scroll,
                         compactFloating: compactFloating,
+                        showsLiveTurn: showsLiveTurn,
                         horizontalPadding: horizontalPadding,
                         composerHorizontalPadding: composerHorizontalPadding,
                         isKeyboardActive: isKeyboardActive,
@@ -85,6 +105,7 @@ extension ChatFeatureView {
                         composerHeight: $composerHeight
                     )
                 }
+                #endif
         }
         .background(palette.canvas.ignoresSafeArea())
         .onGeometryChange(for: CGFloat.self) { Self.macOnlyHeight($0) } action: { chatColumnHeight = $0 }
@@ -331,85 +352,92 @@ struct ChatActiveRunnerBanner: View {
     }
 }
 
-/// Floating run status and jump-to-bottom button. Reads the scroll controller's observable state so
-/// `ChatFeatureView.body` does not depend on it.
+/// Floating jump-to-bottom control (FLP-498). Never floats a duplicate `RunStatusBar` pill;
+/// when scrolled away from a live turn, the single circular `.glass` `↓` button carries a subtle
+/// running indicator dot instead of stacking a second status bar over the conversation.
 struct ChatScrollOverlay: View {
     let scroll: ChatScrollController
     let showsLiveTurn: Bool
     let horizontalPadding: CGFloat
     var hideJumpButton: Bool = false
-    @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Namespace private var overlayGlassNS
 
     var body: some View {
-        // Only float RunStatusBar when the user scrolled away from the live turn at the bottom,
-        // preventing overlap with `StreamingTurnRow`'s own inline status indicator.
-        let showFloatingStatus = showsLiveTurn && !scroll.isNearBottom
-        let showsJumpButton = !hideJumpButton && scroll.showsJumpToBottom
-        let isAnyControlVisible = showFloatingStatus || showsJumpButton
-        // Keep `HCGlassEffectGroup` permanently mounted so Liquid Glass morphs cleanly between
-        // states instead of tearing down and recreating the `GlassEffectContainer`.
-        HCGlassEffectGroup(spacing: 8) {
-            HStack(alignment: .center, spacing: 8) {
-                if showFloatingStatus {
-                    Button {
-                        scroll.perform(.followBottom)
-                    } label: {
-                        ChatLiveRunStatusBar()
-                    }
-                    .hcNativeGlassButtonStyle(prominent: false, shape: .roundedRectangle(radius: 15))
-                    .hcGlassMorphID("run-status", in: overlayGlassNS)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-
-                Spacer(minLength: 4)
-
-                if showsJumpButton {
-                    Button {
-                        scroll.perform(.followBottom)
-                    } label: {
-                        Image(systemName: "arrow.down")
-                            .hcScaledFont(size: 15, weight: .bold)
-                            .foregroundStyle(palette.textPrimary)
-                            .frame(width: 30, height: 30)
-                    }
-                    .hcNativeGlassButtonStyle(
-                        prominent: false,
-                        tint: (scroll.hasUnseenBottomContent || scroll.unseenCount > 0) ? palette.accent : nil,
-                        shape: .circle
-                    )
-                    .overlay(alignment: .topTrailing) {
-                        if scroll.unseenCount > 0 {
-                            Text(scroll.unseenCount > 99 ? "99+" : "\(scroll.unseenCount)")
-                                .font(Font.hc(.micro, weight: .bold).monospacedDigit())
-                                .contentTransition(.numericText())
-                                .foregroundStyle(palette.onAccent)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
-                                .background(Capsule().fill(palette.accent))
-                                .offset(x: 4, y: -4)
-                                .allowsHitTesting(false)
-                        } else if scroll.hasUnseenBottomContent {
-                            Circle()
-                                .fill(palette.accent)
-                                .frame(width: 9, height: 9)
-                                .offset(x: -2, y: 2)
-                                .allowsHitTesting(false)
-                        }
-                    }
-                    .hcGlassMorphID("jump-bottom", in: overlayGlassNS)
+        let showsJumpButton = ChatFloatingScrollAccessoryPolicy.showsJumpToBottomButton(
+            showsJumpToBottom: scroll.showsJumpToBottom,
+            showsLiveTurn: showsLiveTurn,
+            isNearBottom: scroll.isNearBottom,
+            hideJumpButton: hideJumpButton
+        )
+        HStack(alignment: .center, spacing: 8) {
+            Spacer(minLength: 4)
+            if showsJumpButton {
+                ChatJumpToBottomButton(scroll: scroll, showsLiveTurn: showsLiveTurn)
                     .transition(.scale(scale: 0.85).combined(with: .opacity))
-                    .accessibilityLabel(scroll.unseenCount > 0 ? "有 \(scroll.unseenCount) 条新消息，点击回到底部" : "快速回到底部最新消息")
-                }
             }
-            .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
-            .padding(.horizontal, horizontalPadding)
-            .padding(.bottom, isAnyControlVisible ? 8 : 0)
-            .frame(maxWidth: .infinity)
         }
-        .allowsHitTesting(isAnyControlVisible)
-        .animation(HCMotion.resolve(HCMotion.composerChrome, reduceMotion: reduceMotion), value: showFloatingStatus)
+        .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
+        .padding(.horizontal, horizontalPadding)
+        .padding(.bottom, showsJumpButton ? 8 : 0)
+        .frame(maxWidth: .infinity)
+        .allowsHitTesting(showsJumpButton)
         .animation(HCMotion.resolve(HCMotion.composerChrome, reduceMotion: reduceMotion), value: showsJumpButton)
+    }
+}
+
+/// Single circular native Liquid Glass `↓` jump-to-bottom button, shared between the floating
+/// bottom accessory row (aligned with `BackgroundWorkDockView`) and `ChatScrollOverlay`.
+struct ChatJumpToBottomButton: View {
+    let scroll: ChatScrollController
+    let showsLiveTurn: Bool
+    @Environment(\.hcPalette) private var palette
+
+    var body: some View {
+        let showsRunningOrUnseenDot = ChatFloatingScrollAccessoryPolicy.showsLiveRunIndicatorDot(
+            showsLiveTurn: showsLiveTurn,
+            isNearBottom: scroll.isNearBottom,
+            unseenCount: scroll.unseenCount,
+            hasUnseenBottomContent: scroll.hasUnseenBottomContent
+        )
+        let hasBadge = scroll.unseenCount > 0 || showsRunningOrUnseenDot
+        Button {
+            scroll.perform(.followBottom)
+        } label: {
+            Image(systemName: "arrow.down")
+                .hcScaledFont(size: 14, weight: .bold)
+                .foregroundStyle(palette.textPrimary)
+                .frame(width: 26, height: 26)
+        }
+        .hcNativeGlassButtonStyle(
+            prominent: false,
+            tint: hasBadge ? palette.accent : nil,
+            shape: .circle
+        )
+        .controlSize(.small)
+        .overlay(alignment: .topTrailing) {
+            if scroll.unseenCount > 0 {
+                Text(scroll.unseenCount > 99 ? "99+" : "\(scroll.unseenCount)")
+                    .font(Font.hc(.micro, weight: .bold).monospacedDigit())
+                    .contentTransition(.numericText())
+                    .foregroundStyle(palette.onAccent)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(Capsule().fill(palette.accent))
+                    .offset(x: 4, y: -4)
+                    .allowsHitTesting(false)
+            } else if showsRunningOrUnseenDot {
+                Circle()
+                    .fill(palette.accent)
+                    .frame(width: 8, height: 8)
+                    .offset(x: -1, y: 1)
+                    .allowsHitTesting(false)
+            }
+        }
+        .accessibilityLabel(
+            scroll.unseenCount > 0
+                ? "有 \(scroll.unseenCount) 条新消息，点击回到底部"
+                : (showsLiveTurn && !scroll.isNearBottom ? "智能体正在回复，点击回到底部" : "快速回到底部最新消息")
+        )
+        .accessibilityIdentifier("chat-jump-to-bottom-button")
     }
 }

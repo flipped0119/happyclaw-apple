@@ -46,10 +46,12 @@ public final class ChatMessageCollectionView: UICollectionView, ChatCollectionSu
     var tailRoom = ChatStreamTailRoom()
     var targetExtraTopInset: CGFloat = 0
     var targetMinimumTopSafeAreaInset: CGFloat = 0
+    var targetBottomDockOverlap: CGFloat = 0
 
     public override func safeAreaInsetsDidChange() {
         super.safeAreaInsetsDidChange()
         syncTopContentInset()
+        syncBottomContentInset()
     }
 
     func syncTopContentInset() {
@@ -65,6 +67,50 @@ public final class ChatMessageCollectionView: UICollectionView, ChatCollectionSu
             contentOffset.y = -adjustedContentInset.top
         }
         resetCorrectionBaseline()
+    }
+
+    private var resolvedBaseBottomInset: CGFloat {
+        ChatCollectionBottomInset.resolvedContentInsetBottom(
+            dockOverlap: targetBottomDockOverlap,
+            uiKitSafeAreaBottom: safeAreaInsets.bottom
+        )
+    }
+
+    public func updateBottomDockOverlap(_ overlap: CGFloat) {
+        let clamped = overlap.isFinite ? max(0, overlap) : 0
+        guard abs(targetBottomDockOverlap - clamped) > 0.5 else { return }
+        targetBottomDockOverlap = clamped
+        syncBottomContentInset()
+    }
+
+    func syncBottomContentInset() {
+        let base = resolvedBaseBottomInset
+        let target = base + tailRoom.reservedBottomInset
+        let insetChanged = abs(contentInset.bottom - target) > ChatStreamTailRoom.epsilon
+        let indicatorChanged = abs(verticalScrollIndicatorInsets.bottom - base) > 0.5
+        guard insetChanged || indicatorChanged else { return }
+        let shouldFollow = isFollowingBottom()
+            && !isTracking
+            && !isDecelerating
+            && !isAnimatingProgrammaticScroll
+            && !suppressesLayoutCorrections
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        UIView.performWithoutAnimation {
+            if insetChanged {
+                contentInset.bottom = target
+            }
+            if indicatorChanged {
+                verticalScrollIndicatorInsets.bottom = base
+            }
+            if insetChanged && shouldFollow && geometry.isMeasured {
+                contentOffset.y = geometry.maxOffsetY
+            }
+        }
+        CATransaction.commit()
+        if insetChanged {
+            resetCorrectionBaseline()
+        }
     }
 
     func noteCellSelfSized() {
@@ -285,9 +331,9 @@ public final class ChatMessageCollectionView: UICollectionView, ChatCollectionSu
         cellFramesSettledWithLayout = false
     }
 
-    /// Applies `tailRoom.reservedBottomInset` to `contentInset.bottom` without animation.
+    /// Applies `resolvedBaseBottomInset + tailRoom.reservedBottomInset` to `contentInset.bottom` without animation.
     public func applyTailRoomInset() {
-        let target = tailRoom.reservedBottomInset
+        let target = resolvedBaseBottomInset + tailRoom.reservedBottomInset
         guard abs(contentInset.bottom - target) > ChatStreamTailRoom.epsilon else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -305,7 +351,7 @@ public final class ChatMessageCollectionView: UICollectionView, ChatCollectionSu
         isFollowing: Bool,
         contentHeightBefore: CGFloat
     ) {
-        let baseBottomInset = max(0, adjustedContentInset.bottom - contentInset.bottom)
+        let baseBottomInset = max(0, adjustedContentInset.bottom - tailRoom.reservedBottomInset)
         if let baseline {
             tailRoom.reconcileLiveTurnEnd(
                 from: baseline,
@@ -429,6 +475,11 @@ public struct ChatCollectionListModel {
     /// (e.g. from SwiftUI `.safeAreaBar(edge: .top)`), applied via `contentInset.top` only for the
     /// delta UIKit did not already receive in `safeAreaInsets.top`.
     public var minimumTopSafeAreaInset: CGFloat = 0
+    /// Measured vertical overlap from the floating bottom dock's top edge to the bottom edge of
+    /// the full-bleed collection view, synced to `contentInset.bottom` so the tail message rests
+    /// above the composer while scrolled history flows underneath the translucent glass dock.
+    /// When `nil`, preserves the value updated imperatively via `updateBottomDockOverlap(_:)`.
+    public var bottomDockOverlap: CGFloat? = nil
 
     public init(
         itemIDs: [ChatCollectionItemID],
@@ -439,7 +490,8 @@ public struct ChatCollectionListModel {
         rowKeyByMessageId: [String: String] = [:],
         messageIdByRowKey: [String: String] = [:],
         extraTopInset: CGFloat = 0,
-        minimumTopSafeAreaInset: CGFloat = 0
+        minimumTopSafeAreaInset: CGFloat = 0,
+        bottomDockOverlap: CGFloat? = nil
     ) {
         self.itemIDs = itemIDs
         self.content = content
@@ -450,6 +502,7 @@ public struct ChatCollectionListModel {
         self.messageIdByRowKey = messageIdByRowKey
         self.extraTopInset = extraTopInset
         self.minimumTopSafeAreaInset = minimumTopSafeAreaInset
+        self.bottomDockOverlap = bottomDockOverlap
     }
 }
 
@@ -565,7 +618,11 @@ public struct ChatCollectionList: UIViewRepresentable {
     public func updateUIView(_ view: ChatMessageCollectionView, context: Context) {
         view.targetExtraTopInset = model.extraTopInset
         view.targetMinimumTopSafeAreaInset = model.minimumTopSafeAreaInset
+        if let overlap = model.bottomDockOverlap {
+            view.targetBottomDockOverlap = overlap
+        }
         view.syncTopContentInset()
+        view.syncBottomContentInset()
         context.coordinator.callbacks = callbacks
         context.coordinator.update(model: model, environment: context.environment)
     }

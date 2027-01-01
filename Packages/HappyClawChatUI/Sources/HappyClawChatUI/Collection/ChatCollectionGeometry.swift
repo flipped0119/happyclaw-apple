@@ -33,6 +33,33 @@ public enum ChatCollectionTopInset {
     }
 }
 
+/// Resolves the `contentInset.bottom` needed for `ChatCollectionList` when the floating composer
+/// dock is overlaid on top of a full-bleed `UICollectionView` (`ignoresSafeArea(.container, edges: [.top, .bottom])`),
+/// keeping the newest message clear of the dock at rest while letting scrolled history pass behind
+/// the translucent Liquid Glass composer all the way to the physical bottom edge of the display.
+public enum ChatCollectionBottomInset {
+    /// Returns the `contentInset.bottom` delta to add on top of UIKit's own `safeAreaInsets.bottom`
+    /// so `adjustedContentInset.bottom` matches `dockOverlap` without double-insetting.
+    public static func resolvedContentInsetBottom(
+        dockOverlap: CGFloat,
+        uiKitSafeAreaBottom: CGFloat
+    ) -> CGFloat {
+        let clampedOverlap = dockOverlap.isFinite ? max(0, dockOverlap) : 0
+        let clampedUIKitSafe = uiKitSafeAreaBottom.isFinite ? max(0, uiKitSafeAreaBottom) : 0
+        return max(0, clampedOverlap - clampedUIKitSafe)
+    }
+
+    /// Computes the vertical overlap from the floating dock's top edge (`dockMinY`) to the
+    /// full-bleed list's bottom edge (`listMaxY`) in a shared coordinate space.
+    public static func overlap(
+        listMaxY: CGFloat,
+        dockMinY: CGFloat
+    ) -> CGFloat {
+        guard listMaxY.isFinite, dockMinY.isFinite else { return 0 }
+        return max(0, listMaxY - dockMinY)
+    }
+}
+
 /// Scroll geometry of the collection-view chat list, in UIKit terms, and the offsets the engine
 /// scrolls to. Pure values so the math is tested without a collection view.
 ///

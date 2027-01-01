@@ -146,6 +146,7 @@ struct SessionFeedListRow: View {
             entry: entry,
             palette: palette,
             isCompactDesktop: isCompactDesktop,
+            isSidebarColumn: isSidebarColumn,
             showsSelection: hasDetailColumn,
             callbacks: callbacks,
             foldCallbacks: foldCallbacks,
@@ -216,6 +217,7 @@ private struct SessionFeedRowCell: View, Equatable {
     let entry: SessionFeedRenderedEntry
     let palette: HappyClawPalette
     let isCompactDesktop: Bool
+    let isSidebarColumn: Bool
     let showsSelection: Bool
     let callbacks: SessionListRowCallbacks
     let foldCallbacks: WorkItemFoldCallbacks
@@ -225,6 +227,7 @@ private struct SessionFeedRowCell: View, Equatable {
         lhs.entry == rhs.entry
             && lhs.palette == rhs.palette
             && lhs.isCompactDesktop == rhs.isCompactDesktop
+            && lhs.isSidebarColumn == rhs.isSidebarColumn
             && lhs.showsSelection == rhs.showsSelection
     }
 
@@ -236,6 +239,7 @@ private struct SessionFeedRowCell: View, Equatable {
                     state: rowState,
                     palette: palette,
                     isCompactDesktop: isCompactDesktop,
+                    isSidebarColumn: isSidebarColumn,
                     callbacks: callbacks
                 )
             case .workItem(let line):

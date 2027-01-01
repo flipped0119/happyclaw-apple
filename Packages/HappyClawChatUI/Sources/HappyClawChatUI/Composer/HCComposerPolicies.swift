@@ -82,13 +82,16 @@ public enum HCComposerLayoutPolicy {
             return QueuedListSizing(usesScrollView: true, fixedHeight: height, showFooterHint: false)
         }
         if itemCount <= 3 && !hasExpandedOrEditingItem {
-            return QueuedListSizing(usesScrollView: false, fixedHeight: nil, showFooterHint: true)
+            return QueuedListSizing(usesScrollView: false, fixedHeight: nil, showFooterHint: false)
         }
         let height: CGFloat = hasExpandedOrEditingItem
             ? 220
             : min(216, max(124, CGFloat(itemCount) * 58))
-        return QueuedListSizing(usesScrollView: true, fixedHeight: height, showFooterHint: true)
+        return QueuedListSizing(usesScrollView: true, fixedHeight: height, showFooterHint: false)
     }
+
+    /// Target vertical height band (in points) for a resting empty `.card` composer (slim ChatGPT/Alma style).
+    public static let emptyCardTargetHeightRange: ClosedRange<CGFloat> = 82 ... 88
 
     public static func composerLineLimit(
         isKeyboardActive: Bool,
@@ -98,24 +101,23 @@ public enum HCComposerLayoutPolicy {
             return 1 ... 5
         }
         if hasQueuedItems {
-            return 2 ... 6
+            return 1 ... 6
         }
-        return 2 ... 8
+        return 1 ... 8
     }
 
-    /// Minimum height of the text area, insets included. The field grows with its content up to
-    /// `composerLineLimit` lines, then scrolls inside.
+    /// Minimum height of the text area, insets included. Stays compact (~40pt resting / 44pt editing)
+    /// so an empty `.card` composer sits in the ~82–88pt band while growing smoothly on multi-line input.
     public static func composerTextMinHeight(
         isKeyboardActive: Bool,
         hasQueuedItems: Bool
     ) -> CGFloat {
-        // 正文 17pt 行高约 22pt，加上下内边距后键盘弹起时约两行高，不再是一条细缝。
-        isKeyboardActive ? 48 : 52
+        isKeyboardActive ? 44 : 40
     }
 
     /// Insets inside the composer text view. They belong to the text view itself rather than to
     /// SwiftUI padding around it, so a tap anywhere in the field lands on the text and places the caret.
-    public static let composerTextInsets = (top: CGFloat(12), leading: HCComposerMetrics.contentInset, bottom: CGFloat(10), trailing: HCComposerMetrics.contentInset)
+    public static let composerTextInsets = (top: CGFloat(11), leading: HCComposerMetrics.contentInset, bottom: CGFloat(9), trailing: HCComposerMetrics.contentInset)
 
     /// Return on the on-screen keyboard always inserts a newline: the Chinese keyboard shows 发送
     /// in that slot and people hit it mid-thought. Sending is the send button, or ⌘↩ on a hardware keyboard.

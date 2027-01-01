@@ -28,6 +28,8 @@ struct SessionListRowCallbacks {
     var onCreateGroupAndMove: ((SessionRowViewState) -> Void)? = nil
     /// Toggles local archive state for a session (moving it to/from the trailing "已归档" section).
     var onToggleArchive: ((SessionRowViewState) -> Void)? = nil
+    /// Toggles inline background-subtask fold expansion from a parent row's trailing `• N` badge.
+    var onToggleWorkItemFold: ((String) -> Void)? = nil
 }
 
 /// Pure content of a conversation row (button + label + touch-down prefetch) without `List` cell
@@ -36,6 +38,7 @@ struct SessionListRowContentView: View {
     let state: SessionRowViewState
     let palette: HappyClawPalette
     let isCompactDesktop: Bool
+    var isSidebarColumn: Bool = false
     let callbacks: SessionListRowCallbacks
 
     #if DEBUG
@@ -57,21 +60,139 @@ struct SessionListRowContentView: View {
         let _ = RenderProbe.hit(RenderProbe.sessionListRow, scope: renderProbeScope)
         #endif
 
-        Button {
-            HCHaptics.light()
-            callbacks.onOpen(state)
-        } label: {
-            if isCompactDesktop {
-                compactLabel
-            } else {
-                cardLabel
+        if isSidebarColumn && !isCompactDesktop {
+            sidebarRowContent
+        } else {
+            Button {
+                HCHaptics.light()
+                callbacks.onOpen(state)
+            } label: {
+                if isCompactDesktop {
+                    compactLabel
+                } else {
+                    cardLabel
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(state.accessibilityId)
+            .hcSessionRowPressPrefetch(callbacks.onPressPrefetch.map { prefetch in
+                { @MainActor in prefetch(state) }
+            })
+        }
+    }
+
+    /// Minimalist single-line expanded sidebar row (FLP-498): clean title + generous breathing room,
+    /// with folded background subtasks represented by a quiet clickable trailing `• N` badge.
+    private var sidebarRowContent: some View {
+        let dot = SessionStatusDot.Kind(state: state)
+        return HStack(alignment: .center, spacing: 8) {
+            Button {
+                HCHaptics.light()
+                callbacks.onOpen(state)
+            } label: {
+                HStack(alignment: .center, spacing: 7) {
+                    if dot.isVisible {
+                        SessionStatusDot(kind: dot, palette: palette)
+                            .accessibilityHidden(true)
+                    }
+                    if state.isAutomationRun {
+                        Image(systemName: "arrow.2.circlepath")
+                            .hcFont(.micro, weight: .medium)
+                            .foregroundStyle(palette.textMuted)
+                            .accessibilityLabel("自动化运行")
+                    }
+                    if state.isArchived {
+                        Image(systemName: "archivebox")
+                            .hcFont(.micro, weight: .medium)
+                            .foregroundStyle(palette.textMuted)
+                            .accessibilityLabel("已归档")
+                    }
+                    if state.workItemTag != nil {
+                        Image(systemName: "square.stack.3d.up")
+                            .hcFont(.micro, weight: .medium)
+                            .foregroundStyle(palette.textMuted)
+                            .accessibilityHidden(true)
+                    }
+                    Text(state.title)
+                        .font(.subheadline.weight(state.isSelected || state.isUnread ? .semibold : .regular))
+                        .foregroundStyle(state.isAutomationRun ? palette.textSecondary : palette.textPrimary)
+                        .lineLimit(SessionRowTypography.titleLineLimit(dynamicTypeSize))
+                        .truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    if state.workItemFoldBadge == nil {
+                        if let status = state.trailingStatus {
+                            Text(status.label)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(statusColor(status).opacity(0.88))
+                                .lineLimit(1)
+                                .layoutPriority(1)
+                        } else if let timeLabel = state.timeLabel {
+                            Text(timeLabel)
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(state.isUnread ? palette.accent : palette.textMuted)
+                                .lineLimit(1)
+                                .layoutPriority(1)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(state.accessibilityId)
+            .accessibilityValue(state.isUnread ? "未读" : "")
+            .hcSessionRowPressPrefetch(callbacks.onPressPrefetch.map { prefetch in
+                { @MainActor in prefetch(state) }
+            })
+
+            if let badge = state.workItemFoldBadge {
+                Button {
+                    HCHaptics.selection()
+                    callbacks.onToggleWorkItemFold?(state.id)
+                } label: {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(workItemBadgeColor(badge.tone))
+                            .frame(width: 5.5, height: 5.5)
+                            .accessibilityHidden(true)
+                        Text("\(badge.total)")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(badge.tone == .quiet ? palette.textSecondary : palette.textPrimary)
+                        if badge.isExpanded {
+                            Image(systemName: "chevron.down")
+                                .hcScaledFont(size: 8, weight: .semibold)
+                                .foregroundStyle(palette.textMuted)
+                        }
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(
+                        Capsule().fill(
+                            palette.isDark
+                                ? Color.white.opacity(badge.isExpanded ? 0.14 : 0.08)
+                                : Color.black.opacity(badge.isExpanded ? 0.10 : 0.05)
+                        )
+                    )
+                    .frame(minHeight: 30)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .layoutPriority(2)
+                .accessibilityLabel(badge.accessibilityLabel)
+                .accessibilityValue(badge.isExpanded ? "已展开" : "已收起")
+                .accessibilityHint(badge.isExpanded ? "收起后台任务" : "展开后台任务")
+                .accessibilityIdentifier("work-item-fold-\(state.id)")
             }
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(state.accessibilityId)
-        .hcSessionRowPressPrefetch(callbacks.onPressPrefetch.map { prefetch in
-            { @MainActor in prefetch(state) }
-        })
+    }
+
+    private func workItemBadgeColor(_ tone: SessionRowWorkItemBadge.Tone) -> Color {
+        switch tone {
+        case .needsYou: return palette.warning
+        case .running: return palette.accent
+        case .quiet: return palette.textMuted.opacity(0.75)
+        }
     }
 
     /// Mac sidebar: the dense single line.
