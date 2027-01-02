@@ -286,6 +286,7 @@ public final class AppEnvironment {
         if phase == .active, notificationBootstrap.deferredForActiveSceneSessionID != nil {
             handleActiveSceneForNotificationBootstrap()
         }
+        if phase == .active { scene.acknowledgeVisibleSessionIfForegrounded(isAppLocked: AppLockCoordinator.shared.isLocked) }
         currentSession?.reconcileTransportVisibility(
             activatedKey: phase == .active ? scene.effectiveVisibleSessionKey : nil,
             registry: sceneRegistry

@@ -160,6 +160,19 @@ extension SceneSession {
         isCompactConversationListRoot ? nil : activeSessionKey
     }
 
+    func acknowledgeVisibleSessionIfForegrounded(isAppLocked: Bool) {
+        guard !isDisconnected,
+              !isAppLocked,
+              HCShellChromePolicy.section(for: selectedTab) == .chat,
+              !settingsSheetPresented,
+              !chatInboxPresented,
+              let visibleKey = effectiveVisibleSessionKey,
+              environment.sceneRegistry.visibleSessionKeys.contains(visibleKey) else {
+            return
+        }
+        acknowledgeSessionViewed(key: visibleKey)
+    }
+
     func publishVisibleSession() {
         guard !isDisconnected else { return }
         let visibleKey = effectiveVisibleSessionKey

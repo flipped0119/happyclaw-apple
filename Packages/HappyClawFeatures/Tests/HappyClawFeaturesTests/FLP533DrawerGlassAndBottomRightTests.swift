@@ -357,11 +357,20 @@ struct FLP533DrawerGlassAndBottomRightTests {
         #expect(session.store.sharedData.systemUnreadCompletedAt[restoredKey] == nil)
         #expect(session.store.sharedData.systemAcknowledgedFailureAt[restoredKey] != nil)
 
-        // Scene reactivation while parked on compact list root keeps transport visibility isolated.
+        // Foregrounding an already-open chat session clears unread completions recorded while backgrounded.
+        environment.handleScenePhaseChange(scene: scene, phase: .background)
+        session.store.sharedData.systemUnreadCompletedAt[restoredKey] = environment.now()
+        environment.handleScenePhaseChange(scene: scene, phase: .active)
+        #expect(session.store.sharedData.systemUnreadCompletedAt[restoredKey] == nil)
+
+        // Scene reactivation while parked on compact list root keeps transport visibility isolated
+        // and preserves unread completions recorded while away.
         scene.isCompactConversationListRoot = true
+        session.store.sharedData.systemUnreadCompletedAt[restoredKey] = environment.now()
         environment.handleScenePhaseChange(scene: scene, phase: .active)
         #expect(environment.sceneRegistry.visibleSessionKeys.isEmpty)
         #expect(session.transportChatJid == nil)
+        #expect(session.store.sharedData.systemUnreadCompletedAt[restoredKey] != nil)
 
         // SWR provisional reconcile must never auto-push into chat when parked on compact list root.
         let provisionalReconcileInputs = SceneSession.SeedSelectionInputs(
