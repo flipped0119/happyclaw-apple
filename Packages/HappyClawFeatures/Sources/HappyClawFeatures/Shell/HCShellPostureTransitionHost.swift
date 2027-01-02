@@ -159,21 +159,6 @@ final class HCShellPostureTransitionCoordinator {
         let endScale = HCShellPostureTransitionPolicy.overlayEndScale(for: direction)
         let duration = max(0.001, transitionDuration)
 
-        CATransaction.begin()
-        CATransaction.setCompletionBlock { [weak self, weak snapshot] in
-            Task { @MainActor [weak self, weak snapshot] in
-                self?.finishTransition(generation: generation, snapshot: snapshot)
-            }
-        }
-
-        snapshot.layer.opacity = 0
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = Float(1.0)
-        fade.toValue = Float(0.0)
-        fade.duration = duration
-        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        snapshot.layer.add(fade, forKey: "hcShellPostureFade")
-
         let scale = CASpringAnimation(keyPath: "transform")
         scale.fromValue = CATransform3DIdentity
         scale.toValue = CATransform3DMakeScale(endScale, endScale, 1.0)
@@ -186,13 +171,17 @@ final class HCShellPostureTransitionCoordinator {
         scale.isRemovedOnCompletion = false
         snapshot.layer.add(scale, forKey: "hcShellPostureScale")
 
-        CATransaction.commit()
-
-        // Safety net: if CoreAnimation drops the transaction callback (e.g. app backgrounds mid-fold),
-        // generation-fenced cleanup guarantees no ghost snapshot ever remains over the window.
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.05) { [weak self, weak snapshot] in
-            self?.finishTransition(generation: generation, snapshot: snapshot)
-        }
+        UIView.animate(
+            withDuration: duration,
+            delay: 0,
+            options: [.curveEaseOut, .allowUserInteraction],
+            animations: {
+                snapshot.alpha = 0
+            },
+            completion: { [weak self, weak snapshot] _ in
+                self?.finishTransition(generation: generation, snapshot: snapshot)
+            }
+        )
         return true
     }
 
