@@ -11,8 +11,9 @@ import HappyClawKit
 ///   on the conversation list with a gentle notice and can still open any conversation manually.
 /// - Upgrading to a newer `buildVersion` automatically resets safe mode so a fixed build opens
 ///   normally again.
-/// - Automated UI test processes (`--uitesting` / `HC_DISABLE_LAUNCH_GUARD=1` / `XCTest`) bypass
-///   safe-mode triggers to keep XCUITest deterministic.
+/// - Automated test processes (XCUITest `--uitesting`, `HC_DISABLE_LAUNCH_GUARD=1`, Xcode XCTest,
+///   SwiftPM `xctest` / `swiftpm-testing-helper`, or any process with a loaded `.xctest` bundle)
+///   bypass safe-mode triggers and never write to `UserDefaults.standard`.
 @MainActor
 public final class HCLaunchGuard {
     public static let shared = HCLaunchGuard()
@@ -46,8 +47,41 @@ public final class HCLaunchGuard {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
         if arguments.contains("--uitesting") { return true }
+        if arguments.contains("--test-bundle-path") { return true }
+        if arguments.contains("--testing-library") { return true }
+        if let executable = arguments.first.map({ URL(fileURLWithPath: $0).lastPathComponent }),
+           executable == "xctest"
+            || executable == "swiftpm-testing-helper"
+            || executable.hasSuffix(".xctest") {
+            return true
+        }
         if environment["HC_DISABLE_LAUNCH_GUARD"] == "1" { return true }
-        if environment["XCTestConfigurationFilePath"] != nil { return true }
+        if environment["XCTestConfigurationFilePath"]?.isEmpty == false { return true }
+        if environment["XCTestBundlePath"]?.isEmpty == false { return true }
+        if environment["XCTestSessionIdentifier"]?.isEmpty == false { return true }
+        if let dyld = environment["DYLD_INSERT_LIBRARIES"],
+           dyld.localizedCaseInsensitiveContains("XCTestBundleInject")
+            || dyld.localizedCaseInsensitiveContains("XCTTargetBootstrapInject") {
+            return true
+        }
+        return false
+    }
+
+    /// Detects automated test execution for the live process using both launch arguments/environment
+    /// and runtime-loaded test bundles (`XCTestCase` / `.xctest` bundles).
+    public static func isCurrentProcessAutomatedTest(
+        arguments: [String] = ProcessInfo.processInfo.arguments,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        if defaultIsAutomatedTestProcess(arguments: arguments, environment: environment) {
+            return true
+        }
+        if NSClassFromString("XCTestCase") != nil {
+            return true
+        }
+        if Bundle.allBundles.contains(where: { $0.bundleURL.pathExtension == "xctest" }) {
+            return true
+        }
         return false
     }
 
@@ -64,7 +98,7 @@ public final class HCLaunchGuard {
     public init(
         defaults: UserDefaults = .standard,
         buildVersion: String = HCLaunchGuard.defaultBuildVersion(),
-        isAutomatedTesting: Bool = HCLaunchGuard.defaultIsAutomatedTestProcess(),
+        isAutomatedTesting: Bool = HCLaunchGuard.isCurrentProcessAutomatedTest(),
         settleDelay: Duration = HCLaunchGuard.defaultSettleDelay,
         clock: any Clock<Duration> = ContinuousClock()
     ) {

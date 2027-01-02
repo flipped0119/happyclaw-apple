@@ -548,6 +548,40 @@ struct FLP526AlmaEngineeringFinishTests {
         win2.disconnect()
     }
 
+    @Test("SceneSession.isLaunchSafeModeActive follows environment.launchGuard and stays bypassed in automated tests")
+    @MainActor
+    func sceneSessionRespectsEnvironmentLaunchGuardAndAutomatedTestBypass() throws {
+        let suiteName = "io.happyclaw.tests.launch-guard.scene.\(UUID().uuidString)"
+        let defaults = try #require(TestDefaults.suite(named: suiteName))
+        defaults.set(HCLaunchGuard.crashThreshold, forKey: HCLaunchGuard.unfinishedLaunchesKey)
+        defaults.set("901", forKey: HCLaunchGuard.unfinishedBuildKey)
+
+        let env = AppEnvironment(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            autoRestore: false,
+            enableWebSocket: false,
+            registerAsActive: false,
+            wireSystemServices: false
+        )
+        let scene = env.makeSceneSession(isMainWindow: true)
+        defer { scene.disconnect() }
+
+        // Default environment uses the process-wide guard, which must stay bypassed during swift test.
+        #expect(!scene.isLaunchSafeModeActive)
+
+        // Injecting an environment-scoped safe-mode guard propagates into SceneSession.isLaunchSafeModeActive.
+        let safeGuard = HCLaunchGuard(defaults: defaults, buildVersion: "901", isAutomatedTesting: false)
+        #expect(safeGuard.isSafeMode)
+        env.launchGuard = safeGuard
+        #expect(scene.isLaunchSafeModeActive)
+
+        // Explicit scene-level override still takes precedence over environment.launchGuard.
+        scene.launchSafeModeOverride = false
+        #expect(!scene.isLaunchSafeModeActive)
+    }
+
     #if canImport(UIKit)
     @Test("HCDuoHomeController resets isDrawerInteractivelyRevealing when migrating into Book Posture")
     @MainActor

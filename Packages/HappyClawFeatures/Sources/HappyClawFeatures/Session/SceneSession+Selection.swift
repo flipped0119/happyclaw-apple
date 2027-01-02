@@ -8,7 +8,7 @@ import HappyClawFeatureSupport
 @MainActor
 extension SceneSession {
     public var isLaunchSafeModeActive: Bool {
-        launchSafeModeOverride ?? HCLaunchGuard.shared.isSafeMode
+        launchSafeModeOverride ?? environment.launchGuard.isSafeMode
     }
 
     // MARK: - Session Selection & Initial Seeding
