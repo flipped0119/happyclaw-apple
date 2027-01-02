@@ -309,8 +309,12 @@ struct FLP565InlineCodePillAlignmentIOSTests {
             streamingView.draw(streamingView.bounds)
         }.cgImage)
 
-        // Settle the exact same view (reusing the cached HCNativeInlineCodeLayout) to full opacity.
+        // Settle the exact same view (reusing the cached HCNativeInlineCodeLayout) to full opacity
+        // via the real window-attachment lifecycle (`reduceMotion = true` + `didMoveToWindow`).
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: max(200, measuredHeight)))
         streamingView.update(attributed: transparentPillUpdated, reduceMotion: true)
+        window.addSubview(streamingView)
+        defer { streamingView.removeFromSuperview() }
         let settledImg = try #require(UIGraphicsImageRenderer(size: streamingView.bounds.size, format: format).image { _ in
             streamingView.draw(streamingView.bounds)
         }.cgImage)
@@ -388,18 +392,20 @@ struct FLP565InlineCodePillAlignmentIOSTests {
         // Short inline-code columns with center/trailing GFM alignment must stay compact instead of
         // expanding to container width and squeezing the description column.
         let longDescription = String(repeating: "这是需要充足宽度的长说明列内容，不能被居中或右对齐的短代码列挤窄。", count: 3)
+        let availableWidth: CGFloat = 520
         let table = HCNativeTableLayout(
             headers: ["左", "中", "右", "说明"],
             rows: [["`a`", "`b`", "`c`", longDescription]],
             alignments: [.leading, .center, .trailing, .leading],
             palette: palette,
             style: style,
-            availableWidth: 420
+            availableWidth: availableWidth
         )
         #expect(table.columnWidths.count == 4)
         #expect(table.columnWidths[0] == HCNativeTableLayout.minimumColumnWidth)
         #expect(table.columnWidths[1] == HCNativeTableLayout.minimumColumnWidth)
         #expect(table.columnWidths[2] == HCNativeTableLayout.minimumColumnWidth)
+        #expect(table.columnWidths[3] == availableWidth - HCNativeTableLayout.minimumColumnWidth * 3)
         #expect(table.columnWidths[3] > table.columnWidths[1] * 2)
 
         // Also verify zero-lineSpacing wrapped heading inline-code pills do not vertically overlap.
