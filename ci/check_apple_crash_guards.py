@@ -611,23 +611,58 @@ def check_no_uikit_split_view(posix_path: str, code: str) -> list[Violation]:
                     ),
                 )
             )
-        if _UI_SPLIT_RE.search(line):
-            if not is_legacy_bridge or _UI_SPLIT_INST_OR_SUBCLASS_RE.search(line):
-                violations.append(
-                    Violation(
-                        rule="no-uikit-split-view",
-                        path=posix_path,
-                        line=line_no,
-                        message=(
-                            "UISplitViewController is forbidden on UIKit/iOS paths "
-                            "(triggers iOS 27.3.1 _solveLayout 4 GB OOM layout loops)."
-                        ),
-                        fix=(
-                            "Use HCDuoHomeController (floating overlay drawer + "
-                            "UIArrangementViewController) or single-column NavigationStack instead."
-                        ),
-                    )
+        if not is_legacy_bridge and _UI_SPLIT_RE.search(line):
+            violations.append(
+                Violation(
+                    rule="no-uikit-split-view",
+                    path=posix_path,
+                    line=line_no,
+                    message=(
+                        "UISplitViewController is forbidden on UIKit/iOS paths "
+                        "(triggers iOS 27.3.1 _solveLayout 4 GB OOM layout loops)."
+                    ),
+                    fix=(
+                        "Use HCDuoHomeController (floating overlay drawer + "
+                        "UIArrangementViewController) or single-column NavigationStack instead."
+                    ),
                 )
+            )
+
+    if is_legacy_bridge:
+        # Match instantiation and subclassing across line breaks while blanking non-UIKit branches.
+        uikit_code = "\n".join(
+            line if idx < len(uikit_mask) and uikit_mask[idx] else ""
+            for idx, line in enumerate(lines)
+        )
+        seen_lines: set[int] = set()
+        for m in _UI_SPLIT_INST_OR_SUBCLASS_RE.finditer(uikit_code):
+            matched_text = m.group(0)
+            if (
+                matched_text.startswith("UISplitViewController")
+                and matched_text.endswith("(")
+                and "\n" in matched_text
+                and re.search(r":\s*$", uikit_code[max(0, m.start() - 16) : m.start()])
+            ):
+                continue
+            line_no = line_number_at(uikit_code, m.start())
+            if line_no in seen_lines:
+                continue
+            seen_lines.add(line_no)
+            violations.append(
+                Violation(
+                    rule="no-uikit-split-view",
+                    path=posix_path,
+                    line=line_no,
+                    message=(
+                        "UISplitViewController is forbidden on UIKit/iOS paths "
+                        "(triggers iOS 27.3.1 _solveLayout 4 GB OOM layout loops)."
+                    ),
+                    fix=(
+                        "Use HCDuoHomeController (floating overlay drawer + "
+                        "UIArrangementViewController) or single-column NavigationStack instead."
+                    ),
+                )
+            )
 
     return violations
 
@@ -2046,6 +2081,35 @@ class AppleCrashGuardUnitTests(unittest.TestCase):
 
         bad_or = "#if os(iOS) || os(macOS)\nNavigationSplitView {} detail: {}\n#endif\n"
         self.assertEqual(len(check_no_uikit_split_view("Packages/Features/Sources/Features/Or.swift", strip_comments_and_strings(bad_or))), 1)
+
+        bridge_path = "Packages/HappyClawFeatures/Sources/HappyClawFeatures/Shell/SidebarInteractiveSwipeCollapse.swift"
+        bad_bridge_multiline = (
+            "import UIKit\n"
+            "final class BadMultilineSubclass:\n"
+            "    UISplitViewController {}\n"
+            "let badInit =\n"
+            "    UISplitViewController\n"
+            "    .init(style: .doubleColumn)\n"
+            "let badCall = UISplitViewController\n"
+            "    (style: .doubleColumn)\n"
+        )
+        self.assertEqual(
+            [v.line for v in check_no_uikit_split_view(bridge_path, strip_comments_and_strings(bad_bridge_multiline))],
+            [2, 5, 7],
+        )
+        good_bridge_types = (
+            "import UIKit\n"
+            "final class Bridge {\n"
+            "    weak var attachedSplit: UISplitViewController?\n"
+            "    var typedSplit: UISplitViewController\n"
+            "    (a, b) = (1, 2)\n"
+            "    #if os(macOS)\n"
+            "    let macOnly = UISplitViewController\n"
+            "        .init(style: .doubleColumn)\n"
+            "    #endif\n"
+            "}\n"
+        )
+        self.assertEqual(check_no_uikit_split_view(bridge_path, strip_comments_and_strings(good_bridge_types)), [])
 
         # Allowed macOS paths & comments/strings
         good_macos = (

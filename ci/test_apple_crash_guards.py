@@ -71,6 +71,10 @@ struct MixedPlatformSplit: View {
 import UIKit
 final class BadSubclass: UISplitViewController {}
 let badAlloc = UISplitViewController(style: .doubleColumn)
+let badMultilineInit = UISplitViewController
+    .init(style: .doubleColumn)
+final class BadMultilineSubclass:
+    UISplitViewController {}
 """,
         },
         expected_substrings=(
@@ -80,6 +84,8 @@ let badAlloc = UISplitViewController(style: .doubleColumn)
             "BadSplit.swift:20:",
             "SidebarInteractiveSwipeCollapse.swift:2:",
             "SidebarInteractiveSwipeCollapse.swift:3:",
+            "SidebarInteractiveSwipeCollapse.swift:4:",
+            "SidebarInteractiveSwipeCollapse.swift:6:",
             "Fix:",
         ),
     ),
