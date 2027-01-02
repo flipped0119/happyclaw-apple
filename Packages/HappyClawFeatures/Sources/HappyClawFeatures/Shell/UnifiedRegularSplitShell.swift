@@ -501,7 +501,7 @@ struct UnifiedRegularSplitShell: View {
                     scene.chatSplitVisibility = .all
                 }
                 : nil
-            NavigationStack(path: $bindableScene.chatDetailPath) {
+            let chatStack = NavigationStack(path: $bindableScene.chatDetailPath) {
                 ChatFeatureView()
                     .environment(\.hcCollapsedSidebarExpandAction, expandAction)
                     .navigationDestination(for: HCRegularChatDetailRoute.self) { route in
@@ -511,17 +511,42 @@ struct UnifiedRegularSplitShell: View {
                         }
                     }
             }
-            .modifier(RegularChatTrailingInspectorModifier(
-                usesTrailingInspector: usesTrailingInspector,
-                isPresented: Binding(
+            #if canImport(UIKit)
+            // Keep `chatStack` at a fixed structural position in `HStack` so crossing the 1100pt
+            // threshold (e.g. rotating an 11" iPad 834pt ⇄ 1194pt) never destroys `ChatFeatureView`
+            // coordinators or focus, while completely avoiding SwiftUI `.inspector(isPresented:)` on
+            // UIKit so Duo / Book Posture reparenting can never spontaneously present an inspector (FLP-553).
+            let showsTrailingColumn = usesTrailingInspector && scene.inspectorPresented
+            HStack(spacing: 0) {
+                chatStack
+                if showsTrailingColumn {
+                    Divider()
+                        .ignoresSafeArea()
+                    SessionInspectorView()
+                        .frame(width: 300)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+            }
+            .animation(
+                HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion),
+                value: showsTrailingColumn
+            )
+            #else
+            chatStack
+                .inspector(isPresented: Binding(
                     get: { usesTrailingInspector && scene.inspectorPresented },
                     set: { presented in
                         if usesTrailingInspector {
                             scene.inspectorPresented = presented
                         }
                     }
-                )
-            ))
+                )) {
+                    if usesTrailingInspector && scene.inspectorPresented {
+                        SessionInspectorView()
+                            .inspectorColumnWidth(min: 260, ideal: 300, max: 360)
+                    }
+                }
+            #endif
         case .agents:
             AgentsFeatureView(embeddedInUnifiedSplit: true)
         case .automations:
@@ -673,33 +698,6 @@ struct UnifiedRegularSplitShell: View {
               scene.chatSplitVisibility != .detailOnly else { return }
         scene.hasConfiguredChatSplitVisibility = true
         scene.chatSplitVisibility = .detailOnly
-    }
-}
-
-/// Mounts SwiftUI `.inspector(isPresented:)` strictly on wide regular windows (`>= 1100pt`,
-/// `usesTrailingInspector == true`). On iPhone Duo and `< 1100pt` windows (`protectsInspectorSpace == true`)
-/// or Book Posture, `.inspector` is omitted entirely and `SessionInspectorView` is presented via an
-/// explicit `.sheet` at the shell root so UIKit/Book reparenting can never trigger spurious inspector popups (FLP-553).
-private struct RegularChatTrailingInspectorModifier: ViewModifier {
-    let usesTrailingInspector: Bool
-    @Binding var isPresented: Bool
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if usesTrailingInspector {
-            content.inspector(isPresented: $isPresented) {
-                if isPresented {
-                    SessionInspectorView()
-                        #if canImport(UIKit)
-                        .inspectorColumnWidth(300)
-                        #else
-                        .inspectorColumnWidth(min: 260, ideal: 300, max: 360)
-                        #endif
-                }
-            }
-        } else {
-            content
-        }
     }
 }
 

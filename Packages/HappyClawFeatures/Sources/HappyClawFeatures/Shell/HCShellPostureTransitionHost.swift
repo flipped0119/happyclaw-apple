@@ -6,6 +6,33 @@ import QuartzCore
 import UIKit
 #endif
 
+/// Atomic resolution of root shell polarity (`usesSectionShell`) and `ShellLayoutMetrics` from the
+/// same `(size, isRegularWidthTrait)` sample so size-first or trait-first foldable updates can never
+/// mount `UnifiedRegularSplitShell` with stale `protectsInspectorSpace` or `.compact` posture (FLP-553).
+struct HCShellLayoutResolution: Equatable, Sendable {
+    let usesSectionShell: Bool
+    let layoutMetrics: ShellLayoutMetrics
+
+    static func resolve(
+        size: CGSize,
+        isRegularWidthTrait: Bool,
+        isiPadOnMac: Bool,
+        previousMetrics: ShellLayoutMetrics?
+    ) -> Self {
+        let usesSection = HCShellChromePolicy.usesSectionShell(
+            isRegularWidth: isRegularWidthTrait,
+            containerWidth: size.width
+        )
+        let metrics = ShellLayoutMetrics.resolve(
+            size: size,
+            isRegularWidth: usesSection,
+            isiPadOnMac: isiPadOnMac,
+            previous: previousMetrics
+        )
+        return Self(usesSectionShell: usesSection, layoutMetrics: metrics)
+    }
+}
+
 /// Pure, unit-testable policy governing cross-shell posture transitions between unfolded regular
 /// (`UnifiedRegularSplitShell`, e.g. iPhone Duo portrait `669×951`) and folded compact (`TabView`,
 /// e.g. iPhone Duo outer display `466×678`) (FLP-553).
@@ -87,6 +114,16 @@ final class HCShellPostureTransitionCoordinator {
     private var transitionGeneration: UInt64 = 0
     private(set) var triggeredTransitionCount: Int = 0
     private(set) var lastTriggeredDirection: HCShellPostureTransitionPolicy.Direction?
+    /// Injectable snapshot provider so unit tests can deterministically exercise overlay replacement
+    /// and cleanup even on offscreen simulator windows without an active GPU render surface.
+    var snapshotProvider: @MainActor (UIWindow) -> UIView? = { window in
+        window.snapshotView(afterScreenUpdates: false)
+    }
+    var transitionDuration: TimeInterval = HCShellPostureTransitionPolicy.duration
+
+    var hasActiveSnapshot: Bool {
+        activeSnapshotView?.superview != nil
+    }
 
     init() {}
 
@@ -102,7 +139,7 @@ final class HCShellPostureTransitionCoordinator {
               window.bounds.height.isFinite,
               window.bounds.width > 0,
               window.bounds.height > 0,
-              let snapshot = window.snapshotView(afterScreenUpdates: false) else {
+              let snapshot = snapshotProvider(window) else {
             return false
         }
 
@@ -120,7 +157,7 @@ final class HCShellPostureTransitionCoordinator {
         lastTriggeredDirection = direction
 
         let endScale = HCShellPostureTransitionPolicy.overlayEndScale(for: direction)
-        let duration = HCShellPostureTransitionPolicy.duration
+        let duration = max(0.001, transitionDuration)
 
         CATransaction.begin()
         CATransaction.setCompletionBlock { [weak self, weak snapshot] in

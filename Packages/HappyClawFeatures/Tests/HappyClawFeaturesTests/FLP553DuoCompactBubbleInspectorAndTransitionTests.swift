@@ -285,4 +285,72 @@ struct FLP553DuoCompactBubbleInspectorAndTransitionTests {
         )
         #expect(foldFromAgents?.preservesActiveChat == false)
     }
+
+    @Test("Atomic shell layout resolution commits polarity and inspector protection together across size-first and trait-first fold/unfold orders")
+    func atomicShellLayoutResolutionCommitsPolarityAndInspectorProtectionAcrossEventOrders() {
+        let initialCompact = HCShellLayoutResolution.resolve(
+            size: CGSize(width: 466, height: 678),
+            isRegularWidthTrait: false,
+            isiPadOnMac: false,
+            previousMetrics: nil
+        )
+        #expect(!initialCompact.usesSectionShell)
+        #expect(!initialCompact.layoutMetrics.protectsInspectorSpace)
+
+        // Order A (size-first unfold): 669×951 arrives while trait is still compact -> stays compact,
+        // then trait flips regular -> immediately resolves BOTH `usesSectionShell == true` AND
+        // `protectsInspectorSpace == true` (never mounting trailing `.inspector` on a narrow frame).
+        let unfoldSizeFirstStep1 = HCShellLayoutResolution.resolve(
+            size: CGSize(width: 669, height: 951),
+            isRegularWidthTrait: false,
+            isiPadOnMac: false,
+            previousMetrics: initialCompact.layoutMetrics
+        )
+        #expect(!unfoldSizeFirstStep1.usesSectionShell)
+        #expect(!unfoldSizeFirstStep1.layoutMetrics.protectsInspectorSpace)
+
+        let unfoldSizeFirstStep2 = HCShellLayoutResolution.resolve(
+            size: CGSize(width: 669, height: 951),
+            isRegularWidthTrait: true,
+            isiPadOnMac: false,
+            previousMetrics: unfoldSizeFirstStep1.layoutMetrics
+        )
+        #expect(unfoldSizeFirstStep2.usesSectionShell)
+        #expect(unfoldSizeFirstStep2.layoutMetrics.posture == .tallRegular)
+        #expect(unfoldSizeFirstStep2.layoutMetrics.protectsInspectorSpace)
+        #expect(HCDuoAdaptiveLayoutPolicy.regularInspectorPresentationMode(
+            isBookPosture: false,
+            protectsInspectorSpace: unfoldSizeFirstStep2.layoutMetrics.protectsInspectorSpace
+        ) == .sheetOverlay)
+
+        // Order B (trait-first unfold): trait flips regular while width is still 466pt (< 600pt) ->
+        // stays compact (fail-closed FLP-499), then 669×951 arrives -> commits regular + protectsInspectorSpace.
+        let unfoldTraitFirstStep1 = HCShellLayoutResolution.resolve(
+            size: CGSize(width: 466, height: 678),
+            isRegularWidthTrait: true,
+            isiPadOnMac: false,
+            previousMetrics: initialCompact.layoutMetrics
+        )
+        #expect(!unfoldTraitFirstStep1.usesSectionShell)
+
+        let unfoldTraitFirstStep2 = HCShellLayoutResolution.resolve(
+            size: CGSize(width: 669, height: 951),
+            isRegularWidthTrait: true,
+            isiPadOnMac: false,
+            previousMetrics: unfoldTraitFirstStep1.layoutMetrics
+        )
+        #expect(unfoldTraitFirstStep2.usesSectionShell)
+        #expect(unfoldTraitFirstStep2.layoutMetrics.posture == .tallRegular)
+        #expect(unfoldTraitFirstStep2.layoutMetrics.protectsInspectorSpace)
+
+        // Size-first fold (669×951 -> 466×678 while trait lags regular): immediately switches back to compact.
+        let foldSizeFirst = HCShellLayoutResolution.resolve(
+            size: CGSize(width: 466, height: 678),
+            isRegularWidthTrait: true,
+            isiPadOnMac: false,
+            previousMetrics: unfoldSizeFirstStep2.layoutMetrics
+        )
+        #expect(!foldSizeFirst.usesSectionShell)
+        #expect(foldSizeFirst.layoutMetrics.posture == .compact)
+    }
 }

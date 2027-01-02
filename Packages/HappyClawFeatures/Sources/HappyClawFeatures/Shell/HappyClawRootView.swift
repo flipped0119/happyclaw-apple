@@ -227,10 +227,13 @@ private struct MainShellView: View {
 
     private func handleShellGeometryUpdate(nextSize: CGSize, isRegularWidth regular: Bool) {
         let isiPadOnMac = HCiPadOnMacChromePolicy.isActive
-        let effectiveRegular = HCShellChromePolicy.usesSectionShell(
-            isRegularWidth: regular,
-            containerWidth: nextSize.width
+        let resolved = HCShellLayoutResolution.resolve(
+            size: nextSize,
+            isRegularWidthTrait: regular,
+            isiPadOnMac: isiPadOnMac,
+            previousMetrics: layoutMetrics
         )
+        let effectiveRegular = resolved.usesSectionShell
         if let previousRegular = lastCommittedRegularShell, previousRegular != effectiveRegular {
             if let plan = HCShellPostureTransitionPolicy.transitionPlan(
                 hasMeasuredPreviousShell: true,
@@ -258,14 +261,8 @@ private struct MainShellView: View {
                 preserveActiveSessionOnFold = false
             }
         }
-        let next = ShellLayoutMetrics.resolve(
-            size: nextSize,
-            isRegularWidth: effectiveRegular,
-            isiPadOnMac: isiPadOnMac,
-            previous: layoutMetrics
-        )
-        if layoutMetrics != next {
-            layoutMetrics = next
+        if layoutMetrics != resolved.layoutMetrics {
+            layoutMetrics = resolved.layoutMetrics
         }
     }
 
@@ -309,8 +306,22 @@ private struct MainShellView: View {
     }
 
     var body: some View {
+        #if canImport(UIKit)
+        let currentResolution = HCShellLayoutResolution.resolve(
+            size: measuredWindowSize,
+            isRegularWidthTrait: isRegularWidth,
+            isiPadOnMac: HCiPadOnMacChromePolicy.isActive,
+            previousMetrics: layoutMetrics
+        )
+        let currentUsesSectionShell = currentResolution.usesSectionShell
+        let currentLayoutMetrics = currentResolution.layoutMetrics
+        #else
+        let currentUsesSectionShell = usesSectionShell
+        let currentLayoutMetrics = layoutMetrics
+        #endif
+
         let isFoldingChatFromRegular = lastCommittedRegularShell == true
-            && !usesSectionShell
+            && !currentUsesSectionShell
             && HCCompactLaunchRoutePolicy.shouldPreserveActiveChatOnRegularToCompactFold(
                 wasRegular: true,
                 nowRegular: false,
@@ -333,16 +344,16 @@ private struct MainShellView: View {
                 // FLP-499: wait one layout pass for `.onGeometryChange` so neither a premature
                 // `NavigationSplitView` (crash risk at 466×678) nor a transient `TabView` mounts.
                 palette.canvas.ignoresSafeArea()
-            } else if usesSectionShell {
-                UnifiedRegularSplitShell(layoutMetrics: layoutMetrics)
+            } else if currentUsesSectionShell {
+                UnifiedRegularSplitShell(layoutMetrics: currentLayoutMetrics)
                     .transition(.opacity)
             } else {
                 tabView(initialChatRoute: initialCompactChatRoute)
                     .transition(.opacity)
             }
             #else
-            if usesSectionShell {
-                UnifiedRegularSplitShell(layoutMetrics: layoutMetrics)
+            if currentUsesSectionShell {
+                UnifiedRegularSplitShell(layoutMetrics: currentLayoutMetrics)
                     .transition(.opacity)
             } else {
                 tabView(initialChatRoute: initialCompactChatRoute)
@@ -350,7 +361,7 @@ private struct MainShellView: View {
             }
             #endif
         }
-        .animation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion), value: usesSectionShell)
+        .animation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion), value: currentUsesSectionShell)
         .tint(palette.accent)
         .environment(\.chatRowUIState, scene.rowUIState)
         .environment(\.hcSidebarTransientState, scene.sidebarTransientState)

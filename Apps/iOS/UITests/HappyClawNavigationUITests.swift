@@ -53,10 +53,18 @@ final class HappyClawNavigationUITests: XCTestCase {
         XCTAssertTrue(more.waitForExistence(timeout: 20))
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
         // 入口：button（工具栏/悬浮胶囊一键入口，默认）或 menu（「更多会话操作」菜单）。
-        let viaMenu = ProcessInfo.processInfo.environment["HC_INSPECTOR_ENTRY"] == "menu"
+        // Folded Duo (vertical system rail) & compact classic chrome intentionally omit the standalone
+        // toolbar `ⓘ` button and open Inspector via the `•••` More menu (FLP-553).
+        let requestedMenu = ProcessInfo.processInfo.environment["HC_INSPECTOR_ENTRY"] == "menu"
         let direct = app.chatDirectInspectorButton
-        func toggleInspector() {
-            if viaMenu {
+        let hasCompactFloatingTopCapsule = app.descendants(matching: .any)["compact-floating-top-capsule"].exists
+        let expectsDirectButton = !requestedMenu && (isPad || hasCompactFloatingTopCapsule)
+        let useMenu = requestedMenu || (!expectsDirectButton && !direct.waitForExistence(timeout: 2))
+        if expectsDirectButton {
+            XCTAssertTrue(direct.waitForExistence(timeout: 5), "工具栏或悬浮胶囊应有会话详情按钮")
+        }
+        func openInspector() {
+            if useMenu {
                 more.tap()
                 let item = app.buttons.matching(
                     NSPredicate(format: "label BEGINSWITH '会话详情' AND NOT (identifier IN %@)", ["chat-inspector-button", "compact-floating-context"])
@@ -72,15 +80,15 @@ final class HappyClawNavigationUITests: XCTestCase {
             // 端到端耗时：从第一次点击（菜单入口是点开「更多」）到检查器内容出现，含菜单动画和 XCUITest 轮询开销，
             // 只用于对比两种入口；App 内的点击→首帧耗时见系统日志。
             let started = Date()
-            toggleInspector()
+            openInspector()
             XCTAssertTrue(app.staticTexts["上下文窗口"].waitForExistence(timeout: 10), "第 \(round + 1) 次打开检查器失败")
-            print("ui_inspector_open entry=\(viaMenu ? "menu" : "button") ms=\(Int(Date().timeIntervalSince(started) * 1000))")
+            print("ui_inspector_open entry=\(useMenu ? "menu" : "button") ms=\(Int(Date().timeIntervalSince(started) * 1000))")
             let inspectorBar = app.navigationBars["会话详情"]
             let inspectorClose = inspectorBar.buttons.element(boundBy: 0)
             if inspectorClose.exists && inspectorClose.isHittable {
                 inspectorClose.tap()
-            } else if isPad {
-                toggleInspector()
+            } else if direct.exists && direct.isHittable {
+                direct.tap()
             } else {
                 XCTAssertTrue(inspectorBar.waitForExistence(timeout: 4))
                 inspectorBar.buttons.element(boundBy: 0).tap()

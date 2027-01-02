@@ -176,10 +176,14 @@ final class HappyClawSmokeUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["上下文窗口"].waitForExistence(timeout: 6), "Session inspector must open on iPad")
 
         // On < 1100pt regular windows (e.g. portrait iPad), Session Inspector presents as a sheet
-        // with its own close button; on >= 1100pt landscape iPad it presents as a trailing column.
+        // with its own close button; on >= 1100pt landscape iPad it presents as a trailing column
+        // toggled by the standalone `chat-inspector-button`.
         let inspectorCloseBtn = app.navigationBars["会话详情"].buttons.firstMatch
+        let directInspectorBtn = app.buttons["chat-inspector-button"].firstMatch
         if inspectorCloseBtn.exists && inspectorCloseBtn.isHittable {
             inspectorCloseBtn.tap()
+        } else if directInspectorBtn.exists && directInspectorBtn.isHittable {
+            directInspectorBtn.tap()
         } else {
             moreBtn.tap()
             let closeInspectorMenuBtn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '会话详情' AND NOT (identifier == 'chat-inspector-button')")).firstMatch

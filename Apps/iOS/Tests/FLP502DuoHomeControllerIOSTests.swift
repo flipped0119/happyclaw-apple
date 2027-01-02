@@ -476,5 +476,80 @@ struct FLP502DuoHomeControllerIOSTests {
         #expect(controller.primaryHost === originalPrimaryHost)
         #expect(controller.secondaryHost === originalSecondaryHost)
     }
+
+    @Test("HCShellPostureTransitionCoordinator replaces interrupted overlays cleanly, cleans up on completion, and respects Reduce Motion (FLP-553)")
+    func shellPostureTransitionCoordinatorReplacesCancelsAndCleansUpSnapshots() throws {
+        let scene = try activeWindowScene()
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 669, height: 951)
+        let rootVC = UIViewController()
+        window.rootViewController = rootVC
+        window.isHidden = false
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        defer {
+            window.rootViewController = nil
+            window.isHidden = true
+        }
+
+        let anchor = UIView(frame: .zero)
+        rootVC.view.addSubview(anchor)
+
+        var createdSnapshots: [UIView] = []
+        let coordinator = HCShellPostureTransitionCoordinator()
+        coordinator.anchorView = anchor
+        coordinator.transitionDuration = 0.02
+        coordinator.snapshotProvider = { hostWindow in
+            let snap = UIView(frame: hostWindow.bounds)
+            createdSnapshots.append(snap)
+            return snap
+        }
+
+        // 1. Start fold transition: mounts snapshot #1 without mutating live root view transform.
+        let startedFirst = coordinator.beginTransition(direction: .regularToCompact, reduceMotion: false)
+        #expect(startedFirst)
+        #expect(coordinator.hasActiveSnapshot)
+        #expect(coordinator.triggeredTransitionCount == 1)
+        #expect(coordinator.lastTriggeredDirection == .regularToCompact)
+        #expect(createdSnapshots.count == 1)
+        let firstSnapshot = createdSnapshots[0]
+        #expect(firstSnapshot.superview === window)
+        #expect(rootVC.view.transform == .identity)
+
+        // 2. Immediately reverse to unfold before snapshot #1 finishes: snapshot #1 must be detached
+        //    at once and replaced by snapshot #2, and snapshot #1's stale completion must not clear snapshot #2.
+        let startedSecond = coordinator.beginTransition(direction: .compactToRegular, reduceMotion: false)
+        #expect(startedSecond)
+        #expect(firstSnapshot.superview == nil)
+        #expect(createdSnapshots.count == 2)
+        let secondSnapshot = createdSnapshots[1]
+        #expect(secondSnapshot.superview === window)
+        #expect(coordinator.hasActiveSnapshot)
+        #expect(coordinator.lastTriggeredDirection == .compactToRegular)
+
+        // 3. Explicit cancellation detaches the live snapshot immediately.
+        coordinator.cancelActiveTransition()
+        #expect(secondSnapshot.superview == nil)
+        #expect(!coordinator.hasActiveSnapshot)
+
+        // 4. Completion cleans up automatically once the animation transaction finishes.
+        let startedThird = coordinator.beginTransition(direction: .regularToCompact, reduceMotion: false)
+        #expect(startedThird)
+        #expect(createdSnapshots.count == 3)
+        let thirdSnapshot = createdSnapshots[2]
+        #expect(thirdSnapshot.superview === window)
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.5
+        while coordinator.hasActiveSnapshot && ProcessInfo.processInfo.systemUptime < deadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+        #expect(!coordinator.hasActiveSnapshot)
+        #expect(thirdSnapshot.superview == nil)
+
+        // 5. Reduce Motion skips mounting any snapshot overlay.
+        let skipped = coordinator.beginTransition(direction: .compactToRegular, reduceMotion: true)
+        #expect(!skipped)
+        #expect(!coordinator.hasActiveSnapshot)
+        #expect(createdSnapshots.count == 3)
+    }
 }
 #endif
