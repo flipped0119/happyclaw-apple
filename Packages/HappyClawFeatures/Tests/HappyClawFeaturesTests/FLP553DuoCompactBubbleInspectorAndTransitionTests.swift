@@ -352,5 +352,28 @@ struct FLP553DuoCompactBubbleInspectorAndTransitionTests {
         )
         #expect(!foldSizeFirst.usesSectionShell)
         #expect(foldSizeFirst.layoutMetrics.posture == .compact)
+        #expect(!foldSizeFirst.layoutMetrics.protectsInspectorSpace)
+
+        // Trait-first fold (compact trait arrives while measured width is still 669pt, then shrinks to 466pt):
+        // commits compact posture and clears inspector protection immediately at both steps.
+        let foldTraitFirstStep1 = HCShellLayoutResolution.resolve(
+            size: CGSize(width: 669, height: 951),
+            isRegularWidthTrait: false,
+            isiPadOnMac: false,
+            previousMetrics: unfoldSizeFirstStep2.layoutMetrics
+        )
+        #expect(!foldTraitFirstStep1.usesSectionShell)
+        #expect(foldTraitFirstStep1.layoutMetrics.posture == .compact)
+        #expect(!foldTraitFirstStep1.layoutMetrics.protectsInspectorSpace)
+
+        let foldTraitFirstStep2 = HCShellLayoutResolution.resolve(
+            size: CGSize(width: 466, height: 678),
+            isRegularWidthTrait: false,
+            isiPadOnMac: false,
+            previousMetrics: foldTraitFirstStep1.layoutMetrics
+        )
+        #expect(!foldTraitFirstStep2.usesSectionShell)
+        #expect(foldTraitFirstStep2.layoutMetrics.posture == .compact)
+        #expect(!foldTraitFirstStep2.layoutMetrics.protectsInspectorSpace)
     }
 }

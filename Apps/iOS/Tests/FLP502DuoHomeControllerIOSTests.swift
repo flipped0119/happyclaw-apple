@@ -516,8 +516,9 @@ struct FLP502DuoHomeControllerIOSTests {
         #expect(firstSnapshot.superview === window)
         #expect(rootVC.view.transform == .identity)
 
-        // 2. Immediately reverse to unfold before snapshot #1 finishes: snapshot #1 must be detached
-        //    at once and replaced by snapshot #2, and snapshot #1's stale completion must not clear snapshot #2.
+        // 2. Immediately reverse to a longer-lived unfold before snapshot #1's completion fires:
+        //    snapshot #1 detaches at once and its stale completion must NOT remove replacement snapshot #2.
+        coordinator.transitionDuration = 0.50
         let startedSecond = coordinator.beginTransition(direction: .compactToRegular, reduceMotion: false)
         #expect(startedSecond)
         #expect(firstSnapshot.superview == nil)
@@ -527,12 +528,21 @@ struct FLP502DuoHomeControllerIOSTests {
         #expect(coordinator.hasActiveSnapshot)
         #expect(coordinator.lastTriggeredDirection == .compactToRegular)
 
+        // Pump past snapshot #1's 0.02s duration + 0.05s fallback to confirm generation fencing protects #2.
+        let fenceDeadline = ProcessInfo.processInfo.systemUptime + 0.12
+        while ProcessInfo.processInfo.systemUptime < fenceDeadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+        #expect(coordinator.hasActiveSnapshot)
+        #expect(secondSnapshot.superview === window)
+
         // 3. Explicit cancellation detaches the live snapshot immediately.
         coordinator.cancelActiveTransition()
         #expect(secondSnapshot.superview == nil)
         #expect(!coordinator.hasActiveSnapshot)
 
-        // 4. Completion cleans up automatically once the animation transaction finishes.
+        // 4. Completion cleans up automatically once the animation finishes.
+        coordinator.transitionDuration = 0.02
         let startedThird = coordinator.beginTransition(direction: .regularToCompact, reduceMotion: false)
         #expect(startedThird)
         #expect(createdSnapshots.count == 3)

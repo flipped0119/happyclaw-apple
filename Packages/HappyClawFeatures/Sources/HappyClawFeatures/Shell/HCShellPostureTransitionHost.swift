@@ -162,14 +162,7 @@ final class HCShellPostureTransitionCoordinator {
         CATransaction.begin()
         CATransaction.setCompletionBlock { [weak self, weak snapshot] in
             Task { @MainActor [weak self, weak snapshot] in
-                guard let self else {
-                    snapshot?.removeFromSuperview()
-                    return
-                }
-                if self.transitionGeneration == generation {
-                    self.activeSnapshotView = nil
-                }
-                snapshot?.removeFromSuperview()
+                self?.finishTransition(generation: generation, snapshot: snapshot)
             }
         }
 
@@ -194,7 +187,21 @@ final class HCShellPostureTransitionCoordinator {
         snapshot.layer.add(scale, forKey: "hcShellPostureScale")
 
         CATransaction.commit()
+
+        // Safety net: if CoreAnimation drops the transaction callback (e.g. app backgrounds mid-fold),
+        // generation-fenced cleanup guarantees no ghost snapshot ever remains over the window.
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.05) { [weak self, weak snapshot] in
+            self?.finishTransition(generation: generation, snapshot: snapshot)
+        }
         return true
+    }
+
+    private func finishTransition(generation: UInt64, snapshot: UIView?) {
+        if transitionGeneration == generation {
+            activeSnapshotView = nil
+        }
+        snapshot?.layer.removeAllAnimations()
+        snapshot?.removeFromSuperview()
     }
 
     func cancelActiveTransition() {
