@@ -60,7 +60,7 @@ final class HCCompactFloatingController {
     }
 
     func isCollapsed(for inputs: CompactFloatingChromeInputs) -> Bool {
-        guard inputs.isEligible else { return false }
+        guard inputs.isBottomFloatingEligible else { return false }
         return !(inputs.mustStayExpanded || manuallyExpanded)
     }
 

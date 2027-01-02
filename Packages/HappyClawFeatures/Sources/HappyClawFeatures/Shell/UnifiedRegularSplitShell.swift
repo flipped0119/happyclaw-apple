@@ -179,8 +179,13 @@ struct UnifiedRegularSplitShell: View {
     var body: some View {
         @Bindable var bindableScene = scene
         let policy = HCSectionKeepAlivePolicy(selected: activeDetailSection, previous: sectionHistory)
-        let showsBookInspectorSheet = HCDuoAdaptiveLayoutPolicy.showsBookInspectorSheet(
+        let inspectorPresentationMode = HCDuoAdaptiveLayoutPolicy.regularInspectorPresentationMode(
             isBookPosture: isBookPosture,
+            protectsInspectorSpace: layoutMetrics.protectsInspectorSpace
+        )
+        let showsInspectorSheet = HCDuoAdaptiveLayoutPolicy.showsBookInspectorSheet(
+            isBookPosture: isBookPosture,
+            protectsInspectorSpace: layoutMetrics.protectsInspectorSpace,
             activeDetailSection: activeDetailSection,
             inspectorPresented: scene.inspectorPresented
         )
@@ -265,14 +270,15 @@ struct UnifiedRegularSplitShell: View {
         .environment(\.chatRowUIState, scene.rowUIState)
         .trackSectionHistory(policy, history: $sectionHistory)
         .sheet(isPresented: Binding(
-            get: { showsBookInspectorSheet },
+            get: { showsInspectorSheet },
             set: { presented in
-                if isBookPosture && HCShellChromePolicy.section(for: activeDetailSection) == .chat {
+                if inspectorPresentationMode == .sheetOverlay
+                    && HCShellChromePolicy.section(for: activeDetailSection) == .chat {
                     scene.inspectorPresented = presented
                 }
             }
         )) {
-            SessionInspectorView()
+            SessionInspectorView(presentedAsSheet: true)
                 .hcMediumOrLargeSheetDetents()
                 .presentationDragIndicator(.visible)
                 .hcAdaptiveSheetFrame(minWidth: 420, idealWidth: 480, minHeight: 520, idealHeight: 680)
@@ -327,6 +333,9 @@ struct UnifiedRegularSplitShell: View {
             if !scene.chatDetailPath.isEmpty {
                 scene.chatDetailPath = []
             }
+            if scene.inspectorPresented {
+                scene.inspectorPresented = false
+            }
         }
         .onChange(of: scene.openChatDetailTrigger) { _, _ in
             if scene.settingsSheetPresented {
@@ -334,6 +343,9 @@ struct UnifiedRegularSplitShell: View {
             }
             if scene.chatInboxPresented {
                 scene.chatInboxPresented = false
+            }
+            if scene.inspectorPresented {
+                scene.inspectorPresented = false
             }
             // Picking a conversation dismisses the floating overlay drawer so the full-width chat canvas is clear.
             #if canImport(UIKit)
@@ -478,7 +490,8 @@ struct UnifiedRegularSplitShell: View {
     private func detailSectionView(for tab: AppTab) -> some View {
         @Bindable var bindableScene = scene
         let usesTrailingInspector = HCDuoAdaptiveLayoutPolicy.regularInspectorPresentationMode(
-            isBookPosture: isBookPosture
+            isBookPosture: isBookPosture,
+            protectsInspectorSpace: layoutMetrics.protectsInspectorSpace
         ) == .trailingColumn
         switch tab {
         case .chat, .workspaces, .platform:
@@ -488,7 +501,7 @@ struct UnifiedRegularSplitShell: View {
                     scene.chatSplitVisibility = .all
                 }
                 : nil
-            NavigationStack(path: $bindableScene.chatDetailPath) {
+            let chatStack = NavigationStack(path: $bindableScene.chatDetailPath) {
                 ChatFeatureView()
                     .environment(\.hcCollapsedSidebarExpandAction, expandAction)
                     .navigationDestination(for: HCRegularChatDetailRoute.self) { route in
@@ -498,23 +511,42 @@ struct UnifiedRegularSplitShell: View {
                         }
                     }
             }
-            .inspector(isPresented: Binding(
-                get: { usesTrailingInspector && scene.inspectorPresented },
-                set: { presented in
-                    if usesTrailingInspector {
-                        scene.inspectorPresented = presented
-                    }
-                }
-            )) {
-                if usesTrailingInspector && scene.inspectorPresented {
+            #if canImport(UIKit)
+            // Keep `chatStack` at a fixed structural position in `HStack` so crossing the 1100pt
+            // threshold (e.g. rotating an 11" iPad 834pt ⇄ 1194pt) never destroys `ChatFeatureView`
+            // coordinators or focus, while completely avoiding SwiftUI `.inspector(isPresented:)` on
+            // UIKit so Duo / Book Posture reparenting can never spontaneously present an inspector (FLP-553).
+            let showsTrailingColumn = usesTrailingInspector && scene.inspectorPresented
+            HStack(spacing: 0) {
+                chatStack
+                if showsTrailingColumn {
+                    Divider()
+                        .ignoresSafeArea()
                     SessionInspectorView()
-                        #if canImport(UIKit)
-                        .inspectorColumnWidth(300)
-                        #else
-                        .inspectorColumnWidth(min: 260, ideal: 300, max: 360)
-                        #endif
+                        .frame(width: 300)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
             }
+            .animation(
+                HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion),
+                value: showsTrailingColumn
+            )
+            #else
+            chatStack
+                .inspector(isPresented: Binding(
+                    get: { usesTrailingInspector && scene.inspectorPresented },
+                    set: { presented in
+                        if usesTrailingInspector {
+                            scene.inspectorPresented = presented
+                        }
+                    }
+                )) {
+                    if usesTrailingInspector && scene.inspectorPresented {
+                        SessionInspectorView()
+                            .inspectorColumnWidth(min: 260, ideal: 300, max: 360)
+                    }
+                }
+            #endif
         case .agents:
             AgentsFeatureView(embeddedInUnifiedSplit: true)
         case .automations:

@@ -175,10 +175,18 @@ final class HappyClawSmokeUITests: XCTestCase {
         inspectorMenuBtn.tap()
         XCTAssertTrue(app.staticTexts["上下文窗口"].waitForExistence(timeout: 6), "Session inspector must open on iPad")
 
-        moreBtn.tap()
-        let closeInspectorMenuBtn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '会话详情' AND NOT (identifier == 'chat-inspector-button')")).firstMatch
-        XCTAssertTrue(closeInspectorMenuBtn.waitForExistence(timeout: 5), "Inspector close toggle must exist in chat overflow menu")
-        closeInspectorMenuBtn.tap()
+        // On < 1100pt regular windows (e.g. portrait iPad), Session Inspector presents as a sheet
+        // with its own close button; on >= 1100pt landscape iPad it presents as a trailing column
+        // toggled by the standalone `chat-inspector-button`.
+        let inspectorCloseBtn = app.navigationBars["会话详情"].buttons.firstMatch
+        let directInspectorBtn = app.buttons["chat-inspector-button"].firstMatch
+        if inspectorCloseBtn.waitForExistence(timeout: 2), inspectorCloseBtn.isHittable {
+            inspectorCloseBtn.tap()
+        } else {
+            XCTAssertTrue(directInspectorBtn.waitForExistence(timeout: 3), "Wide iPad Inspector must be dismissible via chat-inspector-button")
+            directInspectorBtn.tap()
+        }
+        XCTAssertFalse(app.staticTexts["上下文窗口"].waitForExistence(timeout: 2), "Session inspector must dismiss cleanly on iPad")
 
         // 4. Switch across all sections on iPad via the single native sidebar Menu and Settings Sheet.
         XCTAssertFalse(app.tabBars.firstMatch.exists && app.tabBars.firstMatch.isHittable, "iPad must not stack a tab bar on the split view")

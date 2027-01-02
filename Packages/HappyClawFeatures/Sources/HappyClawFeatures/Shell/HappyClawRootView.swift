@@ -215,51 +215,71 @@ private struct LaunchSafeModeAlertDriver: View {
 private struct MainShellView: View {
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var layoutMetrics = ShellLayoutMetrics.initial(isiPadOnMac: HCiPadOnMacChromePolicy.isActive)
+    @State private var lastCommittedRegularShell: Bool? = nil
+    @State private var preserveActiveSessionOnFold = false
     #if canImport(UIKit)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var measuredWindowSize: CGSize = .zero
+    @State private var postureTransition = HCShellPostureTransitionCoordinator()
+
+    private func handleShellGeometryUpdate(nextSize: CGSize, isRegularWidth regular: Bool) {
+        let isiPadOnMac = HCiPadOnMacChromePolicy.isActive
+        let resolved = HCShellLayoutResolution.resolve(
+            size: nextSize,
+            isRegularWidthTrait: regular,
+            isiPadOnMac: isiPadOnMac,
+            previousMetrics: layoutMetrics
+        )
+        let effectiveRegular = resolved.usesSectionShell
+        if let previousRegular = lastCommittedRegularShell, previousRegular != effectiveRegular {
+            if let plan = HCShellPostureTransitionPolicy.transitionPlan(
+                hasMeasuredPreviousShell: true,
+                wasRegular: previousRegular,
+                nowRegular: effectiveRegular,
+                reduceMotion: reduceMotion,
+                activeTab: scene.selectedTab,
+                settingsSheetPresented: scene.settingsSheetPresented,
+                chatInboxPresented: scene.chatInboxPresented,
+                hasActiveSession: scene.selectedWorkspaceJid != nil && scene.selectedSessionId != nil,
+                inspectorPresented: scene.inspectorPresented
+            ) {
+                preserveActiveSessionOnFold = plan.preservesActiveChat
+                if plan.resetsInspector {
+                    scene.inspectorPresented = false
+                }
+                if plan.animatesSnapshot {
+                    postureTransition.beginTransition(direction: plan.direction, reduceMotion: reduceMotion)
+                }
+            }
+            lastCommittedRegularShell = effectiveRegular
+        } else if nextSize.width > 0 {
+            lastCommittedRegularShell = effectiveRegular
+            if effectiveRegular {
+                preserveActiveSessionOnFold = false
+            }
+        }
+        if layoutMetrics != resolved.layoutMetrics {
+            layoutMetrics = resolved.layoutMetrics
+        }
+    }
 
     // Single quantized geometry observer (replaces 3 separate `.onGeometryChange` modifiers):
     // ignores the keyboard on the measuring layer so focusing the composer never shifts posture,
     // and recomputes when either window size or `horizontalSizeClass` changes across Duo fold/unfold.
     private var windowObserver: some View {
         let regular = horizontalSizeClass == .regular
-        let isiPadOnMac = HCiPadOnMacChromePolicy.isActive
         return Color.clear
             .onGeometryChange(for: CGSize.self) { proxy in
                 proxy.size
             } action: { nextSize in
                 measuredWindowSize = nextSize
-                let effectiveRegular = HCShellChromePolicy.usesSectionShell(
-                    isRegularWidth: regular,
-                    containerWidth: nextSize.width
-                )
-                let next = ShellLayoutMetrics.resolve(
-                    size: nextSize,
-                    isRegularWidth: effectiveRegular,
-                    isiPadOnMac: isiPadOnMac,
-                    previous: layoutMetrics
-                )
-                if layoutMetrics != next {
-                    layoutMetrics = next
-                }
+                handleShellGeometryUpdate(nextSize: nextSize, isRegularWidth: regular)
             }
             .onChange(of: regular) { _, nowRegular in
-                let effectiveRegular = HCShellChromePolicy.usesSectionShell(
-                    isRegularWidth: nowRegular,
-                    containerWidth: measuredWindowSize.width
-                )
-                let next = ShellLayoutMetrics.resolve(
-                    size: measuredWindowSize,
-                    isRegularWidth: effectiveRegular,
-                    isiPadOnMac: isiPadOnMac,
-                    previous: layoutMetrics
-                )
-                if layoutMetrics != next {
-                    layoutMetrics = next
-                }
+                handleShellGeometryUpdate(nextSize: measuredWindowSize, isRegularWidth: nowRegular)
             }
             .ignoresSafeArea()
             .allowsHitTesting(false)
@@ -286,25 +306,62 @@ private struct MainShellView: View {
     }
 
     var body: some View {
+        #if canImport(UIKit)
+        let currentResolution = HCShellLayoutResolution.resolve(
+            size: measuredWindowSize,
+            isRegularWidthTrait: isRegularWidth,
+            isiPadOnMac: HCiPadOnMacChromePolicy.isActive,
+            previousMetrics: layoutMetrics
+        )
+        let currentUsesSectionShell = currentResolution.usesSectionShell
+        let currentLayoutMetrics = currentResolution.layoutMetrics
+        #else
+        let currentUsesSectionShell = usesSectionShell
+        let currentLayoutMetrics = layoutMetrics
+        #endif
+
+        let isFoldingChatFromRegular = lastCommittedRegularShell == true
+            && !currentUsesSectionShell
+            && HCCompactLaunchRoutePolicy.shouldPreserveActiveChatOnRegularToCompactFold(
+                wasRegular: true,
+                nowRegular: false,
+                activeTab: scene.selectedTab,
+                settingsSheetPresented: scene.settingsSheetPresented,
+                chatInboxPresented: scene.chatInboxPresented,
+                hasActiveSession: scene.selectedWorkspaceJid != nil && scene.selectedSessionId != nil
+            )
+        let initialCompactChatRoute: CompactChatRoute? = (preserveActiveSessionOnFold || isFoldingChatFromRegular)
+            ? scene.selectedWorkspaceJid.flatMap { wsJid in
+                scene.selectedSessionId.map { sid in
+                    CompactChatRoute.session(.init(workspaceJid: wsJid, sessionId: sid))
+                }
+            }
+            : nil
+
         Group {
             #if canImport(UIKit)
             if measuredWindowSize.width <= 0 {
                 // FLP-499: wait one layout pass for `.onGeometryChange` so neither a premature
                 // `NavigationSplitView` (crash risk at 466×678) nor a transient `TabView` mounts.
                 palette.canvas.ignoresSafeArea()
-            } else if usesSectionShell {
-                UnifiedRegularSplitShell(layoutMetrics: layoutMetrics)
+            } else if currentUsesSectionShell {
+                UnifiedRegularSplitShell(layoutMetrics: currentLayoutMetrics)
+                    .transition(.opacity)
             } else {
-                tabView()
+                tabView(initialChatRoute: initialCompactChatRoute)
+                    .transition(.opacity)
             }
             #else
-            if usesSectionShell {
-                UnifiedRegularSplitShell(layoutMetrics: layoutMetrics)
+            if currentUsesSectionShell {
+                UnifiedRegularSplitShell(layoutMetrics: currentLayoutMetrics)
+                    .transition(.opacity)
             } else {
-                tabView()
+                tabView(initialChatRoute: initialCompactChatRoute)
+                    .transition(.opacity)
             }
             #endif
         }
+        .animation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion), value: currentUsesSectionShell)
         .tint(palette.accent)
         .environment(\.chatRowUIState, scene.rowUIState)
         .environment(\.hcSidebarTransientState, scene.sidebarTransientState)
@@ -312,14 +369,21 @@ private struct MainShellView: View {
         .background { MainShellHoistedModalsDriver() }
         #if canImport(UIKit)
         .background { windowObserver }
+        .background { HCShellPostureTransitionAnchor(coordinator: postureTransition) }
         #endif
         .onAppear {
             scene.hostsSharedInChatSearch = true
         }
         .onDisappear {
             scene.hostsSharedInChatSearch = false
+            #if canImport(UIKit)
+            postureTransition.cancelActiveTransition()
+            #endif
         }
         .onChange(of: usesSectionShell) { wasRegular, nowRegular in
+            if scene.inspectorPresented {
+                scene.inspectorPresented = false
+            }
             // Preserve Agents deep navigation routes across compact ⇄ regular transitions.
             // Settings routes (`platformPath` / `selectedPlatformDestination`) are reconciled directly
             // by `PlatformHubView` once its actual container width (which may stay single-column in a
@@ -353,18 +417,20 @@ private struct MainShellView: View {
                 } else if scene.chatInboxPresented {
                     // Converge open Inbox sheet into CompactChatWorkbenchView's navigation stack without ghost modals.
                     scene.selectedTab = .chat
-                } else if HCCompactLaunchRoutePolicy.shouldPreserveActiveChatOnRegularToCompactFold(
-                    wasRegular: wasRegular,
-                    nowRegular: nowRegular,
-                    activeTab: scene.selectedTab,
-                    settingsSheetPresented: scene.settingsSheetPresented,
-                    chatInboxPresented: scene.chatInboxPresented,
-                    hasActiveSession: scene.selectedWorkspaceJid != nil && scene.selectedSessionId != nil
-                ) {
-                    // Warm fold from an open regular conversation preserves the active chat in compact width (FLP-533).
+                } else if !preserveActiveSessionOnFold,
+                          HCCompactLaunchRoutePolicy.shouldPreserveActiveChatOnRegularToCompactFold(
+                              wasRegular: wasRegular,
+                              nowRegular: nowRegular,
+                              activeTab: scene.selectedTab,
+                              settingsSheetPresented: scene.settingsSheetPresented,
+                              chatInboxPresented: scene.chatInboxPresented,
+                              hasActiveSession: scene.selectedWorkspaceJid != nil && scene.selectedSessionId != nil
+                          ) {
+                    // Fallback if `CompactChatWorkbenchView` mounted before `preserveActiveSessionOnFold` seeded its initial path.
                     scene.openChatDetail()
                 }
             } else if !wasRegular && nowRegular {
+                preserveActiveSessionOnFold = false
                 if HCShellChromePolicy.section(for: scene.selectedTab) == .platform {
                     scene.settingsSheetPresented = true
                     scene.applyRegularSettingsTabRedirect(.chat)
@@ -397,24 +463,33 @@ private struct MainShellView: View {
         }
     }
 
-    private func compactTabContent(_ tab: AppTab) -> AnyView {
+    private func compactTabContent(_ tab: AppTab, initialChatRoute: CompactChatRoute?) -> AnyView {
         // Erase the top-level section type at the tab stage boundary so unoptimized Debug builds
         // do not stack-allocate all four section view hierarchies on one main-thread frame.
         switch tab {
         case .chat, .workspaces:
-            AnyView(CompactChatWorkbenchView())
+            AnyView(CompactChatWorkbenchView(
+                initialRoute: initialChatRoute,
+                onConsumedInitialRoute: {
+                    if preserveActiveSessionOnFold {
+                        preserveActiveSessionOnFold = false
+                    }
+                }
+            ))
         case .agents: AnyView(AgentsFeatureView())
         case .automations: AnyView(AutomationsFeatureView())
         case .platform: AnyView(PlatformHubView())
         }
     }
 
-    private func tabView() -> some View {
+    private func tabView(initialChatRoute: CompactChatRoute?) -> some View {
         @Bindable var bindableScene = scene
 
         return TabView(selection: $bindableScene.selectedTab) {
             ForEach(HCShellChromePolicy.sectionTabs) { tab in
-                Tab(tab.title, systemImage: tab.systemImage, value: tab) { compactTabContent(tab) }
+                Tab(tab.title, systemImage: tab.systemImage, value: tab) {
+                    compactTabContent(tab, initialChatRoute: initialChatRoute)
+                }
             }
         }
         .tabViewStyle(.sidebarAdaptable)
@@ -463,11 +538,20 @@ enum HCCompactLaunchRoutePolicy {
 private struct CompactChatWorkbenchView: View {
     @Environment(SceneSession.self) private var scene
     @State private var preferredCompactColumn: NavigationSplitViewColumn = .detail
-    @State private var compactPath: [CompactChatRoute] = []
+    @State private var compactPath: [CompactChatRoute]
     @State private var didConsumeOpenChatLaunchArg = false
     @State private var pendingLaunchArgOpenChat = false
+    private let onConsumedInitialRoute: (() -> Void)?
     /// Non-routing launch arguments apply once per process.
     @MainActor private static var didApplyLaunchArgs = false
+
+    init(
+        initialRoute: CompactChatRoute? = nil,
+        onConsumedInitialRoute: (() -> Void)? = nil
+    ) {
+        self._compactPath = State(initialValue: initialRoute.map { [$0] } ?? [])
+        self.onConsumedInitialRoute = onConsumedInitialRoute
+    }
     var body: some View {
         @Bindable var bindableScene = scene
 
@@ -479,6 +563,9 @@ private struct CompactChatWorkbenchView: View {
                     // must already show this session, not the previous one or nothing.
                     let target = CompactChatRoute.session(.init(workspaceJid: wsJid, sessionId: sid))
                     let willPushDetail = compactPath.last != target
+                    if scene.inspectorPresented {
+                        scene.inspectorPresented = false
+                    }
                     scene.openCompactSessionFromUserAction(
                         workspaceJid: wsJid,
                         sessionId: sid,
@@ -518,12 +605,16 @@ private struct CompactChatWorkbenchView: View {
         .onChange(of: compactPath.isEmpty) { _, isEmpty in
             if isEmpty {
                 HCInteractionTiming.cancel(.sessionOpen, scope: scene.timingScope)
+                if scene.inspectorPresented {
+                    scene.inspectorPresented = false
+                }
             }
         }
         .sheet(isPresented: $bindableScene.inspectorPresented) {
-            SessionInspectorView()
+            SessionInspectorView(presentedAsSheet: true)
         }
         .onAppear {
+            onConsumedInitialRoute?()
             syncCompactConversationListVisibility()
             scene.seedSelectionSynchronouslyIfPossible()
             let args = ProcessInfo.processInfo.arguments

@@ -26,14 +26,32 @@ struct CompactChromeScrollAndModelNameTests {
         let hostedSheet = CompactFloatingChromeInputs(preferenceEnabled: true, isCompactWidth: true, isHostedSheet: true)
         #expect(!hostedSheet.isEligible)
 
-        // Folded iPhone Duo outer display carries a vertical system toolbar; floating corner capsules must disable.
+        // Folded iPhone Duo outer display carries a vertical system toolbar:
+        // top-left floating capsule stays disabled (no duplicate `<` / `•••`), while the
+        // bottom-right minimalist 2–3 orb glass bubble stays enabled and collapses at rest (FLP-553).
         let verticalSystemToolbar = CompactFloatingChromeInputs(
             preferenceEnabled: true,
             isCompactWidth: true,
             hasVerticalSystemToolbar: true
         )
+        #expect(!verticalSystemToolbar.isTopChromeEligible)
         #expect(!verticalSystemToolbar.isEligible)
-        #expect(CompactFloatingChromeState.initial.mode(for: verticalSystemToolbar) == .expanded)
+        #expect(verticalSystemToolbar.isBottomFloatingEligible)
+        #expect(CompactFloatingChromeState.initial.mode(for: verticalSystemToolbar) == .floatingPill)
+        #expect(CompactFloatingChromeState.initial.isCollapsed(for: verticalSystemToolbar))
+
+        // Dragging and focus-settling still collapse an expanded composer back to the floating pill on folded Duo.
+        var duoState = CompactFloatingChromeState.initial
+        let t0 = Date(timeIntervalSince1970: 9_000)
+        duoState.expandManually(now: t0)
+        #expect(!duoState.isCollapsed(for: verticalSystemToolbar))
+        let duoCollapsedByDrag = duoState.recordDrag(delta: 30, userDragging: true, inputs: verticalSystemToolbar, now: t0.addingTimeInterval(0.5))
+        #expect(duoCollapsedByDrag)
+        #expect(duoState.isCollapsed(for: verticalSystemToolbar))
+        duoState.expandManually(now: t0)
+        let duoCollapsedOnSettle = duoState.handleFocusOrDraftSettled(inputs: verticalSystemToolbar, now: t0.addingTimeInterval(0.5))
+        #expect(duoCollapsedOnSettle)
+        #expect(duoState.isCollapsed(for: verticalSystemToolbar))
 
         // Launch-scoped classic chrome override disables compact chrome only in DEBUG builds
         // without touching stored preference; release builds always honor storedPreference.

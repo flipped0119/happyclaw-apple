@@ -34,6 +34,8 @@ private struct SessionInspectorExportRow: View {
 // MARK: - Native Adaptive Session Inspector (Trailing Column on iPhone Duo Unfolded / Sheet on Compact)
 
 struct SessionInspectorView: View {
+    var presentedAsSheet: Bool = false
+
     @Environment(AppStore.self) private var store
     @Environment(SceneSession.self) private var scene
     @Environment(\.hcPalette) private var palette
@@ -54,6 +56,7 @@ struct SessionInspectorView: View {
     @State private var resetContextTarget: String?
 
     private var showsDismissButton: Bool {
+        if presentedAsSheet { return true }
         #if os(iOS)
         return horizontalSizeClass == .compact
         #else

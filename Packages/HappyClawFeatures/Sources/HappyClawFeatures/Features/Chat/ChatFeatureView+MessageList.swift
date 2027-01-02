@@ -63,7 +63,7 @@ extension ChatFeatureView {
                 #if canImport(UIKit)
                 .hcSafeAreaBar(edge: .top, spacing: 0) {
                     ChatTopFloatingChromeBar(
-                        isVisible: isCompactFloatingEligible,
+                        isVisible: isCompactTopFloatingEligible,
                         onToggleSearch: { toggleChatSearchBar() },
                         onToggleInspector: { toggleInspector() },
                         onOpenInspectorFromMenu: { openInspectorFromMenu() }

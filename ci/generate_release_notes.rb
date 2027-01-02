@@ -20,12 +20,14 @@ MAX_CHARS = 3800
 CATEGORY_HEADINGS = {
   "zh-Hans" => [
     [:feat, "【新增功能】"],
+    [:style, "【界面与体验】"],
     [:perf, "【性能优化】"],
     [:fix, "【问题修复】"],
     [:other, "【测试与工程】"],
   ],
   "en-US" => [
     [:feat, "[New Features]"],
+    [:style, "[UI & Experience]"],
     [:perf, "[Performance]"],
     [:fix, "[Bug Fixes]"],
     [:other, "[Tests & Engineering]"],
@@ -107,9 +109,10 @@ def classify_commit(subject)
   if (m = clean.match(/\A([a-zA-Z]+)(?:\([^)]+\))?!?:\s*(.+)\z/))
     type = m[1].downcase
     clean = m[2].strip
-    return nil if %w[test tests ci chore docs style build].include?(type)
+    return nil if %w[test tests ci chore docs build].include?(type)
     category = case type
                when "feat" then :feat
+               when "style" then :style
                when "perf" then :perf
                when "fix" then :fix
                else :other
@@ -354,6 +357,7 @@ end
 def run_self_test
   sample_commits = [
     "feat(apple): restructure happyclaw-apple monorepo & add macOS target",
+    "style(duo): refine floating glass drawer and bottom-right bubble",
     "perf(ios): single-RTT bundled sessions and in-flight GET coalescing",
     "fix(chat): resolve empty-session send failure (#9)",
     "test(ios): expand unit tests to 81 cases",
@@ -362,12 +366,14 @@ def run_self_test
   zh = generate_notes(version: "0.4.0", build_number: "32", short_sha: "282a5b0", locale: "zh-Hans", commits: sample_commits)
   raise "zh header mismatch" unless zh.start_with?("HappyClaw 0.4.0（Build 32 · 282a5b0）\n\n")
   raise "zh feat heading missing" unless zh.include?("【新增功能】\n• Restructure happyclaw-apple monorepo")
+  raise "zh style heading missing" unless zh.include?("【界面与体验】\n• Refine floating glass drawer and bottom-right bubble")
   raise "zh leaked test commit" if zh.include?("Expand unit tests")
   raise "zh non-BMP leaked" if zh.match?(/[\u{10000}-\u{10FFFF}]/)
 
   en = generate_notes(version: "0.4.0", build_number: "32", short_sha: "282a5b0", locale: "en-US", commits: sample_commits)
   raise "en header mismatch" unless en.start_with?("HappyClaw 0.4.0 (Build 32 · 282a5b0)\n\n")
   raise "en feat heading missing" unless en.include?("[New Features]\n• Restructure happyclaw-apple monorepo")
+  raise "en style heading missing" unless en.include?("[UI & Experience]\n• Refine floating glass drawer and bottom-right bubble")
   raise "en perf heading missing" unless en.include?("[Performance]\n• Single-RTT bundled sessions")
   raise "en fix heading missing" unless en.include?("[Bug Fixes]\n• Resolve empty-session send failure")
   raise "en leaked test commit" if en.include?("Expand unit tests")

@@ -258,7 +258,9 @@ struct ChatFeatureView: View {
         )
     }
 
-    var isCompactFloatingEligible: Bool { compactFloatingInputs.isEligible }
+    var isCompactTopFloatingEligible: Bool { compactFloatingInputs.isTopChromeEligible }
+    var isCompactBottomFloatingEligible: Bool { compactFloatingInputs.isBottomFloatingEligible }
+    var isCompactFloatingEligible: Bool { isCompactTopFloatingEligible }
     var isCompactFloatingCollapsed: Bool { compactFloating.isCollapsed(for: compactFloatingInputs) }
 
     func handleCompactFloatingUserDrag(delta: CGFloat, userDragging: Bool) {
@@ -271,7 +273,10 @@ struct ChatFeatureView: View {
             return
         }
         let inputs = compactFloatingInputs
-        if compactFloating.recordDrag(delta: delta, userDragging: true, inputs: inputs) {
+        let didCollapse = withAnimation(HCMotion.resolve(HCMotion.composerChrome, reduceMotion: reduceMotion)) {
+            compactFloating.recordDrag(delta: delta, userDragging: true, inputs: inputs)
+        }
+        if didCollapse {
             if isComposerFocused { isComposerFocused = false }
         }
     }
@@ -370,7 +375,7 @@ struct ChatFeatureView: View {
         #if canImport(UIKit)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(horizontalSizeClass == .compact ? .hidden : .automatic, for: .tabBar)
-            .toolbar(isCompactFloatingEligible ? .hidden : .automatic, for: .navigationBar)
+            .toolbar(isCompactTopFloatingEligible ? .hidden : .automatic, for: .navigationBar)
         #else
             // macOS: the window draws the title itself (session name, then workspace and
             // connection state); clicking it opens the same actions as iOS's title button.
