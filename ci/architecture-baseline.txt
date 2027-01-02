@@ -10,7 +10,7 @@ metric uikit_navigation_split_views 0
 metric plain_button_liquid_glass 0
 metric root_shell_blur_modifiers 0
 metric feature_raw_shadows 1
-metric feature_hardcoded_palette_colors 26
+metric feature_hardcoded_palette_colors 29
 metric is_demo_mode 0
 metric is_current_generation 0
 metric view_api_client 0

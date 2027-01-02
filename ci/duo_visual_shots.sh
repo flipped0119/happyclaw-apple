@@ -268,23 +268,34 @@ run_capture() {
   spec="$(printf '%s' "$sim_json" | select_sim_spec "$DEVICE_FAMILY")"
   IFS=$'\t' read -r runtime_id devicetype_id devicetype_name is_foldable <<< "$spec"
 
-  local shot1="$out_dir/01-duo-unfolded-drawer.png"
-  local shot2="$out_dir/02-duo-folded-scrolled-translucent.png"
-  local shot3="$out_dir/03-duo-full-load-compound.png"
-  local shot4="$out_dir/04-settings-sheet.png"
+  local shot1 shot2 shot3 shot4
+  if [ "$is_foldable" = "1" ]; then
+    shot1="$out_dir/01-duo-unfolded-drawer.png"
+    shot2="$out_dir/02-duo-folded-scrolled-translucent.png"
+    shot3="$out_dir/03-duo-full-load-compound.png"
+  else
+    shot1="$out_dir/01-ipad-landscape-drawer.png"
+    shot2="$out_dir/02-ipad-portrait-scrolled-translucent.png"
+    shot3="$out_dir/03-ipad-full-load-compound.png"
+  fi
+  shot4="$out_dir/04-settings-sheet.png"
 
   if [ "$DRY_RUN" -eq 1 ]; then
     echo "Dry-run plan (no simulator created):"
-    echo "  device_family:   $DEVICE_FAMILY"
-    echo "  devicetype:      $devicetype_name ($devicetype_id)"
-    echo "  runtime:         $runtime_id"
-    echo "  foldable_duo:    $is_foldable"
-    echo "  bundle_id:       $BUNDLE_ID"
-    echo "  out_dir:         $out_dir"
-    echo "  shot_1:          $shot1"
-    echo "  shot_2:          $shot2"
-    echo "  shot_3:          $shot3"
-    echo "  shot_4:          $shot4"
+    echo "  device_family:      $DEVICE_FAMILY"
+    echo "  devicetype:         $devicetype_name ($devicetype_id)"
+    echo "  runtime:            $runtime_id"
+    echo "  foldable_duo:       $is_foldable"
+    echo "  duo_folded_covered: $is_foldable"
+    echo "  bundle_id:          $BUNDLE_ID"
+    echo "  out_dir:            $out_dir"
+    echo "  shot_1:             $shot1"
+    echo "  shot_2:             $shot2"
+    echo "  shot_3:             $shot3"
+    echo "  shot_4:             $shot4"
+    if [ "$is_foldable" != "1" ]; then
+      echo "  note:               iPad fallback is non-foldable; Duo folded outer-screen check (02-duo-folded-scrolled-translucent.png) is NOT covered."
+    fi
     return 0
   fi
 
@@ -333,7 +344,9 @@ run_capture() {
   ensure_drawer_open
   capture_shot "$shot1"
 
-  # Shot 2: Folded outer screen scrolled away from bottom (translucent 48pt capsule over messages)
+  # Shot 2: On foldable Duo, fold closed to verify compact outer screen translucency;
+  # on non-foldable iPad fallback, capture portrait translucency under an explicit iPad filename
+  # (never masquerading iPad portrait as a Duo folded outer-screen check).
   if ui_has 'id="sidebar-collapse-button"'; then
     "$DEV_BIN" ui press 'id="sidebar-collapse-button"' --settle --session "$ACTIVE_SESSION" >/dev/null
   fi
@@ -385,7 +398,12 @@ run_capture() {
   ui_wait 'id="settings-sheet-close"' 8000
   capture_shot "$shot4"
 
-  echo "Duo visual inspection shots saved to ${out_dir}:"
+  if [ "$is_foldable" = "1" ]; then
+    echo "Duo visual inspection shots saved to ${out_dir}:"
+  else
+    echo "WARNING: non-foldable iPad fallback cannot verify Duo folded outer-screen posture; 02-duo-folded-scrolled-translucent.png was NOT produced." >&2
+    echo "iPad fallback visual inspection shots saved to ${out_dir} (Duo folded posture NOT covered):"
+  fi
   printf '  %s\n' "$shot1" "$shot2" "$shot3" "$shot4"
 }
 
@@ -476,37 +494,41 @@ EOF
   : > "$log"
   out_dry="$(STUB_LOG="$log" STUB_CATALOG="duo" HC_DUO_VISUAL_ROOT="$repo" HC_DUO_XCRUN="$bin/xcrun" HC_DUO_DEV="$bin/dev" \
     bash "$SCRIPT_PATH" --dry-run)"
-  grep -qF "devicetype:      iPhone Duo" <<< "$out_dry"
-  grep -qF "foldable_duo:    1" <<< "$out_dry"
+  grep -qF "devicetype:         iPhone Duo" <<< "$out_dry"
+  grep -qF "foldable_duo:       1" <<< "$out_dry"
+  grep -qF "duo_folded_covered: 1" <<< "$out_dry"
   grep -qF "01-duo-unfolded-drawer.png" <<< "$out_dry"
+  grep -qF "02-duo-folded-scrolled-translucent.png" <<< "$out_dry"
   grep -qF "04-settings-sheet.png" <<< "$out_dry"
   if grep -qF "simctl create" "$log"; then
     echo "SELF-TEST FAIL: --dry-run must not call simctl create" >&2
     exit 1
   fi
 
-  # 2. Incompatible Duo devicetype for installed runtime falls back to compatible iPad
+  # 2. Incompatible Duo devicetype for installed runtime falls back to compatible iPad without claiming Duo folded coverage
   : > "$log"
   out_dry="$(STUB_LOG="$log" STUB_CATALOG="incompatible-duo" HC_DUO_VISUAL_ROOT="$repo" HC_DUO_XCRUN="$bin/xcrun" HC_DUO_DEV="$bin/dev" \
     bash "$SCRIPT_PATH" --dry-run)"
-  grep -qF "devicetype:      iPad Pro 13-inch (M4)" <<< "$out_dry"
-  grep -qF "foldable_duo:    0" <<< "$out_dry"
+  grep -qF "devicetype:         iPad Pro 13-inch (M4)" <<< "$out_dry"
+  grep -qF "foldable_duo:       0" <<< "$out_dry"
+  grep -qF "duo_folded_covered: 0" <<< "$out_dry"
+  grep -qF "02-ipad-portrait-scrolled-translucent.png" <<< "$out_dry"
 
   # 3. iPad-only catalog prefers iPad Pro over iPad mini (A17 Pro)
   : > "$log"
   out_dry="$(STUB_LOG="$log" STUB_CATALOG="ipad" HC_DUO_VISUAL_ROOT="$repo" HC_DUO_XCRUN="$bin/xcrun" HC_DUO_DEV="$bin/dev" \
     bash "$SCRIPT_PATH" --dry-run)"
-  grep -qF "devicetype:      iPad Pro 13-inch (M4)" <<< "$out_dry"
-  grep -qF "foldable_duo:    0" <<< "$out_dry"
+  grep -qF "devicetype:         iPad Pro 13-inch (M4)" <<< "$out_dry"
+  grep -qF "foldable_duo:       0" <<< "$out_dry"
 
   # 4. Explicit --device-family ipad overrides Duo
   : > "$log"
   out_dry="$(STUB_LOG="$log" STUB_CATALOG="duo" HC_DUO_VISUAL_ROOT="$repo" HC_DUO_XCRUN="$bin/xcrun" HC_DUO_DEV="$bin/dev" \
     bash "$SCRIPT_PATH" --device-family ipad --dry-run)"
-  grep -qF "devicetype:      iPad Pro 13-inch (M4)" <<< "$out_dry"
-  grep -qF "foldable_duo:    0" <<< "$out_dry"
+  grep -qF "devicetype:         iPad Pro 13-inch (M4)" <<< "$out_dry"
+  grep -qF "foldable_duo:       0" <<< "$out_dry"
 
-  # 5. Full mocked run establishes landscape, verifies all target states, seeds queued follow-up, and cleans up
+  # 5. Full mocked Duo run establishes landscape, verifies all target states, seeds queued follow-up, and cleans up
   : > "$log"
   STUB_LOG="$log" STUB_CATALOG="duo" HC_DUO_VISUAL_ROOT="$repo" HC_DUO_XCRUN="$bin/xcrun" HC_DUO_DEV="$bin/dev" \
     bash "$SCRIPT_PATH" >/dev/null
@@ -530,7 +552,15 @@ EOF
   grep -qF "xcrun simctl shutdown 11111111-2222-3333-4444-555555555555" "$log"
   grep -qF "xcrun simctl delete 11111111-2222-3333-4444-555555555555" "$log"
 
-  # 6. Failed required UI interaction (Settings navigation) fails non-zero and cleans up temp simulator
+  # 6. Full mocked iPad fallback never writes 02-duo-folded-scrolled-translucent.png and warns explicitly
+  : > "$log"
+  out_err="$(STUB_LOG="$log" STUB_CATALOG="ipad" HC_DUO_VISUAL_ROOT="$repo" HC_DUO_XCRUN="$bin/xcrun" HC_DUO_DEV="$bin/dev" \
+    bash "$SCRIPT_PATH" --out-dir "$tmp/ipad-out" 2>&1 >/dev/null)"
+  [ ! -e "$tmp/ipad-out/02-duo-folded-scrolled-translucent.png" ] || { echo "SELF-TEST FAIL: iPad fallback must not write 02-duo-folded-scrolled-translucent.png" >&2; exit 1; }
+  [ -s "$tmp/ipad-out/02-ipad-portrait-scrolled-translucent.png" ] || { echo "SELF-TEST FAIL: missing 02-ipad-portrait-scrolled-translucent.png" >&2; exit 1; }
+  grep -qF "02-duo-folded-scrolled-translucent.png was NOT produced" <<< "$out_err"
+
+  # 7. Failed required UI interaction (Settings navigation) fails non-zero and cleans up temp simulator
   : > "$log"
   rc=0
   STUB_LOG="$log" STUB_CATALOG="duo" STUB_FAIL_ON="section-bar-platform" HC_DUO_VISUAL_ROOT="$repo" HC_DUO_XCRUN="$bin/xcrun" HC_DUO_DEV="$bin/dev" \
@@ -539,7 +569,7 @@ EOF
   grep -qF "dev ui close" "$log"
   grep -qF "xcrun simctl delete 11111111-2222-3333-4444-555555555555" "$log"
 
-  # 7. Mid-run fold failure triggers trap cleanup
+  # 8. Mid-run fold failure triggers trap cleanup
   : > "$log"
   rc=0
   STUB_LOG="$log" STUB_CATALOG="duo" STUB_FAIL_ON="fold closed" HC_DUO_VISUAL_ROOT="$repo" HC_DUO_XCRUN="$bin/xcrun" HC_DUO_DEV="$bin/dev" \
@@ -547,7 +577,7 @@ EOF
   [ "$rc" -ne 0 ] || { echo "SELF-TEST FAIL: expected non-zero exit on injected fold failure" >&2; exit 1; }
   grep -qF "xcrun simctl delete 11111111-2222-3333-4444-555555555555" "$log"
 
-  # 8. Failed simctl delete reports undeleted UDID and fails an otherwise successful run
+  # 9. Failed simctl delete reports undeleted UDID and fails an otherwise successful run
   : > "$log"
   rc=0
   out_err="$(STUB_LOG="$log" STUB_CATALOG="duo" STUB_FAIL_DELETE=1 HC_DUO_VISUAL_ROOT="$repo" HC_DUO_XCRUN="$bin/xcrun" HC_DUO_DEV="$bin/dev" \
@@ -555,12 +585,12 @@ EOF
   [ "$rc" -ne 0 ] || { echo "SELF-TEST FAIL: expected non-zero exit when simctl delete fails" >&2; exit 1; }
   grep -qF "11111111-2222-3333-4444-555555555555" <<< "$out_err"
 
-  # 9. Unknown CLI argument is rejected cleanly
+  # 10. Unknown CLI argument is rejected cleanly
   rc=0
   bash "$SCRIPT_PATH" --no-such-flag >/dev/null 2>&1 || rc=$?
   [ "$rc" -eq 2 ] || { echo "SELF-TEST FAIL: unknown flag should exit 2, got $rc" >&2; exit 1; }
 
-  echo "duo_visual_shots.sh self-test: passed (9 scenarios)"
+  echo "duo_visual_shots.sh self-test: passed (10 scenarios)"
 }
 
 while [ "$#" -gt 0 ]; do

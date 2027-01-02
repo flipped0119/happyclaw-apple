@@ -118,7 +118,7 @@ EXPLICIT_PALETTE_COLOR = re.compile(
 COLOR_BEARING_MODIFIER = re.compile(
     r"\.\s*(?:foregroundStyle|foregroundColor|tint|background|fill|stroke|strokeBorder|listRowBackground)\s*\("
 )
-SHORTHAND_PALETTE_COLOR = re.compile(rf"(?:^|[,(:])\s*\.\s*{HARDCODED_COLORS}\b")
+SHORTHAND_PALETTE_COLOR = re.compile(rf"(?:^|[,(:?])\s*\.\s*{HARDCODED_COLORS}\b")
 
 
 def _eval_platform_atom(atom, target):
@@ -472,8 +472,11 @@ def count_plain_button_liquid_glass(code):
             continue
         label_spans = paren_labels + [(s, e) for lbl, s, e in closures if lbl == "label"]
         paren_text = code[paren_start:paren_end] if paren_start is not None else ""
-        if not label_spans and m.group(1) == "Button" and len(closures) == 1 and re.search(r"\baction\s*:", paren_text):
-            label_spans = [(closures[0][1], closures[0][2])]
+        if not label_spans and len(closures) == 1:
+            if (m.group(1) == "Button" and re.search(r"\baction\s*:", paren_text)) or (
+                m.group(1) == "Menu" and re.search(r"\bcontent\s*:", paren_text)
+            ):
+                label_spans = [(closures[0][1], closures[0][2])]
         for s, e in label_spans:
             for gm in HC_LIQUID_GLASS_CALL.finditer(code, s, e):
                 for plain_dot in plain_dots:

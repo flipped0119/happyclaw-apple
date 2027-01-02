@@ -855,6 +855,23 @@ EOF
 
   cat > "$ds_probe" <<'EOF'
 import SwiftUI
+struct FakeGlassTrailingMenuLabel: View {
+    var body: some View {
+        Menu(content: { Text("Item") }) {
+            Text("More").hcLiquidGlass(in: Capsule(), interactive: true)
+        }
+        .buttonStyle(.plain)
+        SwiftUI.Menu(content: { Text("Item2") }) {
+            Text("More2").hcLiquidGlass(in: Capsule(), interactive: true)
+        }
+        .buttonStyle(.plain)
+    }
+}
+EOF
+  assert_fail "Menu single trailing label closure with plain buttonStyle exceeds baseline" "metric plain_button_liquid_glass = 2, baseline 0"
+
+  cat > "$ds_probe" <<'EOF'
+import SwiftUI
 struct FakeGlassSamePlatformLabel: View {
     var body: some View {
         Button { } label: {
@@ -1012,6 +1029,7 @@ EOF
   cat > "$ds_probe" <<'EOF'
 import SwiftUI
 struct MultiArgAndRowBgColor: View {
+    let flag = true
     var body: some View {
         Text("multi")
             .foregroundStyle(
@@ -1021,11 +1039,12 @@ struct MultiArgAndRowBgColor: View {
             .tint(
                 .green
             )
+            .foregroundStyle(flag ? .yellow : .secondary)
             .listRowBackground(.blue)
     }
 }
 EOF
-  assert_fail "multiline and multi-arg foregroundStyle/tint/listRowBackground hardcoded colors exceed baseline" "metric feature_hardcoded_palette_colors = 4, baseline 0"
+  assert_fail "multiline, ternary, and multi-arg foregroundStyle/tint/listRowBackground hardcoded colors exceed baseline" "metric feature_hardcoded_palette_colors = 5, baseline 0"
   rm -f "$ds_probe"
 
   cat > "$ds_probe" <<'EOF'
