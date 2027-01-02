@@ -48,7 +48,7 @@ struct ChatFeatureView: View {
         #endif
         var lastContainerSize: CGSize = .zero
         var searchJumpInFlightUntil: ContinuousClock.Instant?
-        var pendingTabletopSearchMatchRestore: ChatTabletopSearchMatchRestore?
+        var pendingTabletopScrollRestore: ChatTabletopScrollRestorePlan?
     }
 
     #if canImport(UIKit)
@@ -146,9 +146,9 @@ struct ChatFeatureView: View {
         get { coordinators.searchJumpInFlightUntil }
         nonmutating set { coordinators.searchJumpInFlightUntil = newValue }
     }
-    var pendingTabletopSearchMatchRestore: ChatTabletopSearchMatchRestore? {
-        get { coordinators.pendingTabletopSearchMatchRestore }
-        nonmutating set { coordinators.pendingTabletopSearchMatchRestore = newValue }
+    var pendingTabletopScrollRestore: ChatTabletopScrollRestorePlan? {
+        get { coordinators.pendingTabletopScrollRestore }
+        nonmutating set { coordinators.pendingTabletopScrollRestore = newValue }
     }
 
     @State var isContentUnderTopBar = false

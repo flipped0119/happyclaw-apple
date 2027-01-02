@@ -667,6 +667,8 @@ struct FLP514DuoTabletopPostureTests {
             var measuredContentHeight: Int? = 2400
             var viewportOverlapsContent: Bool? = true
             var hasVisibleRows = true
+            var cancelPendingCommandsCount = 0
+            var restoredGaps: [(gap: CGFloat, fallback: String?)] = []
 
             func scrollToBottom(animated: Bool) { scrollToBottomCalls += 1 }
             func scrollTo(_ messageId: String, anchor: ChatScrollAnchor, animated: Bool) {
@@ -676,6 +678,11 @@ struct FLP514DuoTabletopPostureTests {
             func isOnScreen(_ messageId: String) -> Bool { topVisibleMessageId == messageId }
             func isAnchorAligned(_ messageId: String) -> Bool { topVisibleMessageId == messageId }
             func topVisibleId(in messages: [ChatMessage]) -> String? { topVisibleMessageId }
+            func restoreSavedGap(_ savedGap: CGFloat, fallbackAnchorID: String?) -> Bool {
+                restoredGaps.append((savedGap, fallbackAnchorID))
+                return true
+            }
+            func cancelPendingCommands() { cancelPendingCommandsCount += 1 }
             func resetMeasurements() {}
         }
 
@@ -766,12 +773,21 @@ struct FLP514DuoTabletopPostureTests {
         #expect(!probe.resolvedNextPosture(currentTabletopPosture: false))
 
         // Active shell Book Posture MUST immediately exit Tabletop even while scrolling is in flight
-        // so Book and Tabletop arrangement controllers can never be active simultaneously.
+        // AND `prepareForPostureSwap` must clean up outgoing drag/pending commands so `isUserScrolling`
+        // never gets stuck true on the remounted surface.
         probe.bookPostureActiveOverride = { true }
         #expect(!probe.resolvedNextPosture(currentTabletopPosture: true))
         probe.bookPostureActiveOverride = nil
 
-        scroll.handle(.scrollPhaseChanged(old: .interacting, new: .idle))
+        let cancelBefore = adapter.cancelPendingCommandsCount
+        scroll.pendingRecoveryRemount = nil
+        _ = ChatTabletopScrollPreserver.prepareForPostureSwap(
+            scroll: scroll,
+            adapter: adapter,
+            activeSessionKey: sessionKey
+        )
+        #expect(!scroll.isUserScrolling)
+        #expect(adapter.cancelPendingCommandsCount == cancelBefore + 1)
         #expect(!scroll.followLatch.isFollowing)
 
         // 2. Active search-jump settle window defers swap until deadline elapses.
@@ -796,9 +812,11 @@ struct FLP514DuoTabletopPostureTests {
         #expect(expectedPart > 0)
         rememberedAnchors[sessionKey] = "msg-long"
         adapter.topVisibleMessageId = "msg-long"
+        adapter.distanceFromBottom = 1420
         scroll.pendingRecoveryRemount = nil
         let restoredPart = ChatTabletopScrollPreserver.prepareForPostureSwap(
             scroll: scroll,
+            adapter: adapter,
             activeSessionKey: sessionKey,
             isSearchBarVisible: true,
             searchQuery: "UniqueDeepNeedleTargetInLaterPart",
@@ -806,14 +824,48 @@ struct FLP514DuoTabletopPostureTests {
             messages: [longMessage],
             fallbackAnchorId: "msg-long"
         )
-        #expect(restoredPart == ChatTabletopSearchMatchRestore(sessionKey: sessionKey, messageId: "msg-long", part: expectedPart))
+        #expect(
+            restoredPart == ChatTabletopScrollRestorePlan(
+                sessionKey: sessionKey,
+                target: .searchMatchPart(messageId: "msg-long", part: expectedPart)
+            )
+        )
 
-        // If the user scrolled away from the search hit to another message, do NOT override back to the search hit.
+        // 4. Mid-message reading inside a long reply WITHOUT search open preserves exact distanceFromBottom
+        //    so remount restores the reader's internal offset via `landAfterRebuild(.directOffset)`.
+        adapter.topVisibleMessageId = "msg-long"
+        rememberedAnchors[sessionKey] = "msg-long"
+        adapter.distanceFromBottom = 1420
+        adapter.restoredGaps.removeAll()
+        scroll.pendingRecoveryRemount = nil
+        let midLongPlan = ChatTabletopScrollPreserver.prepareForPostureSwap(
+            scroll: scroll,
+            adapter: adapter,
+            activeSessionKey: sessionKey,
+            isSearchBarVisible: false,
+            messages: [longMessage]
+        )
+        #expect(
+            midLongPlan == ChatTabletopScrollRestorePlan(
+                sessionKey: sessionKey,
+                target: .savedGap(gap: 1420, fallbackAnchorId: "msg-long")
+            )
+        )
+        if case let .savedGap(gap, fallback)? = midLongPlan?.target {
+            scroll.landAfterRebuild(reanchor: true, plan: .directOffset(gap: gap, fallbackAnchorID: fallback))
+        }
+        #expect(adapter.restoredGaps.last?.gap == 1420)
+        #expect(adapter.restoredGaps.last?.fallback == "msg-long")
+
+        // If the user scrolled away from the search hit to another message, preserve that message's
+        // savedGap instead of snapping back to the search hit.
         adapter.topVisibleMessageId = "msg-5"
         rememberedAnchors[sessionKey] = "msg-5"
+        adapter.distanceFromBottom = 640
         scroll.pendingRecoveryRemount = nil
-        let scrolledAwayRestore = ChatTabletopScrollPreserver.prepareForPostureSwap(
+        let scrolledAwayPlan = ChatTabletopScrollPreserver.prepareForPostureSwap(
             scroll: scroll,
+            adapter: adapter,
             activeSessionKey: sessionKey,
             isSearchBarVisible: true,
             searchQuery: "UniqueDeepNeedleTargetInLaterPart",
@@ -821,7 +873,12 @@ struct FLP514DuoTabletopPostureTests {
             messages: [longMessage],
             fallbackAnchorId: "msg-long"
         )
-        #expect(scrolledAwayRestore == nil)
+        #expect(
+            scrolledAwayPlan == ChatTabletopScrollRestorePlan(
+                sessionKey: sessionKey,
+                target: .savedGap(gap: 640, fallbackAnchorId: "msg-5")
+            )
+        )
 
         // Unmeasured fallback anchor preserves active search target when topVisibleId is momentarily nil.
         rememberedAnchors.removeAll()

@@ -66,7 +66,7 @@ extension ChatFeatureView {
                     phase: openingPhase,
                     engine: surfaceEngine
                 ))
-                .onAppear { restorePendingTabletopSearchHitIfNeeded() }
+                .onAppear { restorePendingTabletopScrollIfNeeded() }
                 // Mount compact top floating chrome in `.hcSafeAreaBar(edge: .top)` so native
                 // `.glass` buttons live in UIKit's top safe-area bar above `UICollectionView`
                 // (guaranteed hit-testing even while scrolled messages pass behind them).
@@ -136,7 +136,7 @@ extension ChatFeatureView {
                     phase: openingPhase,
                     engine: surfaceEngine
                 ))
-                .onAppear { restorePendingTabletopSearchHitIfNeeded() }
+                .onAppear { restorePendingTabletopScrollIfNeeded() }
                 .overlay(alignment: .bottom) {
                     ChatScrollBottomOverlays(
                         scroll: scroll,
@@ -251,8 +251,10 @@ extension ChatFeatureView {
                 )
             },
             onWillCommitPostureChange: {
-                pendingTabletopSearchMatchRestore = ChatTabletopScrollPreserver.prepareForPostureSwap(
+                searchJumpInFlightUntil = nil
+                pendingTabletopScrollRestore = ChatTabletopScrollPreserver.prepareForPostureSwap(
                     scroll: scroll,
+                    adapter: activeListViewport,
                     activeSessionKey: scene.activeSessionKey,
                     isSearchBarVisible: isSearchBarVisible,
                     searchQuery: inChatSearchQuery,
@@ -281,8 +283,10 @@ extension ChatFeatureView {
                 )
             },
             onWillCommitPostureChange: {
-                pendingTabletopSearchMatchRestore = ChatTabletopScrollPreserver.prepareForPostureSwap(
+                searchJumpInFlightUntil = nil
+                pendingTabletopScrollRestore = ChatTabletopScrollPreserver.prepareForPostureSwap(
                     scroll: scroll,
+                    adapter: activeListViewport,
                     activeSessionKey: scene.activeSessionKey,
                     isSearchBarVisible: isSearchBarVisible,
                     searchQuery: inChatSearchQuery,
@@ -363,19 +367,31 @@ extension ChatFeatureView {
         cachedSearchMatchIds = []
         activeSearchMatchMessageId = nil
         activeSearchMatchIndex = 0
-        pendingTabletopSearchMatchRestore = nil
+        pendingTabletopScrollRestore = nil
+        searchJumpInFlightUntil = nil
     }
 
-    private func restorePendingTabletopSearchHitIfNeeded() {
-        guard let pending = pendingTabletopSearchMatchRestore else { return }
-        pendingTabletopSearchMatchRestore = nil
-        guard pending.sessionKey == scene.activeSessionKey, isSearchBarVisible else { return }
-        collectionViewport.focusPart(pending.part, ofMessage: pending.messageId)
-        tableViewport.focusPart(pending.part, ofMessage: pending.messageId)
-        searchJumpInFlightUntil = ContinuousClock.now + .milliseconds(
-            ChatScrollController.jumpSettleDelayMs + ChatScrollController.jumpRetrySettleDelayMs
-        )
-        scroll.perform(.searchJump(messageId: pending.messageId))
+    private func restorePendingTabletopScrollIfNeeded() {
+        guard let pending = pendingTabletopScrollRestore else { return }
+        pendingTabletopScrollRestore = nil
+        guard pending.sessionKey == scene.activeSessionKey else { return }
+        switch pending.target {
+        case let .searchMatchPart(messageId, part):
+            guard isSearchBarVisible else { return }
+            scroll.cancelAll()
+            collectionViewport.focusPart(part, ofMessage: messageId)
+            tableViewport.focusPart(part, ofMessage: messageId)
+            searchJumpInFlightUntil = ContinuousClock.now + .milliseconds(
+                ChatScrollController.jumpSettleDelayMs + ChatScrollController.jumpRetrySettleDelayMs
+            )
+            scroll.perform(.searchJump(messageId: messageId))
+        case let .savedGap(gap, fallbackAnchorId):
+            scroll.cancelAll()
+            scroll.landAfterRebuild(
+                reanchor: true,
+                plan: .directOffset(gap: gap, fallbackAnchorID: fallbackAnchorId)
+            )
+        }
     }
 
     private func currentCompactFloatingBlockerSnapshot() -> HCCompactFloatingController.BlockerSnapshot {
@@ -672,18 +688,22 @@ struct ChatHoistedTopBannersStrip: View {
     }
 }
 
-/// Pending split-part search target carried across a Tabletop Posture surface remount so long
-/// multi-part messages re-land on the exact matched part instead of snapping back to part 0.
-struct ChatTabletopSearchMatchRestore: Equatable, Sendable {
-    let sessionKey: String
-    let messageId: String
-    let part: Int
+/// Pending scroll restoration carried across a Tabletop Posture surface remount so both
+/// mid-message reading offsets inside long replies (`savedGap`) and multi-part search hits
+/// (`searchMatchPart`) survive without snapping back to part 0.
+enum ChatTabletopScrollRestoreTarget: Equatable, Sendable {
+    case savedGap(gap: CGFloat, fallbackAnchorId: String?)
+    case searchMatchPart(messageId: String, part: Int)
 }
 
-/// Preserves live reading position (including mid-history and multi-part long-message search jumps)
-/// and unseen-message counters across Duo Tabletop container switches by deferring swaps while
-/// scrolling/placement animations are in flight, capturing the settled visible anchor (with fallback
-/// to an active search match if unmeasured), and arming `ChatScrollController.pendingRecoveryRemount` (FLP-514).
+struct ChatTabletopScrollRestorePlan: Equatable, Sendable {
+    let sessionKey: String
+    let target: ChatTabletopScrollRestoreTarget
+}
+
+/// Preserves live reading position (including mid-message offsets inside long replies and multi-part
+/// search jumps) and unseen-message counters across Duo Tabletop container switches while cleaning
+/// up stale drag/placement state whenever an urgent Book Posture transition forces an immediate exit (FLP-514).
 @MainActor
 enum ChatTabletopScrollPreserver {
     static func isScrollTransitionInFlight(
@@ -705,14 +725,23 @@ enum ChatTabletopScrollPreserver {
     @discardableResult
     static func prepareForPostureSwap(
         scroll: ChatScrollController,
+        adapter: (any ChatListViewportAdapter)? = nil,
         activeSessionKey: String?,
         isSearchBarVisible: Bool = false,
         searchQuery: String = "",
         activeSearchMatchMessageId: String? = nil,
         messages: [ChatMessage] = [],
         fallbackAnchorId: String? = nil
-    ) -> ChatTabletopSearchMatchRestore? {
+    ) -> ChatTabletopScrollRestorePlan? {
         guard let activeSessionKey else { return nil }
+        // Clean up any in-flight drag or placement/jump tasks from the outgoing list so a forced
+        // Book Posture exit never leaves `isUserScrolling` stuck true or stray tasks targeting a dead view.
+        if scroll.isUserScrolling {
+            scroll.handle(.scrollPhaseChanged(old: .interacting, new: .idle))
+        }
+        adapter?.cancelPendingCommands()
+        scroll.cancelAll()
+
         let wasFollowing = scroll.followLatch.isFollowing
         scroll.rememberCurrentAnchor()
         if !wasFollowing,
@@ -723,20 +752,44 @@ enum ChatTabletopScrollPreserver {
         if scroll.pendingRecoveryRemount == nil {
             scroll.pendingRecoveryRemount = wasFollowing ? .bottom : .anchor
         }
-        guard !wasFollowing,
-              isSearchBarVisible,
-              let targetId = activeSearchMatchMessageId,
-              case let .anchor(rememberedId) = scroll.environment.initialPlacement(activeSessionKey),
-              rememberedId == targetId else {
+        guard !wasFollowing else { return nil }
+
+        let rememberedId: String? = {
+            if case let .anchor(id) = scroll.environment.initialPlacement(activeSessionKey) {
+                return id
+            }
             return nil
+        }()
+
+        // 1. Multi-part search hit: re-center the exact matched part in the new viewport.
+        if isSearchBarVisible,
+           let targetId = activeSearchMatchMessageId,
+           rememberedId == targetId {
+            let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty,
+               let message = messages.first(where: { $0.id == targetId }) {
+                let hitPart = ChatCollectionLayoutInput.searchHitPart(in: message, query: trimmed)
+                if hitPart > 0 {
+                    return ChatTabletopScrollRestorePlan(
+                        sessionKey: activeSessionKey,
+                        target: .searchMatchPart(messageId: targetId, part: hitPart)
+                    )
+                }
+            }
         }
-        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              let message = messages.first(where: { $0.id == targetId }) else {
-            return nil
+
+        // 2. General mid-message reading offset: preserve exact distance-from-bottom gap across remount
+        //    so readers scrolled midway inside a long multi-part reply never snap back to part 0.
+        if let adapter,
+           adapter.viewportOverlapsContent != false,
+           let savedGap = adapter.distanceFromBottom,
+           savedGap.isFinite,
+           savedGap > HCChatScrollRecoveryPolicy.rebuildSnapTolerance {
+            return ChatTabletopScrollRestorePlan(
+                sessionKey: activeSessionKey,
+                target: .savedGap(gap: savedGap, fallbackAnchorId: rememberedId)
+            )
         }
-        let hitPart = ChatCollectionLayoutInput.searchHitPart(in: message, query: trimmed)
-        guard hitPart > 0 else { return nil }
-        return ChatTabletopSearchMatchRestore(sessionKey: activeSessionKey, messageId: targetId, part: hitPart)
+        return nil
     }
 }
