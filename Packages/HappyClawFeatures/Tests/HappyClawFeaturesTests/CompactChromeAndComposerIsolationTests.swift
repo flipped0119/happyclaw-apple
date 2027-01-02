@@ -62,7 +62,8 @@ struct CompactChromeAndComposerIsolationTests {
         )
         #expect(controller.state.isCollapsed(for: compactInputs))
 
-        // Folded Duo outer display with a vertical system toolbar disables compact floating chrome.
+        // Folded Duo outer display with a vertical system toolbar keeps top-left capsule off
+        // while enabling the bottom-right minimalist floating glass cluster (FLP-553).
         let foldedDuoInputs = controller.inputs(
             preferenceEnabled: true,
             isCompactWidth: true,
@@ -71,8 +72,10 @@ struct CompactChromeAndComposerIsolationTests {
             hasVerticalSystemToolbar: true,
             isFocused: false
         )
+        #expect(!foldedDuoInputs.isTopChromeEligible)
         #expect(!foldedDuoInputs.isEligible)
-        #expect(!controller.isCollapsed(for: foldedDuoInputs))
+        #expect(foldedDuoInputs.isBottomFloatingEligible)
+        #expect(controller.isCollapsed(for: foldedDuoInputs))
 
         controller.expandAndFocus(now: t0)
         #expect(controller.state.manuallyExpanded)

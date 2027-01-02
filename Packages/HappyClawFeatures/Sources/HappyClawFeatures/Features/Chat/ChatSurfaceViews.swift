@@ -226,6 +226,7 @@ struct ChatBottomInsetDockView: View {
     #endif
     @Binding var isComposerFocused: Bool
     @Binding var composerHeight: CGFloat
+    @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
     @State private var hasBackgroundWorkCapsule = false
     #if canImport(UIKit)
     @State private var bottomSafeAreaInset: CGFloat = 0
@@ -356,7 +357,8 @@ struct ChatBottomInsetDockView: View {
                         }
                     )
                 }
-                .padding(.trailing, 14)
+                .padding(.leading, 14)
+                .padding(.trailing, HCDuoOuterLayoutPolicy.compactBottomClusterTrailingPadding(verticalToolbarEdge: toolbarVerticalEdge))
                 .padding(.top, 4)
                 .padding(.bottom, 8)
                 .transition(.scale(scale: 0.92).combined(with: .opacity))

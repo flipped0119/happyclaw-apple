@@ -198,28 +198,50 @@ public enum HCDuoAdaptiveLayoutPolicy: Equatable, Sendable {
     // MARK: - iPhone Duo Hinge & Book Posture
 
     /// How the session Inspector is presented inside the regular shell:
-    /// - Flat split view uses the trailing `.inspector` column.
-    /// - Book Posture presents the Inspector as a `.sheet` overlay so opening/closing it never
-    ///   flips `isBookPosture` or destroys/rebuilds `ChatFeatureView` (FLP-495).
+    /// - Wide regular windows (`>= 1100pt`, `protectsInspectorSpace == false`, iPad landscape / macOS)
+    ///   in flat split view use the trailing `.inspector` column.
+    /// - Book Posture AND all `< 1100pt` windows (`protectsInspectorSpace == true`, covering all
+    ///   unfolded/book iPhone Duo postures and narrow iPad splits) present the Inspector as an explicit
+    ///   `.sheet` overlay and never mount SwiftUI `.inspector(isPresented:)`, preventing spontaneous
+    ///   inspector popups during UIKit/Book reparenting (FLP-495 / FLP-553).
     public enum InspectorPresentationMode: Equatable, Sendable {
         case trailingColumn
         case sheetOverlay
     }
 
-    public static func regularInspectorPresentationMode(isBookPosture: Bool) -> InspectorPresentationMode {
-        isBookPosture ? .sheetOverlay : .trailingColumn
+    /// Standalone toolbar `ⓘ` inspector button is shown only on regular-width windows without a
+    /// vertical system toolbar (iPad / macOS / unfolded portrait), omitting it on iPhone Duo's
+    /// vertical edge toolbar and compact widths to prevent right-thumb mistaps while keeping the
+    /// `•••` More menu entry and `⌥⌘I` shortcut available everywhere (FLP-553).
+    public static func showsStandaloneInspectorToolbarButton(
+        hasActiveSession: Bool,
+        isRegularWidth: Bool,
+        hasVerticalSystemToolbar: Bool
+    ) -> Bool {
+        hasActiveSession && isRegularWidth && !hasVerticalSystemToolbar
     }
 
-    /// Book Posture presents the chat Inspector as a modal `.sheet` strictly while the Chat detail
-    /// section is active, so switching to Agents/Automations never leaks a chat Inspector sheet
-    /// over another section (and returning to Chat preserves the user's open Inspector preference).
+    public static func regularInspectorPresentationMode(
+        isBookPosture: Bool,
+        protectsInspectorSpace: Bool = false
+    ) -> InspectorPresentationMode {
+        (isBookPosture || protectsInspectorSpace) ? .sheetOverlay : .trailingColumn
+    }
+
+    /// Presents the chat Inspector as a modal `.sheet` strictly while the Chat detail section is
+    /// active and the presentation mode resolves to `.sheetOverlay` (Book Posture or `< 1100pt`),
+    /// so switching to Agents/Automations never leaks a chat Inspector sheet over another section.
     public static func showsBookInspectorSheet(
         isBookPosture: Bool,
+        protectsInspectorSpace: Bool = false,
         activeDetailSection: AppTab,
         inspectorPresented: Bool
     ) -> Bool {
         inspectorPresented
-            && regularInspectorPresentationMode(isBookPosture: isBookPosture) == .sheetOverlay
+            && regularInspectorPresentationMode(
+                isBookPosture: isBookPosture,
+                protectsInspectorSpace: protectsInspectorSpace
+            ) == .sheetOverlay
             && HCShellChromePolicy.section(for: activeDetailSection) == .chat
     }
 

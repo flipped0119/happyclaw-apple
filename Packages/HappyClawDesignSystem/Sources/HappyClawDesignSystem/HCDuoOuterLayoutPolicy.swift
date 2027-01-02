@@ -69,6 +69,15 @@ public enum HCDuoOuterLayoutPolicy {
         }
     }
 
+    /// Trailing inset for the compact bottom-right floating glass cluster (`ChatCompactBottomCluster`).
+    /// Adds subtle extra breathing room (`16pt`) next to folded iPhone Duo's trailing vertical system
+    /// toolbar so the circular orbs never crowd the system rail while keeping `14pt` on standard iPhones (FLP-553).
+    public static func compactBottomClusterTrailingPadding(
+        verticalToolbarEdge: HorizontalEdge?
+    ) -> CGFloat {
+        verticalToolbarEdge == .trailing ? 16 : 14
+    }
+
     /// Resolves balanced horizontal padding for a capped-width centered reading/composer column on
     /// regular-width windows with an asymmetric vertical system toolbar (notably iPhone Duo unfolded
     /// landscape `951×669`, where iOS 27's vertical system bar reserves ~84pt on one edge while the

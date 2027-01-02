@@ -110,15 +110,28 @@ public struct CompactFloatingChromeInputs: Equatable, Sendable {
         self.isVoiceDictationActive = isVoiceDictationActive
     }
 
-    /// Compact floating chrome is strictly limited to compact single-screen chat sessions
-    /// without a trailing/leading vertical system toolbar (e.g. folded iPhone Duo outer display).
-    public var isEligible: Bool {
+    /// Bottom-right minimalist floating glass cluster (`ChatCompactBottomCluster`) eligibility.
+    /// Active on all compact single-screen chat sessions, including folded iPhone Duo outer
+    /// displays with a vertical system toolbar (`hasVerticalSystemToolbar == true`), so the
+    /// composer collapses cleanly into the 2–3 orb glass bubble at rest (FLP-553).
+    public var isBottomFloatingEligible: Bool {
         preferenceEnabled
             && isCompactWidth
             && hasActiveSession
             && !isHostedSheet
             && !isSearchBarVisible
-            && !hasVerticalSystemToolbar
+    }
+
+    /// Top-left compact floating chrome (`ChatTopFloatingChromeBar`) eligibility.
+    /// Disabled when a vertical system toolbar is present (folded iPhone Duo outer display) so
+    /// the top-left capsule never duplicates Duo's system Back / More vertical rail.
+    public var isTopChromeEligible: Bool {
+        isBottomFloatingEligible && !hasVerticalSystemToolbar
+    }
+
+    /// Backward-compatible alias for full (top + bottom) compact floating chrome eligibility.
+    public var isEligible: Bool {
+        isTopChromeEligible
     }
 
     /// Any active composition, draft, attachment, reply quote, autocomplete menu, attach sheet,
@@ -167,7 +180,7 @@ public struct CompactFloatingChromeState: Equatable, Sendable {
     }
 
     public func mode(for inputs: CompactFloatingChromeInputs) -> ComposerMode {
-        guard inputs.isEligible else { return .expanded }
+        guard inputs.isBottomFloatingEligible else { return .expanded }
         if inputs.mustStayExpanded || manuallyExpanded { return .expanded }
         return .floatingPill
     }
@@ -206,7 +219,7 @@ public struct CompactFloatingChromeState: Equatable, Sendable {
         inputs: CompactFloatingChromeInputs,
         now: Date = .now
     ) -> Bool {
-        guard userDragging, inputs.isEligible, manuallyExpanded else { return false }
+        guard userDragging, inputs.isBottomFloatingEligible, manuallyExpanded else { return false }
         guard !inputs.hasDraft,
               !inputs.hasAttachments,
               !inputs.hasAutocompleteMenu,
@@ -235,7 +248,7 @@ public struct CompactFloatingChromeState: Equatable, Sendable {
         inputs: CompactFloatingChromeInputs,
         now: Date = .now
     ) -> Bool {
-        guard inputs.isEligible, manuallyExpanded else { return false }
+        guard inputs.isBottomFloatingEligible, manuallyExpanded else { return false }
         guard !inputs.mustStayExpanded else { return false }
         guard now.timeIntervalSince(lastExpandedAt) >= Self.expandGraceInterval else { return false }
         manuallyExpanded = false

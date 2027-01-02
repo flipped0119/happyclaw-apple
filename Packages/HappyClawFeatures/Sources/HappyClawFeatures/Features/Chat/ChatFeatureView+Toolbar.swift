@@ -42,13 +42,21 @@ extension ChatFeatureView {
         #endif
     }
 
+    private var showsStandaloneInspectorToolbarButton: Bool {
+        HCDuoAdaptiveLayoutPolicy.showsStandaloneInspectorToolbarButton(
+            hasActiveSession: scene.activeSessionKey != nil,
+            isRegularWidth: isRegularWidth,
+            hasVerticalSystemToolbar: toolbarVerticalEdge != nil
+        )
+    }
+
     /// Hoists `#available` out of `@ToolbarContentBuilder` to avoid Xcode 27.2 Release `-O`
     /// `ToolbarContentBuilder.buildLimitedAvailability` link failures (see `ChatTraceStyle.swift`).
     @ViewBuilder
     func applyingChatToolbar<V: View>(to view: V) -> some View {
         let minimizationPolicy = Self.toolbarMinimizationPolicy(
             isRegularWidth: isRegularWidth,
-            isCompactFloatingEligible: isCompactFloatingEligible
+            isCompactFloatingEligible: isCompactTopFloatingEligible
         )
         #if compiler(>=6.4)
         if #available(iOS 27.0, macOS 27.0, *) {
@@ -112,15 +120,16 @@ extension ChatFeatureView {
             .visibilityPriority(.automatic)
         }
 
-        // Inspector is also reachable from the More menu, so let it collapse first in narrow columns.
-        if scene.activeSessionKey != nil {
+        // Inspector is also reachable from the More menu & ⌥⌘I; omit standalone `ⓘ` on Duo's
+        // vertical edge toolbar and compact widths to prevent right-thumb mistaps (FLP-553).
+        if showsStandaloneInspectorToolbarButton {
             ToolbarItem(placement: .primaryAction) {
                 inspectorToolbarButton()
             }
             .visibilityPriority(.low)
         }
 
-        if scene.selectedWorkspace != nil || scene.activeSessionKey != nil {
+        if scene.selectedWorkspace != nil || showsStandaloneInspectorToolbarButton {
             ToolbarSpacer(.fixed, placement: .primaryAction)
         }
 
@@ -150,7 +159,7 @@ extension ChatFeatureView {
             if scene.selectedWorkspace != nil {
                 chatFilesToolbarButton
             }
-            if scene.activeSessionKey != nil {
+            if showsStandaloneInspectorToolbarButton {
                 inspectorToolbarButton()
             }
             chatMoreActionsToolbarMenu
@@ -176,7 +185,7 @@ extension ChatFeatureView {
             }
             // 检查器的一键入口：原来只能从「更多」菜单里点，菜单收起动画结束后才开始呈现，
             // 体感就是「点了没反应」。菜单里的入口保留。
-            if scene.activeSessionKey != nil {
+            if showsStandaloneInspectorToolbarButton {
                 inspectorToolbarButton()
             }
             chatMoreActionsToolbarMenu

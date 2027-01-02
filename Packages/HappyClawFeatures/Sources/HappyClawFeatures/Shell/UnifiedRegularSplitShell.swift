@@ -179,8 +179,13 @@ struct UnifiedRegularSplitShell: View {
     var body: some View {
         @Bindable var bindableScene = scene
         let policy = HCSectionKeepAlivePolicy(selected: activeDetailSection, previous: sectionHistory)
-        let showsBookInspectorSheet = HCDuoAdaptiveLayoutPolicy.showsBookInspectorSheet(
+        let inspectorPresentationMode = HCDuoAdaptiveLayoutPolicy.regularInspectorPresentationMode(
             isBookPosture: isBookPosture,
+            protectsInspectorSpace: layoutMetrics.protectsInspectorSpace
+        )
+        let showsInspectorSheet = HCDuoAdaptiveLayoutPolicy.showsBookInspectorSheet(
+            isBookPosture: isBookPosture,
+            protectsInspectorSpace: layoutMetrics.protectsInspectorSpace,
             activeDetailSection: activeDetailSection,
             inspectorPresented: scene.inspectorPresented
         )
@@ -265,14 +270,15 @@ struct UnifiedRegularSplitShell: View {
         .environment(\.chatRowUIState, scene.rowUIState)
         .trackSectionHistory(policy, history: $sectionHistory)
         .sheet(isPresented: Binding(
-            get: { showsBookInspectorSheet },
+            get: { showsInspectorSheet },
             set: { presented in
-                if isBookPosture && HCShellChromePolicy.section(for: activeDetailSection) == .chat {
+                if inspectorPresentationMode == .sheetOverlay
+                    && HCShellChromePolicy.section(for: activeDetailSection) == .chat {
                     scene.inspectorPresented = presented
                 }
             }
         )) {
-            SessionInspectorView()
+            SessionInspectorView(presentedAsSheet: true)
                 .hcMediumOrLargeSheetDetents()
                 .presentationDragIndicator(.visible)
                 .hcAdaptiveSheetFrame(minWidth: 420, idealWidth: 480, minHeight: 520, idealHeight: 680)
@@ -327,6 +333,9 @@ struct UnifiedRegularSplitShell: View {
             if !scene.chatDetailPath.isEmpty {
                 scene.chatDetailPath = []
             }
+            if scene.inspectorPresented {
+                scene.inspectorPresented = false
+            }
         }
         .onChange(of: scene.openChatDetailTrigger) { _, _ in
             if scene.settingsSheetPresented {
@@ -334,6 +343,9 @@ struct UnifiedRegularSplitShell: View {
             }
             if scene.chatInboxPresented {
                 scene.chatInboxPresented = false
+            }
+            if scene.inspectorPresented {
+                scene.inspectorPresented = false
             }
             // Picking a conversation dismisses the floating overlay drawer so the full-width chat canvas is clear.
             #if canImport(UIKit)
@@ -478,7 +490,8 @@ struct UnifiedRegularSplitShell: View {
     private func detailSectionView(for tab: AppTab) -> some View {
         @Bindable var bindableScene = scene
         let usesTrailingInspector = HCDuoAdaptiveLayoutPolicy.regularInspectorPresentationMode(
-            isBookPosture: isBookPosture
+            isBookPosture: isBookPosture,
+            protectsInspectorSpace: layoutMetrics.protectsInspectorSpace
         ) == .trailingColumn
         switch tab {
         case .chat, .workspaces, .platform:
@@ -498,23 +511,17 @@ struct UnifiedRegularSplitShell: View {
                         }
                     }
             }
-            .inspector(isPresented: Binding(
-                get: { usesTrailingInspector && scene.inspectorPresented },
-                set: { presented in
-                    if usesTrailingInspector {
-                        scene.inspectorPresented = presented
+            .modifier(RegularChatTrailingInspectorModifier(
+                usesTrailingInspector: usesTrailingInspector,
+                isPresented: Binding(
+                    get: { usesTrailingInspector && scene.inspectorPresented },
+                    set: { presented in
+                        if usesTrailingInspector {
+                            scene.inspectorPresented = presented
+                        }
                     }
-                }
-            )) {
-                if usesTrailingInspector && scene.inspectorPresented {
-                    SessionInspectorView()
-                        #if canImport(UIKit)
-                        .inspectorColumnWidth(300)
-                        #else
-                        .inspectorColumnWidth(min: 260, ideal: 300, max: 360)
-                        #endif
-                }
-            }
+                )
+            ))
         case .agents:
             AgentsFeatureView(embeddedInUnifiedSplit: true)
         case .automations:
@@ -666,6 +673,33 @@ struct UnifiedRegularSplitShell: View {
               scene.chatSplitVisibility != .detailOnly else { return }
         scene.hasConfiguredChatSplitVisibility = true
         scene.chatSplitVisibility = .detailOnly
+    }
+}
+
+/// Mounts SwiftUI `.inspector(isPresented:)` strictly on wide regular windows (`>= 1100pt`,
+/// `usesTrailingInspector == true`). On iPhone Duo and `< 1100pt` windows (`protectsInspectorSpace == true`)
+/// or Book Posture, `.inspector` is omitted entirely and `SessionInspectorView` is presented via an
+/// explicit `.sheet` at the shell root so UIKit/Book reparenting can never trigger spurious inspector popups (FLP-553).
+private struct RegularChatTrailingInspectorModifier: ViewModifier {
+    let usesTrailingInspector: Bool
+    @Binding var isPresented: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if usesTrailingInspector {
+            content.inspector(isPresented: $isPresented) {
+                if isPresented {
+                    SessionInspectorView()
+                        #if canImport(UIKit)
+                        .inspectorColumnWidth(300)
+                        #else
+                        .inspectorColumnWidth(min: 260, ideal: 300, max: 360)
+                        #endif
+                }
+            }
+        } else {
+            content
+        }
     }
 }
 

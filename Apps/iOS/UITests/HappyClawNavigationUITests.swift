@@ -75,10 +75,13 @@ final class HappyClawNavigationUITests: XCTestCase {
             toggleInspector()
             XCTAssertTrue(app.staticTexts["上下文窗口"].waitForExistence(timeout: 10), "第 \(round + 1) 次打开检查器失败")
             print("ui_inspector_open entry=\(viaMenu ? "menu" : "button") ms=\(Int(Date().timeIntervalSince(started) * 1000))")
-            if isPad {
+            let inspectorBar = app.navigationBars["会话详情"]
+            let inspectorClose = inspectorBar.buttons.element(boundBy: 0)
+            if inspectorClose.exists && inspectorClose.isHittable {
+                inspectorClose.tap()
+            } else if isPad {
                 toggleInspector()
             } else {
-                let inspectorBar = app.navigationBars["会话详情"]
                 XCTAssertTrue(inspectorBar.waitForExistence(timeout: 4))
                 inspectorBar.buttons.element(boundBy: 0).tap()
             }
