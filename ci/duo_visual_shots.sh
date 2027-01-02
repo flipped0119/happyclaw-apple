@@ -313,6 +313,16 @@ run_capture() {
   fi
 
   mkdir -p "$out_dir"
+  # Clear managed screenshot filenames from prior runs so stale Duo/iPad artifacts cannot masquerade
+  # as fresh evidence from the current run.
+  rm -f \
+    "$out_dir/01-duo-unfolded-drawer.png" \
+    "$out_dir/02-duo-folded-scrolled-translucent.png" \
+    "$out_dir/03-duo-full-load-compound.png" \
+    "$out_dir/01-ipad-landscape-drawer.png" \
+    "$out_dir/02-ipad-portrait-scrolled-translucent.png" \
+    "$out_dir/03-ipad-full-load-compound.png" \
+    "$out_dir/04-settings-sheet.png"
 
   local sim_name="hc-duo-visual-$$"
   CREATED_SIM_UDID="$("$XCRUN" simctl create "$sim_name" "$devicetype_id" "$runtime_id" | tr -d '[:space:]')"
@@ -552,11 +562,13 @@ EOF
   grep -qF "xcrun simctl shutdown 11111111-2222-3333-4444-555555555555" "$log"
   grep -qF "xcrun simctl delete 11111111-2222-3333-4444-555555555555" "$log"
 
-  # 6. Full mocked iPad fallback never writes 02-duo-folded-scrolled-translucent.png and warns explicitly
+  # 6. Full mocked iPad fallback purges stale Duo screenshots, never writes 02-duo-folded-scrolled-translucent.png, and warns explicitly
   : > "$log"
+  mkdir -p "$tmp/ipad-out"
+  printf 'STALE-DUO-PNG' > "$tmp/ipad-out/02-duo-folded-scrolled-translucent.png"
   out_err="$(STUB_LOG="$log" STUB_CATALOG="ipad" HC_DUO_VISUAL_ROOT="$repo" HC_DUO_XCRUN="$bin/xcrun" HC_DUO_DEV="$bin/dev" \
     bash "$SCRIPT_PATH" --out-dir "$tmp/ipad-out" 2>&1 >/dev/null)"
-  [ ! -e "$tmp/ipad-out/02-duo-folded-scrolled-translucent.png" ] || { echo "SELF-TEST FAIL: iPad fallback must not write 02-duo-folded-scrolled-translucent.png" >&2; exit 1; }
+  [ ! -e "$tmp/ipad-out/02-duo-folded-scrolled-translucent.png" ] || { echo "SELF-TEST FAIL: iPad fallback must purge stale 02-duo-folded-scrolled-translucent.png" >&2; exit 1; }
   [ -s "$tmp/ipad-out/02-ipad-portrait-scrolled-translucent.png" ] || { echo "SELF-TEST FAIL: missing 02-ipad-portrait-scrolled-translucent.png" >&2; exit 1; }
   grep -qF "02-duo-folded-scrolled-translucent.png was NOT produced" <<< "$out_err"
 

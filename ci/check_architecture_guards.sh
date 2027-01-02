@@ -704,6 +704,16 @@ EOF
   assert_fail "UIKit UISplitViewController instantiation exceeds baseline" "metric uikit_navigation_split_views = 1, baseline 0"
 
   cat > "$ds_probe" <<'EOF'
+import UIKit
+func makeInferredSplits() -> UISplitViewController {
+    let first: UISplitViewController = .init(style: .doubleColumn)
+    _ = first
+    return .init(style: .doubleColumn)
+}
+EOF
+  assert_fail "type-inferred UISplitViewController .init( exceeds baseline" "metric uikit_navigation_split_views = 2, baseline 0"
+
+  cat > "$ds_probe" <<'EOF'
 import SwiftUI
 final class CustomSplit: UISplitViewController {}
 EOF
@@ -772,6 +782,24 @@ struct FakeGlass1: View {
 }
 EOF
   assert_fail "plain buttonStyle followed by hcLiquidGlass exceeds baseline" "metric plain_button_liquid_glass = 1, baseline 0"
+
+  cat > "$ds_probe" <<'EOF'
+import SwiftUI
+struct FakeGlassQualifiedPlainStyle: View {
+    var body: some View {
+        Button("A") {}
+            .buttonStyle(SwiftUI.PlainButtonStyle())
+            .hcLiquidGlass(in: Capsule(), interactive: true)
+        Button("B") {}
+            .buttonStyle(PlainButtonStyle.init())
+            .hcLiquidGlass(in: Capsule(), interactive: true)
+        Button("C") {}
+            .buttonStyle(SwiftUI.PlainButtonStyle.plain)
+            .hcLiquidGlass(in: Capsule(), interactive: true)
+    }
+}
+EOF
+  assert_fail "qualified and explicit PlainButtonStyle forms with hcLiquidGlass exceed baseline" "metric plain_button_liquid_glass = 3, baseline 0"
 
   cat > "$ds_probe" <<'EOF'
 import SwiftUI
@@ -1045,6 +1073,18 @@ struct MultiArgAndRowBgColor: View {
 }
 EOF
   assert_fail "multiline, ternary, and multi-arg foregroundStyle/tint/listRowBackground hardcoded colors exceed baseline" "metric feature_hardcoded_palette_colors = 5, baseline 0"
+  rm -f "$ds_probe"
+
+  cat > "$ds_probe" <<'EOF'
+import SwiftUI
+struct NestedModifierColorDedup: View {
+    var body: some View {
+        Text("badge")
+            .background(Circle().fill(.red))
+    }
+}
+EOF
+  assert_fail "nested color modifiers deduplicate the same shorthand color position" "metric feature_hardcoded_palette_colors = 1, baseline 0"
   rm -f "$ds_probe"
 
   cat > "$ds_probe" <<'EOF'

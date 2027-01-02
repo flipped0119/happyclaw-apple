@@ -92,14 +92,24 @@ PP_COND_TOKEN = re.compile(
 )
 UIKIT_SPLIT_INST = re.compile(
     r"(?:\b(struct|class|actor|enum|protocol|typealias|extension)\s+)?"
-    r"(?<![.\w])(?:(?:SwiftUI\s*\.\s*)?NavigationSplitView\s*(?:<[^>\n]+>\s*)?(?:\.\s*init\s*)?[({]"
-    r"|(?:UIKit\s*\.\s*)?UISplitViewController\s*(?:\.\s*init\s*)?\()"
+    r"(?<![.\w])(?:(?:SwiftUI\s*\.\s*)?NavigationSplitView\s*(?:<[^>\n]+>\s*)?(?:\.\s*self\s*)?(?:\.\s*init\s*)?[({]"
+    r"|(?:UIKit\s*\.\s*)?UISplitViewController(?:\s*\.\s*self)?\s*(?:\.\s*init\s*)?\()"
 )
+UIKIT_SPLIT_INFERRED_ASSIGN = re.compile(
+    r":\s*(?:(?:UIKit\s*\.\s*)?UISplitViewController|(?:SwiftUI\s*\.\s*)?NavigationSplitView(?:\s*<[^>\n]+>)?)\b[^=\n]*=\s*(\.\s*init\s*\()"
+)
+UIKIT_SPLIT_INFERRED_BODY = re.compile(
+    r"(?:->|\bvar\s+[A-Za-z_]\w*\s*:)\s*(?:(?:UIKit\s*\.\s*)?UISplitViewController|(?:SwiftUI\s*\.\s*)?NavigationSplitView(?:\s*<[^>\n]+>)?)\b[^{;\n=]*\{"
+)
+UIKIT_SPLIT_DOT_INIT = re.compile(r"(?:^|\breturn\s+|^\s*)(\.\s*init\s*\()", re.M)
 UIKIT_SPLIT_SUBCLASS = re.compile(
-    r"\bclass\s+[A-Za-z_]\w*(?:\s*<[^>\n]+>)?\s*:\s*[^{;\n]*\bUISplitViewController\b"
+    r"\bclass\s+[A-Za-z_]\w*(?:\s*<[^>\n]+>)?\s*:\s*[^{;\n]*\b(?:UIKit\s*\.\s*)?UISplitViewController\b"
 )
 PLAIN_BUTTON_STYLE = re.compile(
-    r"\.\s*buttonStyle\s*\(\s*(?:\.\s*plain\b|PlainButtonStyle\s*\(\s*\))\s*\)"
+    r"\.\s*buttonStyle\s*\(\s*(?:"
+    r"\.\s*plain\b|"
+    r"(?:SwiftUI\s*\.\s*)?PlainButtonStyle(?:\s*\.\s*(?:plain\b|init\s*\(\s*\))|\s*\(\s*\))"
+    r")\s*\)"
 )
 HC_LIQUID_GLASS_CALL = re.compile(r"\.\s*hcLiquidGlass\s*\(")
 BUTTON_OR_MENU = re.compile(r"(?<![.\w])(?:SwiftUI\s*\.\s*)?(Button|Menu)\b")
@@ -107,7 +117,10 @@ BUTTON_STYLE_DECL = re.compile(
     r"\b(?:struct|class|enum|extension)\s+[A-Za-z_]\w*(?:\s*<[^>{}\n]+>)?\s*:\s*[^{;]*\b(?:Primitive)?ButtonStyle\b[^{;]*\{"
 )
 RECURSIVE_GLASS_BUTTON_STYLE = re.compile(
-    r"\.\s*buttonStyle\s*\(\s*(?:\.\s*glass(?:Prominent)?\b|(?:Glass|GlassProminent)ButtonStyle\s*\()"
+    r"\.\s*buttonStyle\s*\(\s*(?:"
+    r"\.\s*glass(?:Prominent)?\b|"
+    r"(?:SwiftUI\s*\.\s*)?(?:Glass|GlassProminent)ButtonStyle(?:\s*\.\s*(?:glass(?:Prominent)?\b|init\s*\()|\s*\()"
+    r")"
 )
 BLUR_RADIUS = re.compile(r"\.\s*blur\s*\(\s*radius\s*:")
 RAW_SHADOW = re.compile(r"\.\s*shadow\s*\(")
@@ -285,8 +298,16 @@ def count_uikit_split_views(name, path, code):
         return 0
     active = uikit_active_code(code)
     inst = sum(1 for m in UIKIT_SPLIT_INST.finditer(active) if not m.group(1))
+    inferred_positions = {m.start(1) for m in UIKIT_SPLIT_INFERRED_ASSIGN.finditer(active)}
+    for bm in UIKIT_SPLIT_INFERRED_BODY.finditer(active):
+        closed = _skip_balanced(active, bm.end() - 1, "{", "}")
+        if closed is None:
+            continue
+        body = active[bm.end():closed - 1]
+        for dm in UIKIT_SPLIT_DOT_INIT.finditer(body):
+            inferred_positions.add(bm.end() + dm.start(1))
     sub = sum(1 for _ in UIKIT_SPLIT_SUBCLASS.finditer(active))
-    return inst + sub
+    return inst + len(inferred_positions) + sub
 
 
 def _skip_ws_and_pp(code, pos, pp_depth=0):
@@ -496,14 +517,16 @@ def count_plain_button_liquid_glass(code):
 
 
 def count_hardcoded_palette_colors(code):
-    count = len(EXPLICIT_PALETTE_COLOR.findall(code))
+    positions = {m.start() for m in EXPLICIT_PALETTE_COLOR.finditer(code)}
     for mm in COLOR_BEARING_MODIFIER.finditer(code):
         close = _skip_balanced(code, mm.end() - 1, "(", ")")
         if close is None:
             continue
         args = code[mm.end():close - 1]
-        count += len(SHORTHAND_PALETTE_COLOR.findall(args))
-    return count
+        for sm in SHORTHAND_PALETTE_COLOR.finditer(args):
+            dot_offset = sm.group(0).rfind(".")
+            positions.add(mm.end() + sm.start() + dot_offset)
+    return len(positions)
 
 
 def block_end(code, declaration, path):
