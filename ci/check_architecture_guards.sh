@@ -705,13 +705,25 @@ EOF
 
   cat > "$ds_probe" <<'EOF'
 import UIKit
-func makeInferredSplits() -> UISplitViewController {
+func makeInferredSplits(flag: Bool) -> UISplitViewController {
     let first: UISplitViewController = .init(style: .doubleColumn)
-    _ = first
-    return .init(style: .doubleColumn)
+    let unrelatedClosure: () -> Int = { return .init() }
+    _ = (first, unrelatedClosure)
+    if flag {
+        return .init(style: .doubleColumn)
+    }
+    return .init(style: .tripleColumn)
+}
+func safeSplitMemberAndDefaultParam(
+    split: UISplitViewController,
+    mode: UISplitViewController.DisplayMode = .init(rawValue: 0)!,
+    extra: Int = .init()
+) {
+    let localMode: UISplitViewController.DisplayMode = .init(rawValue: 0)!
+    _ = (split, mode, extra, localMode)
 }
 EOF
-  assert_fail "type-inferred UISplitViewController .init( exceeds baseline" "metric uikit_navigation_split_views = 2, baseline 0"
+  assert_fail "type-inferred UISplitViewController .init( matches only real SplitView inits" "metric uikit_navigation_split_views = 3, baseline 0"
 
   cat > "$ds_probe" <<'EOF'
 import SwiftUI
@@ -900,6 +912,23 @@ EOF
 
   cat > "$ds_probe" <<'EOF'
 import SwiftUI
+struct FakeGlassExplicitInit: View {
+    var body: some View {
+        Button.init(action: {}, label: {
+            Text("Go").hcLiquidGlass(in: Capsule(), interactive: true)
+        })
+        .buttonStyle(.plain)
+        SwiftUI.Menu.init(content: { Text("Item") }) {
+            Text("More").hcLiquidGlass(in: Capsule(), interactive: true)
+        }
+        .buttonStyle(.plain)
+    }
+}
+EOF
+  assert_fail "explicit Button.init / Menu.init label hcLiquidGlass with plain buttonStyle exceeds baseline" "metric plain_button_liquid_glass = 2, baseline 0"
+
+  cat > "$ds_probe" <<'EOF'
+import SwiftUI
 struct FakeGlassSamePlatformLabel: View {
     var body: some View {
         Button { } label: {
@@ -1081,10 +1110,11 @@ struct NestedModifierColorDedup: View {
     var body: some View {
         Text("badge")
             .background(Circle().fill(.red))
+            .foregroundStyle(LinearGradient(colors: [.orange, .green], startPoint: .top, endPoint: .bottom))
     }
 }
 EOF
-  assert_fail "nested color modifiers deduplicate the same shorthand color position" "metric feature_hardcoded_palette_colors = 1, baseline 0"
+  assert_fail "nested color modifiers deduplicate and array-first hardcoded colors are counted" "metric feature_hardcoded_palette_colors = 3, baseline 0"
   rm -f "$ds_probe"
 
   cat > "$ds_probe" <<'EOF'

@@ -96,12 +96,12 @@ UIKIT_SPLIT_INST = re.compile(
     r"|(?:UIKit\s*\.\s*)?UISplitViewController(?:\s*\.\s*self)?\s*(?:\.\s*init\s*)?\()"
 )
 UIKIT_SPLIT_INFERRED_ASSIGN = re.compile(
-    r":\s*(?:(?:UIKit\s*\.\s*)?UISplitViewController|(?:SwiftUI\s*\.\s*)?NavigationSplitView(?:\s*<[^>\n]+>)?)\b[^=\n]*=\s*(\.\s*init\s*\()"
+    r":\s*(?:(?:UIKit\s*\.\s*)?UISplitViewController|(?:SwiftUI\s*\.\s*)?NavigationSplitView(?:\s*<[^>\n]+>)?)(?!\s*\.)\s*[?!]?\s*=\s*(\.\s*init\s*\()"
 )
 UIKIT_SPLIT_INFERRED_BODY = re.compile(
-    r"(?:->|\bvar\s+[A-Za-z_]\w*\s*:)\s*(?:(?:UIKit\s*\.\s*)?UISplitViewController|(?:SwiftUI\s*\.\s*)?NavigationSplitView(?:\s*<[^>\n]+>)?)\b[^{;\n=]*\{"
+    r"(?:->|\bvar\s+[A-Za-z_]\w*\s*:)\s*(?:(?:UIKit\s*\.\s*)?UISplitViewController|(?:SwiftUI\s*\.\s*)?NavigationSplitView(?:\s*<[^>\n]+>)?)(?!\s*\.)\s*[?!]?\s*(?:async\s+)?(?:throws\s+)?\{"
 )
-UIKIT_SPLIT_DOT_INIT = re.compile(r"(?:^|\breturn\s+|^\s*)(\.\s*init\s*\()", re.M)
+UIKIT_SPLIT_DOT_INIT = re.compile(r"(?:\breturn\s+|(?:^|\n)\s*)(\.\s*init\s*\()")
 UIKIT_SPLIT_SUBCLASS = re.compile(
     r"\bclass\s+[A-Za-z_]\w*(?:\s*<[^>\n]+>)?\s*:\s*[^{;\n]*\b(?:UIKit\s*\.\s*)?UISplitViewController\b"
 )
@@ -131,7 +131,7 @@ EXPLICIT_PALETTE_COLOR = re.compile(
 COLOR_BEARING_MODIFIER = re.compile(
     r"\.\s*(?:foregroundStyle|foregroundColor|tint|background|fill|stroke|strokeBorder|listRowBackground)\s*\("
 )
-SHORTHAND_PALETTE_COLOR = re.compile(rf"(?:^|[,(:?])\s*\.\s*{HARDCODED_COLORS}\b")
+SHORTHAND_PALETTE_COLOR = re.compile(rf"(?:^|[,(:?\[])\s*\.\s*{HARDCODED_COLORS}\b")
 
 
 def _eval_platform_atom(atom, target):
@@ -291,6 +291,32 @@ def uikit_active_code(code):
     return "\n".join(line if table[i][0] else "" for i, line in enumerate(lines))
 
 
+def _strip_nested_non_control_flow_blocks(body):
+    """Replace nested func/type/closure `{ ... }` blocks with spaces while keeping control-flow blocks."""
+    out = list(body)
+    pos = 0
+    n = len(body)
+    while pos < n:
+        idx = body.find("{", pos)
+        if idx == -1:
+            break
+        line_start = body.rfind("\n", 0, idx) + 1
+        prefix = body[line_start:idx].rstrip()
+        if re.search(r"\b(?:if|else|guard|switch|do|catch|for|while|repeat|defer)\b", prefix) and not re.search(
+            r"\b(?:func|class|struct|enum|actor|init)\b|->|=", prefix
+        ):
+            pos = idx + 1
+            continue
+        closed = _skip_balanced(body, idx, "{", "}")
+        if closed is None:
+            break
+        for i in range(idx, closed):
+            if out[i] != "\n":
+                out[i] = " "
+        pos = closed
+    return "".join(out)
+
+
 def count_uikit_split_views(name, path, code):
     if name.startswith("Apps/macOS/") or path.name.startswith("Mac"):
         return 0
@@ -303,7 +329,7 @@ def count_uikit_split_views(name, path, code):
         closed = _skip_balanced(active, bm.end() - 1, "{", "}")
         if closed is None:
             continue
-        body = active[bm.end():closed - 1]
+        body = _strip_nested_non_control_flow_blocks(active[bm.end():closed - 1])
         for dm in UIKIT_SPLIT_DOT_INIT.finditer(body):
             inferred_positions.add(bm.end() + dm.start(1))
     sub = sum(1 for _ in UIKIT_SPLIT_SUBCLASS.finditer(active))
@@ -454,6 +480,13 @@ def count_plain_button_liquid_glass(code):
     # 1c. Button / Menu wrapping .hcLiquidGlass inside its label (trailing or parenthesized) + .buttonStyle(.plain)
     for m in BUTTON_OR_MENU.finditer(code):
         pos, _ = _skip_ws_and_pp(code, m.end())
+        if pos < len(code) and code[pos] == "<":
+            closed_gen = _skip_balanced(code, pos, "<", ">")
+            if closed_gen is not None:
+                pos, _ = _skip_ws_and_pp(code, closed_gen)
+        init_m = re.match(r"\.\s*init\b", code[pos:])
+        if init_m:
+            pos, _ = _skip_ws_and_pp(code, pos + init_m.end())
         paren_start = paren_end = None
         if pos < len(code) and code[pos] == "(":
             closed = _skip_balanced(code, pos, "(", ")")
