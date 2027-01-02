@@ -82,12 +82,14 @@ struct SidebarOnDemandSearchBar: View {
     }
 }
 
-/// Pure layout metrics for the floating drawer's minimalist top header row (FLP-533).
+/// Pure layout metrics for the floating drawer's minimalist top header row (FLP-533 / FLP-561).
 enum HCSidebarHeaderMetrics {
     static let controlTargetSize: CGFloat = 44
     static let itemSpacing: CGFloat = 6
     static let outerLeadingInset: CGFloat = 6
     static let outerTrailingInset: CGFloat = 6
+    static let topPadding: CGFloat = 4
+    static let bottomPadding: CGFloat = 2
 }
 
 /// Pure presentation rules for the expanded sidebar bottom dual glass capsules (FLP-533):
@@ -218,8 +220,8 @@ struct SidebarMinimalHeaderRow<ScopeTitle: View>: View {
         }
         .padding(.leading, collapseSidebarAction != nil ? HCSidebarHeaderMetrics.outerLeadingInset : leadingInset)
         .padding(.trailing, HCSidebarHeaderMetrics.outerTrailingInset)
-        .padding(.top, 4)
-        .padding(.bottom, 2)
+        .padding(.top, HCSidebarHeaderMetrics.topPadding)
+        .padding(.bottom, HCSidebarHeaderMetrics.bottomPadding)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 }

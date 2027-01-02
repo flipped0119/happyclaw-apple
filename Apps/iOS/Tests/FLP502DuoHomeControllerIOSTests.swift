@@ -1,12 +1,19 @@
 #if canImport(UIKit)
 import CoreGraphics
 import Foundation
+import HappyClawCore
+import HappyClawKit
 import QuartzCore
 import SwiftUI
 import Testing
 import UIKit
-import HappyClawCore
 @testable import HappyClawFeatures
+
+private final class FLP561StubCredentialStore: CredentialStoring, @unchecked Sendable {
+    func save(_ credentials: ServerCredentials) throws {}
+    func load() -> ServerCredentials? { nil }
+    func clear() {}
+}
 
 /// Deterministic symmetric 50/50 split test arrangement controller matching `UIArrangementViewController(.split)`
 /// geometry in headless simulator windows (where the simulator does not expose a physical hinge crease).
@@ -562,6 +569,202 @@ struct FLP502DuoHomeControllerIOSTests {
         #expect(!skipped)
         #expect(!coordinator.hasActiveSnapshot)
         #expect(createdSnapshots.count == 3)
+    }
+
+    @Test("FLP-561: Hidden navigation bar in floating drawer preserves left-edge interactive pop gesture and restores delegate cleanly")
+    func primaryInteractivePopGestureSurvivesHiddenNavigationBarAndRestoresDelegate() throws {
+        let scene = try activeWindowScene()
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 951, height: 669)
+
+        let controller = HCDuoHomeController(
+            primary: AnyView(Text("Sidebar")),
+            secondary: AnyView(Text("Chat")),
+            configuration: HCDuoHomeController.Configuration(
+                isBookPosture: false,
+                isSidebarCollapsed: false,
+                isRegularWidthOverride: true
+            ),
+            installsSystemHingeInteraction: false
+        )
+        window.rootViewController = controller
+        window.isHidden = false
+        window.layoutIfNeeded()
+        defer {
+            window.rootViewController = nil
+            window.isHidden = true
+        }
+
+        // 1. HCDuoHomeController.primaryNav keeps its nav bar hidden while gating interactive pop on stack depth > 1.
+        #expect(controller.primaryNav.isNavigationBarHidden)
+        let primaryPop = try #require(controller.primaryNav.interactivePopGestureRecognizer)
+        let primaryPopDelegate = try #require(primaryPop.delegate)
+        #expect(primaryPopDelegate is HCNavigationInteractivePopDelegate)
+        #expect(primaryPop.isEnabled)
+        #expect(controller.primaryCanGoBack() == false)
+        #expect(primaryPopDelegate.gestureRecognizerShouldBegin?(primaryPop) == false)
+        #expect(controller.isPrimaryInteractivePopGesture(primaryPop) == true)
+
+        let pushedOnPrimary = UIViewController()
+        controller.primaryNav.pushViewController(pushedOnPrimary, animated: false)
+        #expect(controller.primaryCanGoBack() == true)
+        #expect(primaryPopDelegate.gestureRecognizerShouldBegin?(primaryPop) == true)
+        _ = controller.primaryNav.popToRootViewController(animated: false)
+        #expect(controller.primaryCanGoBack() == false)
+        #expect(primaryPopDelegate.gestureRecognizerShouldBegin?(primaryPop) == false)
+
+        // 2. HCInteractivePopBridgeViewController enables swipe-back on an inner NavigationStack UINavigationController
+        //    with hidden navigation bar (including initially disabled recognizers), and restores BOTH delegates
+        //    and original `isEnabled` states cleanly on pop.
+        let innerRoot = UIViewController()
+        let innerNav = UINavigationController(rootViewController: innerRoot)
+        innerNav.setNavigationBarHidden(true, animated: false)
+        innerNav.loadViewIfNeeded()
+        let innerPop = try #require(innerNav.interactivePopGestureRecognizer)
+        let originalEdgeDelegate = innerPop.delegate
+        innerPop.isEnabled = false
+        var originalContentDelegate: (any UIGestureRecognizerDelegate)?
+        var innerContentPop: UIGestureRecognizer?
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), let contentPop = innerNav.interactiveContentPopGestureRecognizer {
+            innerContentPop = contentPop
+            originalContentDelegate = contentPop.delegate
+            contentPop.isEnabled = false
+        }
+        #endif
+
+        let destination = UIViewController()
+        let bridge = HCInteractivePopBridgeViewController()
+        destination.addChild(bridge)
+        destination.view.addSubview(bridge.view)
+        bridge.didMove(toParent: destination)
+        innerNav.pushViewController(destination, animated: false)
+        bridge.installIfNeeded()
+
+        #expect(innerPop.isEnabled == true)
+        #expect(innerPop.delegate is HCNavigationInteractivePopDelegate)
+        #expect(innerPop.delegate?.gestureRecognizerShouldBegin?(innerPop) == true)
+        if let innerContentPop {
+            #expect(innerContentPop.isEnabled == true)
+            #expect(innerContentPop.delegate is HCNavigationInteractivePopDelegate)
+        }
+
+        bridge.willMove(toParent: nil)
+        bridge.view.removeFromSuperview()
+        bridge.removeFromParent()
+        #expect(innerPop.delegate === originalEdgeDelegate)
+        #expect(innerPop.isEnabled == false)
+        if let innerContentPop {
+            #expect(innerContentPop.delegate === originalContentDelegate)
+            #expect(innerContentPop.isEnabled == false)
+        }
+    }
+
+    @Test("FLP-561: Hosted WorkspaceScopeSwitcherView keeps UINavigationController bar hidden when embedded in drawer and visible in standalone sheet")
+    func embeddedWorkspaceSwitcherKeepsNavigationBarHiddenWhileSheetShowsBar() throws {
+        func findNavigationController(in root: UIViewController) -> UINavigationController? {
+            var stack: [UIViewController] = [root]
+            while let next = stack.popLast() {
+                if let nav = next as? UINavigationController {
+                    return nav
+                }
+                stack.append(contentsOf: next.children)
+            }
+            return nil
+        }
+
+        let scene = try activeWindowScene()
+        let suiteName = "io.happyclaw.flp561.nav-visibility.\(UUID().uuidString)"
+        let defaults = try #require(TestDefaults.suite(named: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let environment = AppEnvironment(
+            keychain: FLP561StubCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            autoRestore: false,
+            enableWebSocket: false,
+            registerAsActive: false,
+            wireSystemServices: false
+        )
+        let store = environment.enterDemoSession().store
+        let sceneSession = environment.makeSceneSession(isMainWindow: true)
+        let feed = SessionFeedModel(store: store, sceneSession: sceneSession, promotePinned: true)
+        let sidebar = WorkspaceSidebarProjection(
+            store: store,
+            account: sceneSession.accountSession,
+            mode: .all,
+            query: "",
+            manualOpen: false
+        )
+
+        // 1. Embedded in drawer NavigationStack: navigation bar must remain hidden.
+        let embeddedWindow = UIWindow(windowScene: scene)
+        embeddedWindow.frame = CGRect(x: 0, y: 0, width: 316, height: 640)
+        embeddedWindow.rootViewController = UIHostingController(
+            rootView: NavigationStack {
+                WorkspaceScopeSwitcherView(
+                    store: store,
+                    account: sceneSession.accountSession,
+                    feed: feed,
+                    scope: .all,
+                    extraActions: [],
+                    sidebar: sidebar,
+                    embeddedInNavigationStack: true,
+                    choose: { _ in }
+                )
+            }
+            .environment(environment)
+            .environment(store)
+            .environment(sceneSession)
+        )
+        embeddedWindow.isHidden = false
+        embeddedWindow.makeKeyAndVisible()
+        embeddedWindow.layoutIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        embeddedWindow.layoutIfNeeded()
+        defer {
+            embeddedWindow.rootViewController = nil
+            embeddedWindow.isHidden = true
+        }
+        let embeddedNav = try #require(
+            embeddedWindow.rootViewController.flatMap { findNavigationController(in: $0) },
+            "Embedded NavigationStack should host a UINavigationController"
+        )
+        #expect(embeddedNav.isNavigationBarHidden == true)
+
+        // 2. Standalone sheet: owns its own NavigationStack with visible navigation bar.
+        let sheetWindow = UIWindow(windowScene: scene)
+        sheetWindow.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
+        sheetWindow.rootViewController = UIHostingController(
+            rootView: WorkspaceScopeSwitcherView(
+                store: store,
+                account: sceneSession.accountSession,
+                feed: feed,
+                scope: .all,
+                extraActions: [],
+                sidebar: sidebar,
+                embeddedInNavigationStack: false,
+                choose: { _ in }
+            )
+            .environment(environment)
+            .environment(store)
+            .environment(sceneSession)
+        )
+        sheetWindow.isHidden = false
+        sheetWindow.makeKeyAndVisible()
+        sheetWindow.layoutIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        sheetWindow.layoutIfNeeded()
+        defer {
+            sheetWindow.rootViewController = nil
+            sheetWindow.isHidden = true
+        }
+        let sheetNav = try #require(
+            sheetWindow.rootViewController.flatMap { findNavigationController(in: $0) },
+            "Standalone WorkspaceScopeSwitcherView should host a UINavigationController"
+        )
+        #expect(sheetNav.isNavigationBarHidden == false)
     }
 }
 #endif

@@ -71,14 +71,19 @@ struct WorkspaceScopeSwitcherView: View {
     var body: some View {
         Group {
             if embeddedInNavigationStack {
-                configuredScopeContent
+                embeddedScopeContent
                     #if canImport(UIKit)
-                    .toolbarVisibility(.visible, for: .navigationBar)
+                    .toolbarVisibility(surfacePolicy.navigationBarVisibility, for: .navigationBar)
                     .containerBackground(Color.clear, for: .navigation)
+                    .background {
+                        if surfacePolicy.preservesInteractivePopGesture {
+                            HCNavigationInteractivePopEnabler()
+                        }
+                    }
                     #endif
             } else {
                 NavigationStack {
-                    configuredScopeContent
+                    standaloneSheetContent
                 }
             }
         }
@@ -86,36 +91,30 @@ struct WorkspaceScopeSwitcherView: View {
         .accessibilityIdentifier("chat-list-scope-switcher")
     }
 
-    private var configuredScopeContent: some View {
+    private var embeddedScopeContent: some View {
+        scopeContent
+    }
+
+    private var standaloneSheetContent: some View {
         scopeContent
             .navigationTitle(surfacePolicy.navigationTitle)
             #if canImport(UIKit)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                if embeddedInNavigationStack {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button("新建工作区", systemImage: surfacePolicy.newWorkspaceSymbolName) {
-                            choose(.toolbar(.newWorkspace))
-                        }
-                        .labelStyle(.iconOnly)
-                        .accessibilityIdentifier("chat-list-scope-new-workspace")
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("新建工作区", systemImage: surfacePolicy.newWorkspaceSymbolName) {
+                        choose(.toolbar(.newWorkspace))
                     }
-                } else {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("新建工作区", systemImage: surfacePolicy.newWorkspaceSymbolName) {
-                            choose(.toolbar(.newWorkspace))
-                        }
-                        .labelStyle(.iconOnly)
-                        .accessibilityIdentifier("chat-list-scope-new-workspace")
-                    }
-                    HCSheetClose(
-                        id: "chat-list-scope-done",
-                        doneOnMac: true,
-                        placement: .confirmationAction
-                    ) {
-                        dismiss()
-                    }
+                    .labelStyle(.iconOnly)
+                    .accessibilityIdentifier("chat-list-scope-new-workspace")
+                }
+                HCSheetClose(
+                    id: "chat-list-scope-done",
+                    doneOnMac: true,
+                    placement: .confirmationAction
+                ) {
+                    dismiss()
                 }
             }
     }
@@ -342,12 +341,25 @@ struct WorkspaceScopeSwitcherView: View {
         .task { await store.loadAllSessionPages() }
 
         #if canImport(UIKit)
-        if surfacePolicy.usesPlainTranslucentListStyle {
+        if surfacePolicy.usesInlineHeaderAndSearchBar {
             baseList
                 .listStyle(.plain)
                 .listSectionSpacing(0)
                 .contentMargins(.top, 4, for: .scrollContent)
                 .contentMargins(.bottom, 16, for: .scrollContent)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    WorkspaceScopeInlineHeaderAndSearch(
+                        title: surfacePolicy.navigationTitle,
+                        newWorkspaceSymbolName: surfacePolicy.newWorkspaceSymbolName,
+                        query: $query,
+                        onBack: { dismiss() },
+                        onNewWorkspace: { choose(.toolbar(.newWorkspace)) }
+                    )
+                }
+        } else if surfacePolicy.usesNativeNavigationBarSearchable {
+            baseList
+                .listStyle(.insetGrouped)
+                .listSectionSpacing(14)
                 .searchable(
                     text: $query,
                     placement: .navigationBarDrawer(displayMode: .automatic),
@@ -357,16 +369,28 @@ struct WorkspaceScopeSwitcherView: View {
             baseList
                 .listStyle(.insetGrouped)
                 .listSectionSpacing(14)
-                .searchable(
-                    text: $query,
-                    placement: .navigationBarDrawer(displayMode: .automatic),
-                    prompt: "搜索工作区"
-                )
         }
         #else
-        baseList
-            .listStyle(.inset)
-            .searchable(text: $query, prompt: "搜索工作区")
+        if surfacePolicy.usesInlineHeaderAndSearchBar {
+            baseList
+                .listStyle(.plain)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    WorkspaceScopeInlineHeaderAndSearch(
+                        title: surfacePolicy.navigationTitle,
+                        newWorkspaceSymbolName: surfacePolicy.newWorkspaceSymbolName,
+                        query: $query,
+                        onBack: { dismiss() },
+                        onNewWorkspace: { choose(.toolbar(.newWorkspace)) }
+                    )
+                }
+        } else if surfacePolicy.usesNativeNavigationBarSearchable {
+            baseList
+                .listStyle(.inset)
+                .searchable(text: $query, prompt: "搜索工作区")
+        } else {
+            baseList
+                .listStyle(.inset)
+        }
         #endif
     }
 
