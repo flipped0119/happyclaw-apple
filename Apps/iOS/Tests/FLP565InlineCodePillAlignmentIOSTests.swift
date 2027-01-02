@@ -14,7 +14,7 @@ struct FLP565InlineCodePillAlignmentIOSTests {
 
     - 收据月报导出页 `ReceiptMonthlyPDFExportSheet` 改为按需分页生成，避免长账单在窄屏折叠外屏触发内存峰值，并同步补齐 `#469` 的 PDF 文件名净化与空态兜底。
     - 账单解析管线 `UtilityStructuredExtractor` 与推荐同步策略 `PicksSyncDestinationPolicy` 统一走单趟线性解析，修复中英混排多行标识符在 `#475`、`#476`、`#477` 回归场景下出现的行高累加偏差。
-    - 列表缩进与软换行段落保留 `HCNativeInlineCodeLayout` 单引擎测量与绘制，点击 [查看验证记录](https://example.com/flp-565) 可直接核对结果。
+    - 列表缩进与软换行段落保留 `HCNativeInlineCodeLayout` 单引擎测量与绘制，点击 [查看验证记录](https://example.com/flp-565) 可直接核对末行下伸字符 `gypq_tail`。
     """
 
     private func makeStyle(isDark: Bool, category: UIContentSizeCategory = .large) -> HCNativeProseStyle {
@@ -40,11 +40,12 @@ struct FLP565InlineCodePillAlignmentIOSTests {
         return image.cgImage
     }
 
-    /// Computes alpha-weighted ink coverage count and vertical centroid (in logical points) inside `rect`.
-    private func inkStats(in cgImage: CGImage, rect: CGRect, scale: CGFloat) -> (pixelCount: Int, centroidY: CGFloat, maxInkY: CGFloat) {
+    /// Computes alpha-weighted ink coverage count, max/mean alpha, vertical centroid, and bottom-most
+    /// ink Y (in logical points) inside `rect`.
+    private func inkStats(in cgImage: CGImage, rect: CGRect, scale: CGFloat) -> (pixelCount: Int, maxAlpha: UInt8, meanAlpha: Double, centroidY: CGFloat, maxInkY: CGFloat) {
         let imgW = cgImage.width
         let imgH = cgImage.height
-        guard imgW > 0, imgH > 0 else { return (0, 0, 0) }
+        guard imgW > 0, imgH > 0 else { return (0, 0, 0, 0, 0) }
         var bytes = [UInt8](repeating: 0, count: imgW * imgH * 4)
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(
@@ -56,7 +57,7 @@ struct FLP565InlineCodePillAlignmentIOSTests {
             space: colorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else {
-            return (0, 0, 0)
+            return (0, 0, 0, 0, 0)
         }
         ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: imgW, height: imgH))
 
@@ -64,9 +65,10 @@ struct FLP565InlineCodePillAlignmentIOSTests {
         let maxPX = min(imgW - 1, Int(ceil(rect.maxX * scale)) - 1)
         let minPY = max(0, Int(floor(rect.minY * scale)))
         let maxPY = min(imgH - 1, Int(ceil(rect.maxY * scale)) - 1)
-        guard minPX <= maxPX, minPY <= maxPY else { return (0, 0, 0) }
+        guard minPX <= maxPX, minPY <= maxPY else { return (0, 0, 0, 0, 0) }
 
         var count = 0
+        var maxAlpha: UInt8 = 0
         var weightedY: Double = 0
         var totalAlpha: Double = 0
         var maxPYHit = 0
@@ -76,6 +78,7 @@ struct FLP565InlineCodePillAlignmentIOSTests {
                 let alpha = bytes[rowOffset + px * 4 + 3]
                 if alpha > 24 {
                     count += 1
+                    if alpha > maxAlpha { maxAlpha = alpha }
                     let w = Double(alpha)
                     weightedY += (Double(py) + 0.5) * w
                     totalAlpha += w
@@ -83,10 +86,10 @@ struct FLP565InlineCodePillAlignmentIOSTests {
                 }
             }
         }
-        guard count > 0, totalAlpha > 0 else { return (0, 0, 0) }
+        guard count > 0, totalAlpha > 0 else { return (0, maxAlpha, 0, 0, 0) }
         let centroidY = CGFloat((weightedY / totalAlpha) / Double(scale))
         let maxInkY = CGFloat(Double(maxPYHit + 1) / Double(scale))
-        return (count, centroidY, maxInkY)
+        return (count, maxAlpha, totalAlpha / Double(count), centroidY, maxInkY)
     }
 
     @Test func cjkMixedLongIdentifierListPillsAlignWithDrawnGlyphsWithoutDrift() throws {
@@ -148,9 +151,10 @@ struct FLP565InlineCodePillAlignmentIOSTests {
                 )
             }
 
-            // Pixel-level check: every pill actually wraps visible code-glyph ink (zero empty/drifted pills)
-            // and the bottom-most ink fits strictly inside measuredHeight.
-            let inkImage = try #require(renderGlyphInkMask(text: text, width: width, height: measuredHeight))
+            // Pixel-level check: render onto an oversized canvas (+48pt extra transparent space below
+            // `measuredHeight`) so any unmeasured bottom descender overflow would be detected past `measuredHeight`.
+            let extraCanvasHeight = measuredHeight + 48
+            let inkImage = try #require(renderGlyphInkMask(text: text, width: width, height: extraCanvasHeight))
             for metric in layout.spanMetrics {
                 let stats = inkStats(in: inkImage, rect: metric.pillRect, scale: 2.0)
                 let rectDesc = metric.pillRect.debugDescription
@@ -159,8 +163,9 @@ struct FLP565InlineCodePillAlignmentIOSTests {
                 #expect(stats.centroidY >= metric.pillRect.minY && stats.centroidY <= metric.pillRect.maxY)
                 #expect(abs(stats.centroidY - metric.pillRect.midY) <= 3.5)
             }
-            let fullStats = inkStats(in: inkImage, rect: CGRect(x: 0, y: 0, width: width, height: measuredHeight), scale: 2.0)
-            #expect(fullStats.maxInkY <= measuredHeight)
+            let fullStats = inkStats(in: inkImage, rect: CGRect(x: 0, y: 0, width: width, height: extraCanvasHeight), scale: 2.0)
+            #expect(fullStats.maxInkY > 0)
+            #expect(fullStats.maxInkY <= measuredHeight + 0.5)
 
             // Verify HCNativeProseUIView draws the unified layout cleanly without crashing.
             let view = HCNativeProseUIView(frame: CGRect(x: 0, y: 0, width: width, height: measuredHeight))
@@ -263,28 +268,69 @@ struct FLP565InlineCodePillAlignmentIOSTests {
         #expect(view.link(at: CGPoint(x: 4, y: 8)) == nil)
     }
 
-    @Test func streamingInkAndNativeTableCellsUseUnifiedInlineCodeLayout() {
+    @Test func streamingInkAndNativeTableCellsUseUnifiedInlineCodeLayout() throws {
         let style = makeStyle(isDark: true)
         let width: CGFloat = 340
 
-        // 1. Streaming ink view with inline code and active trailing ink fade.
-        let block = MarkdownBlock.bullet(
-            id: 0,
-            text: "正在验证 `ReceiptMonthlyPDFExportSheet` 与 `PicksSyncDestinationPolicy` 在流式输出中的对齐表现 `#475`。"
-        )
-        let initialText = HCNativeProseText.build([.bullet(id: 0, text: "正在验证 `ReceiptMonthlyPDFExportSheet`")], style: style, cacheResult: false)
-        let updatedText = HCNativeProseText.build([block], style: style, cacheResult: false)
-        let measuredHeight = HCNativeProseLayout.measure(updatedText, width: width)
+        // 1. Streaming ink view with inline code: verify cached layout syncs trailing ink fade alpha
+        // on the initial fade frame and restores full opacity once settled (keeping prefix opaque).
+        let prefixMarkdown = "前缀 `ReceiptMonthlyPDFExportSheet` 保持不透明，接着追加 "
+        let fullMarkdown = prefixMarkdown + "`#475` 尾段"
+        let initialText = HCNativeProseText.build([.paragraph(id: 0, text: prefixMarkdown)], style: style, cacheResult: false)
+        let updatedText = HCNativeProseText.build([.paragraph(id: 0, text: fullMarkdown)], style: style, cacheResult: false)
+        // Strip pill background color on a copy or probe the trailing `#475` glyph ink via clear pill color
+        // so pixel alpha reflects the foreground glyph color directly.
+        let transparentPillInitial = NSMutableAttributedString(attributedString: initialText)
+        let transparentPillUpdated = NSMutableAttributedString(attributedString: updatedText)
+        for mutable in [transparentPillInitial, transparentPillUpdated] {
+            let full = NSRange(location: 0, length: mutable.length)
+            mutable.enumerateAttribute(.hcInlineCode, in: full) { value, range, _ in
+                if value is UIColor {
+                    mutable.addAttribute(.hcInlineCode, value: UIColor.clear, range: range)
+                }
+            }
+            mutable.addAttribute(.foregroundColor, value: UIColor.white, range: full)
+        }
+        let measuredHeight = HCNativeProseLayout.measure(transparentPillUpdated, width: width)
+        let layoutProbe = HCNativeInlineCodeLayout(text: transparentPillUpdated, width: width)
+        let prefixPill = try #require(layoutProbe.spanMetrics.first)
+        let tailPill = try #require(layoutProbe.spanMetrics.last)
+        #expect(prefixPill.pillRect != tailPill.pillRect)
 
         let streamingView = HCStreamingInkUIView(frame: CGRect(x: 0, y: 0, width: width, height: measuredHeight))
-        streamingView.update(attributed: initialText, reduceMotion: false)
-        streamingView.update(attributed: updatedText, reduceMotion: false)
-        let streamedImg = UIGraphicsImageRenderer(size: streamingView.bounds.size).image { _ in
-            streamingView.draw(streamingView.bounds)
-        }
-        #expect(streamedImg.size.height == measuredHeight)
+        streamingView.update(attributed: transparentPillInitial, reduceMotion: false)
+        // Trigger incremental fade on the newly appended trailing span.
+        streamingView.update(attributed: transparentPillUpdated, reduceMotion: false)
 
-        // 2. Native table layout caches unified inline-code layouts per cell and aligns pills without clipping.
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2.0
+        format.opaque = false
+        let fadingImg = try #require(UIGraphicsImageRenderer(size: streamingView.bounds.size, format: format).image { _ in
+            streamingView.draw(streamingView.bounds)
+        }.cgImage)
+
+        // Settle the exact same view (reusing the cached HCNativeInlineCodeLayout) to full opacity.
+        streamingView.update(attributed: transparentPillUpdated, reduceMotion: true)
+        let settledImg = try #require(UIGraphicsImageRenderer(size: streamingView.bounds.size, format: format).image { _ in
+            streamingView.draw(streamingView.bounds)
+        }.cgImage)
+
+        let fadingPrefix = inkStats(in: fadingImg, rect: prefixPill.pillRect, scale: 2.0)
+        let fadingTail = inkStats(in: fadingImg, rect: tailPill.pillRect, scale: 2.0)
+        let settledPrefix = inkStats(in: settledImg, rect: prefixPill.pillRect, scale: 2.0)
+        let settledTail = inkStats(in: settledImg, rect: tailPill.pillRect, scale: 2.0)
+
+        #expect(fadingPrefix.maxAlpha >= 240, "Prefix text should remain fully opaque during tail fade")
+        #expect(settledPrefix.maxAlpha >= 240)
+        #expect(fadingTail.pixelCount > 10 && settledTail.pixelCount > 10)
+        #expect(
+            fadingTail.maxAlpha < settledTail.maxAlpha && fadingTail.meanAlpha < settledTail.meanAlpha - 20,
+            "Fading tail alpha (max=\(fadingTail.maxAlpha), mean=\(fadingTail.meanAlpha)) must be lower than settled (max=\(settledTail.maxAlpha), mean=\(settledTail.meanAlpha))"
+        )
+        #expect(settledTail.maxAlpha >= 240, "Settled tail must restore full foreground opacity")
+
+        // 2. Native table layout caches unified inline-code layouts per cell and keeps zero-lineSpacing
+        // wrapped pills non-overlapping without clipping.
         let palette = HappyClawPalette(scheme: .orange, isDark: true, useAnthropicSerif: false)
         let tableLayout = HCNativeTableLayout(
             headers: ["模块", "说明"],
@@ -296,13 +342,22 @@ struct FLP565InlineCodePillAlignmentIOSTests {
             availableWidth: width
         )
         #expect(tableLayout.cellInlineCodeLayouts.count == 2)
-        let cell0 = tableLayout.cellInlineCodeLayouts[1][0]
-        let cell1 = tableLayout.cellInlineCodeLayouts[1][1]
-        #expect(cell0 != nil)
-        #expect(cell1 != nil)
-        for metric in (cell0?.spanMetrics ?? []) + (cell1?.spanMetrics ?? []) {
-            #expect(abs(metric.pillRect.midY - metric.glyphBounds.midY) <= 1.0)
-            #expect(metric.pillRect.height <= metric.fontLineHeight + 4.0)
+        let cell0 = try #require(tableLayout.cellInlineCodeLayouts[1][0])
+        let cell1 = try #require(tableLayout.cellInlineCodeLayouts[1][1])
+        for cellLayout in [cell0, cell1] {
+            for metric in cellLayout.spanMetrics {
+                #expect(abs(metric.pillRect.midY - metric.glyphBounds.midY) <= 1.0)
+                #expect(metric.pillRect.height <= metric.fontLineHeight + 4.0)
+                #expect(metric.pillRect.maxY <= cellLayout.height)
+            }
+            // Even with zero lineSpacing in narrow table cells, consecutive wrapped pill lines must never overlap.
+            let sortedByY = cellLayout.spanMetrics.sorted { $0.baselineY < $1.baselineY }
+            for i in 1..<sortedByY.count where abs(sortedByY[i].baselineY - sortedByY[i - 1].baselineY) > 1.0 {
+                #expect(
+                    sortedByY[i].pillRect.minY >= sortedByY[i - 1].pillRect.maxY - 0.01,
+                    "Zero-lineSpacing table pills overlapped: prevMaxY=\(sortedByY[i - 1].pillRect.maxY), nextMinY=\(sortedByY[i].pillRect.minY)"
+                )
+            }
         }
         let tableView = HCNativeTableUIView(frame: CGRect(origin: .zero, size: tableLayout.size))
         tableView.layout = tableLayout
@@ -310,6 +365,55 @@ struct FLP565InlineCodePillAlignmentIOSTests {
             tableView.draw(tableView.bounds)
         }
         #expect(tableImg.size == tableLayout.size)
+    }
+
+    @Test func naturalWidthMeasurementIgnoresCenterAndRightTableAlignments() throws {
+        let style = makeStyle(isDark: false)
+        let palette = HappyClawPalette(scheme: .orange, isDark: false, useAnthropicSerif: false)
+
+        func alignedInlineCode(_ alignment: NSTextAlignment) -> NSAttributedString {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakStrategy = []
+            paragraph.alignment = alignment
+            return HCNativeProseText.inline("`#469`", font: style.body, color: style.primary, paragraph: paragraph, style: style, cacheResult: false)
+        }
+
+        let leftSize = HCNativeInlineCodeLayout.measureNaturalSize(of: alignedInlineCode(.left))
+        let centerSize = HCNativeInlineCodeLayout.measureNaturalSize(of: alignedInlineCode(.center))
+        let rightSize = HCNativeInlineCodeLayout.measureNaturalSize(of: alignedInlineCode(.right))
+        #expect(leftSize.width > 0 && leftSize.width < 200)
+        #expect(centerSize == leftSize)
+        #expect(rightSize == leftSize)
+
+        // Short inline-code columns with center/trailing GFM alignment must stay compact instead of
+        // expanding to container width and squeezing the description column.
+        let longDescription = String(repeating: "这是需要充足宽度的长说明列内容，不能被居中或右对齐的短代码列挤窄。", count: 3)
+        let table = HCNativeTableLayout(
+            headers: ["左", "中", "右", "说明"],
+            rows: [["`a`", "`b`", "`c`", longDescription]],
+            alignments: [.leading, .center, .trailing, .leading],
+            palette: palette,
+            style: style,
+            availableWidth: 420
+        )
+        #expect(table.columnWidths.count == 4)
+        #expect(table.columnWidths[0] == HCNativeTableLayout.minimumColumnWidth)
+        #expect(table.columnWidths[1] == HCNativeTableLayout.minimumColumnWidth)
+        #expect(table.columnWidths[2] == HCNativeTableLayout.minimumColumnWidth)
+        #expect(table.columnWidths[3] > table.columnWidths[1] * 2)
+
+        // Also verify zero-lineSpacing wrapped heading inline-code pills do not vertically overlap.
+        let headingText = HCNativeProseText.build(
+            [.heading(id: 0, level: 2, text: "`ReceiptMonthlyPDFExportSheet` 与 `UtilityStructuredExtractor`")],
+            style: style,
+            cacheResult: false
+        )
+        let headingLayout = HCNativeInlineCodeLayout(text: headingText, width: 220)
+        #expect(headingLayout.spanMetrics.count >= 2)
+        let headingSorted = headingLayout.spanMetrics.sorted { $0.baselineY < $1.baselineY }
+        for i in 1..<headingSorted.count where abs(headingSorted[i].baselineY - headingSorted[i - 1].baselineY) > 1.0 {
+            #expect(headingSorted[i].pillRect.minY >= headingSorted[i - 1].pillRect.maxY - 0.01)
+        }
     }
 
     @Test func adjacentBlocksPreserveParagraphStyleOnSeparatorNewline() {

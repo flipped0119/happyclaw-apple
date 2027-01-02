@@ -155,9 +155,16 @@ public final class HCNativeInlineCodeLayout {
 
                     let vPad = HCNativeInlineCodeBackgroundRenderer.verticalPadding
                     let hPad = HCNativeInlineCodeBackgroundRenderer.horizontalPadding
-                    let pillMinY = max(0, glyphTop - vPad)
-                    let pillMaxY = max(pillMinY, glyphBottom + vPad)
-                    let pillHeight = pillMaxY - pillMinY
+                    // Clamp vertical expansion within the line fragment's own vertical band so adjacent
+                    // wrapped inline-code lines never overlap (even when `paragraphStyle.lineSpacing == 0`
+                    // in table cells or headings).
+                    let bandMinY = max(0, lineRect.minY)
+                    let bandMaxY = max(bandMinY, lineRect.maxY)
+                    let pillMinY = max(bandMinY, glyphTop - vPad)
+                    let pillMaxY = min(bandMaxY, glyphBottom + vPad)
+                    let resolvedMinY = pillMaxY > pillMinY ? pillMinY : bandMinY
+                    let resolvedMaxY = pillMaxY > pillMinY ? pillMaxY : bandMaxY
+                    let pillHeight = resolvedMaxY - resolvedMinY
                     guard pillHeight > 0 else { return }
 
                     manager.enumerateEnclosingRects(
@@ -174,7 +181,7 @@ public final class HCNativeInlineCodeLayout {
                         let maxX = min(safeWidth, enclosingRect.maxX + hPad)
                         guard maxX > minX else { return }
 
-                        let pillRect = CGRect(x: minX, y: pillMinY, width: maxX - minX, height: pillHeight)
+                        let pillRect = CGRect(x: minX, y: resolvedMinY, width: maxX - minX, height: pillHeight)
                         let glyphBounds = CGRect(
                             x: glyphMinX,
                             y: glyphTop,
@@ -254,9 +261,12 @@ public final class HCNativeInlineCodeLayout {
     }
 
     /// Measures natural unwrapped size using the same unified TextKit layout engine.
+    /// Paragraph alignments are normalized to `.left` on a temporary copy so centered/right-aligned
+    /// table cells do not pick up unbounded container offsets in `usedRect.maxX`.
     public static func measureNaturalSize(of text: NSAttributedString) -> CGSize {
         guard text.length > 0 else { return .zero }
-        let storage = NSTextStorage(attributedString: text)
+        let normalized = leftAlignedCopyForNaturalMeasurement(text)
+        let storage = NSTextStorage(attributedString: normalized)
         let manager = NSLayoutManager()
         let container = NSTextContainer(size: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
@@ -268,6 +278,26 @@ public final class HCNativeInlineCodeLayout {
         let w = used.maxX.isFinite ? ceil(max(0, used.maxX)) : 0
         let h = used.maxY.isFinite ? ceil(max(0, used.maxY)) : 0
         return CGSize(width: w, height: h)
+    }
+
+    private static func leftAlignedCopyForNaturalMeasurement(_ text: NSAttributedString) -> NSAttributedString {
+        let fullRange = NSRange(location: 0, length: text.length)
+        var needsCopy = false
+        text.enumerateAttribute(.paragraphStyle, in: fullRange) { value, _, stop in
+            if let style = value as? NSParagraphStyle, style.alignment != .left {
+                needsCopy = true
+                stop.pointee = true
+            }
+        }
+        guard needsCopy else { return text }
+        let mutable = NSMutableAttributedString(attributedString: text)
+        mutable.enumerateAttribute(.paragraphStyle, in: fullRange) { value, range, _ in
+            guard let style = value as? NSParagraphStyle, style.alignment != .left else { return }
+            let copy = (style.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+            copy.alignment = .left
+            mutable.addAttribute(.paragraphStyle, value: copy, range: range)
+        }
+        return mutable
     }
 
     private static func firstVisibleGlyph(in glyphRange: NSRange, manager: NSLayoutManager) -> Int {
