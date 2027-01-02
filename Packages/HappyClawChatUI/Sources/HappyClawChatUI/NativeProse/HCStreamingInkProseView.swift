@@ -79,7 +79,8 @@ public final class HCStreamingInkUIView: UIView, UIGestureRecognizerDelegate {
     private var displayLink: CADisplayLink?
     private var reduceMotion = false
     private var hasInlineCode = false
-    private var cachedInlinePills: (width: CGFloat, pills: [HCNativeInlineCodeBackgroundRenderer.PillRect])?
+    private var cachedInlineCodeLayout: HCNativeInlineCodeLayout?
+    private var lastSyncedDisplayText: NSAttributedString?
     private var hitTester: HCNativeProseHitTester?
     public private(set) var links: [(title: String, url: URL)] = []
     public var openLink: @MainActor (URL) -> Void = { _ in } {
@@ -106,7 +107,8 @@ public final class HCStreamingInkUIView: UIView, UIGestureRecognizerDelegate {
         accessibilityTraits = .staticText
         addGestureRecognizer(tap)
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) { (view: HCStreamingInkUIView, _) in
-            view.cachedInlinePills = nil
+            view.cachedInlineCodeLayout = nil
+            view.lastSyncedDisplayText = nil
             view.setNeedsDisplay()
         }
     }
@@ -125,7 +127,7 @@ public final class HCStreamingInkUIView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
-    func update(attributed: NSAttributedString, reduceMotion: Bool) {
+    public func update(attributed: NSAttributedString, reduceMotion: Bool) {
         self.reduceMotion = reduceMotion
         guard attributed != baseText else {
             if window != nil, displayLink == nil, displayText != baseText,
@@ -141,7 +143,8 @@ public final class HCStreamingInkUIView: UIView, UIGestureRecognizerDelegate {
         accessibilityLabel = attributed.string.replacingOccurrences(of: "\u{2028}", with: "\n")
         refreshAccessibilityActions()
         hasInlineCode = HCNativeInlineCodeBackgroundRenderer.containsInlineCode(in: attributed)
-        cachedInlinePills = nil
+        cachedInlineCodeLayout = nil
+        lastSyncedDisplayText = nil
 
         if reduceMotion || HCStreamingInkRevealPolicy.shouldSettleImmediately(
             totalUTF16Length: attributed.length,
@@ -278,14 +281,20 @@ public final class HCStreamingInkUIView: UIView, UIGestureRecognizerDelegate {
 
     public override func draw(_ rect: CGRect) {
         if hasInlineCode, let ctx = UIGraphicsGetCurrentContext(), bounds.width > 0 {
-            let pills: [HCNativeInlineCodeBackgroundRenderer.PillRect]
-            if let cached = cachedInlinePills, abs(cached.width - bounds.width) <= 0.5 {
-                pills = cached.pills
+            let layout: HCNativeInlineCodeLayout
+            if let cached = cachedInlineCodeLayout, abs(cached.width - bounds.width) <= 0.01 {
+                layout = cached
             } else {
-                pills = HCNativeInlineCodeBackgroundRenderer.pillRects(in: baseText, width: bounds.width)
-                cachedInlinePills = (bounds.width, pills)
+                layout = HCNativeInlineCodeLayout(text: baseText, width: bounds.width)
+                cachedInlineCodeLayout = layout
+                lastSyncedDisplayText = baseText
             }
-            HCNativeInlineCodeBackgroundRenderer.draw(pills, in: ctx)
+            if lastSyncedDisplayText !== displayText {
+                layout.syncForegroundColors(from: displayText)
+                lastSyncedDisplayText = displayText
+            }
+            layout.draw(in: ctx, at: .zero)
+            return
         }
         displayText.draw(with: bounds, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
     }

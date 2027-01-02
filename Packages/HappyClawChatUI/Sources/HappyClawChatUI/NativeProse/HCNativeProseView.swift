@@ -131,7 +131,16 @@ public enum HCNativeProseText {
             default:
                 continue
             }
-            if out.length > 0 { out.append(NSAttributedString(string: "\n")) }
+            if out.length > 0 {
+                var newlineAttrs: [NSAttributedString.Key: Any] = [:]
+                if let prevParagraph = out.attribute(.paragraphStyle, at: out.length - 1, effectiveRange: nil) {
+                    newlineAttrs[.paragraphStyle] = prevParagraph
+                }
+                if let prevFont = out.attribute(.font, at: out.length - 1, effectiveRange: nil) {
+                    newlineAttrs[.font] = prevFont
+                }
+                out.append(NSAttributedString(string: "\n", attributes: newlineAttrs))
+            }
             out.append(piece)
         }
         return out
@@ -369,11 +378,16 @@ public enum HCNativeProseLayout {
     public static func naturalSize(of text: NSAttributedString, key: String) -> CGSize {
         let cacheKey = "\(key)|natural" as NSString
         if let cached = naturalSizes.object(forKey: cacheKey) { return cached.cgSizeValue }
-        let rect = text.boundingRect(
-            with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil
-        )
-        let size = CGSize(width: ceil(rect.width), height: ceil(rect.height))
+        let size: CGSize
+        if HCNativeInlineCodeBackgroundRenderer.containsInlineCode(in: text) {
+            size = HCNativeInlineCodeLayout.measureNaturalSize(of: text)
+        } else {
+            let rect = text.boundingRect(
+                with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil
+            )
+            size = CGSize(width: ceil(rect.width), height: ceil(rect.height))
+        }
         naturalSizes.setObject(NSValue(cgSize: size), forKey: cacheKey)
         return size
     }
@@ -384,8 +398,12 @@ public enum HCNativeProseLayout {
         return cache
     }()
 
-    /// The same string-drawing layout `HCNativeProseUIView.draw` uses.
+    /// Matches the exact layout engine `HCNativeProseUIView.draw` uses (unified TextKit layout
+    /// when inline code pills are present, string drawing otherwise).
     public static func measure(_ text: NSAttributedString, width: CGFloat) -> CGFloat {
+        if HCNativeInlineCodeBackgroundRenderer.containsInlineCode(in: text) {
+            return HCNativeInlineCodeLayout.measureHeight(of: text, width: width)
+        }
         let rect = text.boundingRect(
             with: CGSize(width: width, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil
@@ -463,7 +481,7 @@ public final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate, UIC
             guard text != oldValue else { return }
             hitTester = nil
             hasInlineCode = HCNativeInlineCodeBackgroundRenderer.containsInlineCode(in: text)
-            cachedInlinePills = nil
+            cachedInlineCodeLayout = nil
             accessibilityLabel = HCNativeProseMathSupport.accessibleText(for: text)
             links = HCNativeLinks.all(in: text)
             refreshAccessibilityActions()
@@ -480,7 +498,7 @@ public final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate, UIC
     public private(set) var links: [(title: String, url: URL)] = []
     private var hitTester: HCNativeProseHitTester?
     private var hasInlineCode = false
-    private var cachedInlinePills: (width: CGFloat, pills: [HCNativeInlineCodeBackgroundRenderer.PillRect])?
+    private var cachedInlineCodeLayout: HCNativeInlineCodeLayout?
     private var activeContextMenuURL: URL?
     /// Coordinates share-sheet presentation across UIKit's variable callback ordering between
     /// `willEndFor` and `UIAction` handler execution (on iOS 14+, `willEndFor` typically fires
@@ -523,7 +541,7 @@ public final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate, UIC
         addGestureRecognizer(tap)
         addInteraction(UIContextMenuInteraction(delegate: self))
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) { (view: HCNativeProseUIView, _) in
-            view.cachedInlinePills = nil
+            view.cachedInlineCodeLayout = nil
             view.setNeedsDisplay()
         }
     }
@@ -532,14 +550,15 @@ public final class HCNativeProseUIView: UIView, UIGestureRecognizerDelegate, UIC
 
     public override func draw(_ rect: CGRect) {
         if hasInlineCode, let ctx = UIGraphicsGetCurrentContext(), bounds.width > 0 {
-            let pills: [HCNativeInlineCodeBackgroundRenderer.PillRect]
-            if let cached = cachedInlinePills, abs(cached.width - bounds.width) <= 0.5 {
-                pills = cached.pills
+            let layout: HCNativeInlineCodeLayout
+            if let cached = cachedInlineCodeLayout, abs(cached.width - bounds.width) <= 0.01 {
+                layout = cached
             } else {
-                pills = HCNativeInlineCodeBackgroundRenderer.pillRects(in: text, width: bounds.width)
-                cachedInlinePills = (bounds.width, pills)
+                layout = HCNativeInlineCodeLayout(text: text, width: bounds.width)
+                cachedInlineCodeLayout = layout
             }
-            HCNativeInlineCodeBackgroundRenderer.draw(pills, in: ctx)
+            layout.draw(in: ctx, at: .zero)
+            return
         }
         text.draw(with: bounds, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
     }
