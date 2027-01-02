@@ -15,6 +15,7 @@ struct ChatFeatureView: View {
     @Environment(\.hcPalette) var palette
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.hcToolbarVerticalEdge) var toolbarVerticalEdge
+    @Environment(\.hcDuoHingeState) var duoHingeState
     @Environment(\.hcSidebarTransientState) var shellTransientState
     #if canImport(UIKit)
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
@@ -45,14 +46,27 @@ struct ChatFeatureView: View {
         let windowBox = WeakWindowBox()
         let dockInsetBridge = ChatFloatingDockInsetBridge()
         #endif
+        var lastContainerSize: CGSize = .zero
+        var searchJumpInFlightUntil: ContinuousClock.Instant?
+        var pendingTabletopScrollRestore: ChatTabletopScrollRestorePlan?
     }
 
     #if canImport(UIKit)
-    /// Non-reactive reference box capturing the local scene `UIWindow` so multi-window keyboard
-    /// geometry conversion never falls back to global key-window lookups or triggers SwiftUI redraws.
+    /// Non-reactive reference box capturing the local scene `UIWindow` and anchor view so
+    /// multi-window keyboard geometry conversion and window-bounds posture observation never fall
+    /// back to global key-window lookups or trigger unnecessary SwiftUI redraws.
     @MainActor
     final class WeakWindowBox {
-        weak var window: UIWindow?
+        weak var window: UIWindow? {
+            didSet {
+                if oldValue !== window {
+                    onWindowChanged?(window)
+                }
+            }
+        }
+        weak var anchorView: UIView?
+        var onWindowChanged: ((UIWindow?) -> Void)?
+        var onWindowBoundsChanged: ((CGSize?) -> Void)?
     }
 
     /// Imperative non-`@Observable` bridge syncing measured floating dock overlap directly into the
@@ -65,10 +79,17 @@ struct ChatFeatureView: View {
         private var listMaxY: CGFloat = 0
         private var dockMinY: CGFloat = 0
         private var lastAppliedOverlap: CGFloat = -1
+        private var isDetachedForTabletop = false
 
         var currentOverlap: CGFloat {
-            guard listMaxY > 0, dockMinY > 0 else { return 0 }
+            guard !isDetachedForTabletop, listMaxY > 0, dockMinY > 0 else { return 0 }
             return ChatCollectionBottomInset.overlap(listMaxY: listMaxY, dockMinY: dockMinY)
+        }
+
+        func setDetachedForTabletop(_ detached: Bool) {
+            guard isDetachedForTabletop != detached else { return }
+            isDetachedForTabletop = detached
+            applyIfNeeded()
         }
 
         func attach(_ view: ChatMessageCollectionView) {
@@ -117,11 +138,28 @@ struct ChatFeatureView: View {
     var windowBox: WeakWindowBox { coordinators.windowBox }
     var dockInsetBridge: ChatFloatingDockInsetBridge { coordinators.dockInsetBridge }
     #endif
+    var lastMeasuredContainerSize: CGSize {
+        get { coordinators.lastContainerSize }
+        nonmutating set { coordinators.lastContainerSize = newValue }
+    }
+    var searchJumpInFlightUntil: ContinuousClock.Instant? {
+        get { coordinators.searchJumpInFlightUntil }
+        nonmutating set { coordinators.searchJumpInFlightUntil = newValue }
+    }
+    var pendingTabletopScrollRestore: ChatTabletopScrollRestorePlan? {
+        get { coordinators.pendingTabletopScrollRestore }
+        nonmutating set { coordinators.pendingTabletopScrollRestore = newValue }
+    }
 
     @State var isContentUnderTopBar = false
     /// Top safe-area clearance captured outside `ChatCollectionList`'s `.ignoresSafeArea(.container, edges: .top)`
     /// so SwiftUI `.safeAreaBar(edge: .top)` insets never collapse to 0 inside `UICollectionView`.
     @State var collectionTopSafeAreaInset: CGFloat = 0
+    /// Quantized Duo Tabletop geometry & committed posture state (FLP-514).
+    @State var tabletopGeometry: ChatTabletopGeometrySnapshot = .unmeasured
+    @State var isTabletopPostureActive = false
+    @State var tabletopOuterTopSafeArea: CGFloat = 0
+    @State var tabletopOuterBottomSafeArea: CGFloat = 0
     // macOS only (`macOnlyHeight`): iOS keeps these at 0 and must not read them.
     @State var chatColumnHeight: CGFloat = 0
     @State var composerHeight: CGFloat = 0
@@ -316,6 +354,7 @@ struct ChatFeatureView: View {
         collectionViewport.focusPart(hitPart, ofMessage: messageId)
         tableViewport.focusPart(hitPart, ofMessage: messageId)
         updateRenderWindow({ $0.include(messageId, in: scene.activeMessages, sessionKey: scene.activeSessionKey) }) {
+            searchJumpInFlightUntil = ContinuousClock.now + .milliseconds(ChatScrollController.jumpSettleDelayMs + ChatScrollController.jumpRetrySettleDelayMs)
             scroll.perform(.searchJump(messageId: messageId))
         }
     }
@@ -673,16 +712,58 @@ private struct ChatMoreActionsMenuStyle: ViewModifier {
 }
 
 #if canImport(UIKit)
-/// Zero-size UIKit anchor capturing the enclosing `UIWindow` for multi-window keyboard geometry.
+/// Zero-size UIKit anchor capturing the enclosing `UIWindow` (and live window-bounds changes)
+/// for multi-window keyboard geometry and Tabletop/Book posture coordination.
 struct HCChatWindowAnchor: UIViewRepresentable {
     let windowBox: ChatFeatureView.WeakWindowBox
 
     final class AnchorView: UIView {
         var onWindowChange: (@MainActor (UIWindow?) -> Void)?
+        var onWindowBoundsChange: (@MainActor (CGSize?) -> Void)?
+        private var windowBoundsObservation: NSKeyValueObservation?
+        private var windowLayerBoundsObservation: NSKeyValueObservation?
+        private var lastReportedBoundsSize: CGSize?
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
             onWindowChange?(window)
+            installWindowBoundsObservations(for: window)
+        }
+
+        private func installWindowBoundsObservations(for targetWindow: UIWindow?) {
+            windowBoundsObservation?.invalidate()
+            windowBoundsObservation = nil
+            windowLayerBoundsObservation?.invalidate()
+            windowLayerBoundsObservation = nil
+            lastReportedBoundsSize = nil
+
+            guard let targetWindow else {
+                onWindowBoundsChange?(nil)
+                return
+            }
+            emitWindowBounds(targetWindow.bounds.size)
+            windowBoundsObservation = targetWindow.observe(\.bounds, options: [.new]) { [weak self] observed, _ in
+                Task { @MainActor [weak self, weak observed] in
+                    guard let self, let observed, observed === self.window else { return }
+                    self.emitWindowBounds(observed.bounds.size)
+                }
+            }
+            windowLayerBoundsObservation = targetWindow.layer.observe(\.bounds, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor [weak self] in
+                    guard let self, let currentWindow = self.window else { return }
+                    self.emitWindowBounds(currentWindow.bounds.size)
+                }
+            }
+        }
+
+        private func emitWindowBounds(_ size: CGSize) {
+            if let last = lastReportedBoundsSize,
+               abs(last.width - size.width) < 0.5,
+               abs(last.height - size.height) < 0.5 {
+                return
+            }
+            lastReportedBoundsSize = size
+            onWindowBoundsChange?(size)
         }
     }
 
@@ -690,15 +771,25 @@ struct HCChatWindowAnchor: UIViewRepresentable {
         let view = AnchorView(frame: .zero)
         view.isHidden = true
         view.isUserInteractionEnabled = false
+        windowBox.anchorView = view
         view.onWindowChange = { window in
             windowBox.window = window
+        }
+        view.onWindowBoundsChange = { size in
+            windowBox.onWindowBoundsChanged?(size)
         }
         return view
     }
 
     func updateUIView(_ uiView: AnchorView, context: Context) {
+        if windowBox.anchorView !== uiView {
+            windowBox.anchorView = uiView
+        }
         uiView.onWindowChange = { window in
             windowBox.window = window
+        }
+        uiView.onWindowBoundsChange = { size in
+            windowBox.onWindowBoundsChanged?(size)
         }
         if uiView.window !== windowBox.window {
             windowBox.window = uiView.window

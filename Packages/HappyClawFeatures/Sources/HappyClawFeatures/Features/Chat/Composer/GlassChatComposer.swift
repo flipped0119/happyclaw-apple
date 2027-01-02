@@ -31,6 +31,9 @@ struct GlassChatComposer: View {
     var isComposerFocused: Binding<Bool>
     var isKeyboardActive: Bool
     var isSoftwareKeyboardVisible: Bool = false
+    /// True when mounted in the dedicated lower `.secondary` pane of Duo Tabletop Posture,
+    /// keeping the comfortable editing `.card` open at rest without altering normal mobile `.capsule`.
+    var isTabletopDeck: Bool = false
     var pendingCompactAttachAction: Binding<CompactAttachAction?> = .constant(nil)
     var isComposerModalPresented: Binding<Bool> = .constant(false)
 
@@ -80,10 +83,10 @@ struct GlassChatComposer: View {
         #endif
     }
 
-    /// Only true macOS desktop keeps the two-tier `.card` composer at rest (FLP-506).
-    /// iPhone, iPhone Duo (outer & unfolded), and iPad all rest as a 48pt single-row `.capsule`.
+    /// Only macOS desktop and the dedicated Duo Tabletop lower input deck keep `.card` at rest.
+    /// Normal iPhone, iPhone Duo (outer & flat unfolded), and iPad all rest as a 48pt single-row `.capsule`.
     var keepsCardPresentationAtRest: Bool {
-        HCComposerPresentation.keepsCardAtRest(isMac: HCPlatform.isMac)
+        isTabletopDeck || HCComposerPresentation.keepsCardAtRest(isMac: HCPlatform.isMac)
     }
 
     var isCompactWidth: Bool {
@@ -370,13 +373,20 @@ struct GlassChatComposer: View {
                     )
                 }
 
-                let textLineLimit = HCComposerLayoutPolicy.composerLineLimit(
+                let textLineLimit = ChatTabletopDeckPolicy.composerLineLimit(
+                    isTabletopDeck: isTabletopDeck,
+                    isKeyboardActive: isKeyboardActive,
+                    isSoftwareKeyboardVisible: isSoftwareKeyboardVisible,
+                    hasQueuedItems: !queuedItems.isEmpty
+                )
+                let baseTextMinHeight = HCComposerLayoutPolicy.composerTextMinHeight(
                     isKeyboardActive: isKeyboardActive,
                     hasQueuedItems: !queuedItems.isEmpty
                 )
-                let textMinHeight = HCComposerLayoutPolicy.composerTextMinHeight(
-                    isKeyboardActive: isKeyboardActive,
-                    hasQueuedItems: !queuedItems.isEmpty
+                let textMinHeight = ChatTabletopDeckPolicy.composerTextMinHeight(
+                    isTabletopDeck: isTabletopDeck,
+                    isSoftwareKeyboardVisible: isSoftwareKeyboardVisible,
+                    baseMinHeight: baseTextMinHeight
                 )
 
                 if let replying = scene.replyingToMessage {
@@ -451,7 +461,7 @@ struct GlassChatComposer: View {
             // Pure translucent Liquid Glass while floating over full-bleed messages; switches to a
             // readable flat card only when a docked software keyboard physically sits beneath it.
             #if canImport(UIKit)
-            .modifier(HCComposerSurface(flat: isSoftwareKeyboardVisible))
+            .modifier(HCComposerSurface(flat: isSoftwareKeyboardVisible || isTabletopDeck))
             #else
             .modifier(HCComposerSurface(flat: false))
             #endif
