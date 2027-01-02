@@ -344,4 +344,12 @@ if [[ -n "$BINDING_TEAROFF_VIOLATIONS" ]]; then
   exit 1
 fi
 
+# 18. Apple-platform & crash-safety L1 static guards:
+#     - Forbid UISplitViewController / NavigationSplitView on UIKit paths (iOS 27.3.1 _solveLayout OOM)
+#     - Require HCTransferableFilename sanitization on .fileExporter(defaultFilename:) and .suggestedFileName on Transferable representations
+#     - Forbid #available(...) inside @ToolbarContentBuilder declaration bodies (Release -O buildLimitedAvailability link failure)
+#     - Require UserNotificationCenterAvailability.isAvailable() before UNUserNotificationCenter.current()
+#     - Require #if DEBUG protection in Tests/ when referencing #if DEBUG symbols from Sources/
+python3 -I ci/check_apple_crash_guards.py
+
 echo "All engineering & crash-safety guards passed."
