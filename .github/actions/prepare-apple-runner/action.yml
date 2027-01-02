@@ -117,8 +117,8 @@ runs:
           fi
           if [ "$RELEASE_BUILD" = "true" ]; then
             packages_dir="$RUNNER_TEMP/SourcePackages-release"
-            # Release archives use fresh per-job DerivedData under RUNNER_TEMP where cross-DD CAS
-            # misses and adds cold overhead; keep CAS for stable per-instance CI DerivedData only.
+            # Release archives keep clean per-job DerivedData and leave CAS disabled to stay
+            # isolated from PR build caches and preserve unmapped release archive debug paths.
             cas_path=""
             cas_limit=""
           elif [ -f "$GITHUB_WORKSPACE/ci/self-hosted/spm-cache.sh" ]; then

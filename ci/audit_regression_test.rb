@@ -653,11 +653,44 @@ class AuditRegressionTest
     repo_checks_run = (workflow.dig('jobs', 'repo-checks', 'steps') || []).map { |s| s['run'].to_s }.join("\n")
     assert_includes repo_checks_run, 'bash ci/run_ios_smoke_and_audit.sh --self-test'
 
-    # Xcode 27.2 CAS compilation caching: wired on self-hosted stable DerivedData, disabled on release archives.
+    # Xcode 27.2 CAS compilation caching: wired on self-hosted stable DerivedData with all 5
+    # path-independent relocatable flags, and disabled on release archives.
     prepare_action = File.read(File.join(root, '.github/actions/prepare-apple-runner/action.yml'))
     assert_includes prepare_action, 'HC_COMPILATION_CACHE_CAS_PATH'
     assert_includes prepare_action, 'HC_COMPILATION_CACHE_LIMIT_SIZE'
     assert_includes prepare_action, 'HC_XCODEBUILD_JOBS'
+
+    relocatable_cas_flags = %w[
+      COMPILATION_CACHE_ENABLE_DETACHED_KEY_QUERIES=YES
+      SWIFT_ENABLE_PREFIX_MAPPING=YES
+      SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES
+      CLANG_ENABLE_PREFIX_MAPPING=YES
+      CLANG_ENABLE_PROJECT_PREFIX_MAPPING=YES
+    ]
+    %w[
+      .github/workflows/ios-ci.yml
+      ci/run_ios_smoke_and_audit.sh
+      ci/run_all_tests.sh
+      .dev.json
+    ].each do |rel_path|
+      content = File.read(File.join(root, rel_path))
+      assert_includes content, 'COMPILATION_CACHE_ENABLE_CACHING=YES'
+      # Every block that enables CAS must pass all 5 Xcode 27 relocatable flags.
+      enable_count = content.scan(/COMPILATION_CACHE_ENABLE_CACHING=YES/).length
+      relocatable_cas_flags.each do |flag|
+        flag_count = content.scan(Regexp.new(Regexp.escape(flag))).length
+        assert(
+          flag_count >= enable_count,
+          "#{rel_path}: expected #{flag} alongside every COMPILATION_CACHE_ENABLE_CACHING=YES (#{flag_count} < #{enable_count})"
+        )
+      end
+    end
+
+    baseline_path = File.join(root, 'ci/ui-test-durations-baseline.json')
+    assert(File.exist?(baseline_path), 'Missing ci/ui-test-durations-baseline.json')
+    baseline_json = JSON.parse(File.read(baseline_path))
+    assert(baseline_json['iphone'].is_a?(Hash) && !baseline_json['iphone'].empty?, 'Baseline must define iphone weights')
+    assert(baseline_json['ipad'].is_a?(Hash) && !baseline_json['ipad'].empty?, 'Baseline must define ipad weights')
 
     release = YAML.load_file(File.join(root, '.github/workflows/release.yml'))
     assert_equal 'smoke', release.dig('jobs', 'tests', 'with', 'ui_scope')
