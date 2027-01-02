@@ -538,21 +538,17 @@ struct FLP514DuoTabletopPostureTests {
                     standardContent: { AnyView(Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)) }
                 )
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    VStack(spacing: 0) {
-                        TodoStateProbe(state: state, summary: summary)
-                        ChatHoistedTopBannersStrip(
-                            showsLiveTurn: false,
-                            isKeyboardActive: false,
-                            sessionKey: scene.activeSessionKey,
-                            isSearchBarVisible: true,
-                            searchBar: {
-                                AnyView(
-                                    Color.clear
-                                        .frame(height: 36)
-                                        .onAppear {
-                                            state.searchOnAppearCount += 1
-                                        }
-                                )
+                    ChatHoistedTopBannersStrip {
+                        AnyView(
+                            VStack(spacing: 0) {
+                                TodoStateProbe(state: state, summary: summary)
+                                ChatActiveTodosStrip(isKeyboardActive: false)
+                                    .id(scene.activeSessionKey)
+                                Color.clear
+                                    .frame(height: 36)
+                                    .onAppear {
+                                        state.searchOnAppearCount += 1
+                                    }
                             }
                         )
                     }
@@ -601,15 +597,20 @@ struct FLP514DuoTabletopPostureTests {
         host.endAppearanceTransition()
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
         #elseif canImport(AppKit)
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 669, height: 951),
-            styleMask: [.titled],
-            backing: .buffered,
-            defer: false
-        )
         let host = NSHostingView(rootView: rootView)
         host.frame = NSRect(x: 0, y: 0, width: 669, height: 951)
+        let window = NSWindow(
+            contentRect: host.frame,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: true
+        )
+        window.isReleasedWhenClosed = false
         window.contentView = host
+        defer {
+            window.contentView = nil
+            window.close()
+        }
         host.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
         #endif

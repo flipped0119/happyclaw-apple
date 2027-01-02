@@ -42,16 +42,6 @@ extension ChatFeatureView {
         }
     }
 
-    private var hoistedTopBannersStrip: some View {
-        ChatHoistedTopBannersStrip(
-            showsLiveTurn: showsLiveTurn,
-            isKeyboardActive: isKeyboardActive,
-            sessionKey: scene.activeSessionKey,
-            isSearchBarVisible: isSearchBarVisible,
-            searchBar: { AnyView(inChatSearchBar()) }
-        )
-    }
-
     private var standardChatContentVStack: some View {
         VStack(spacing: 0) {
             // One scroll surface per session, opening phase and engine; the SwiftUI adapter's
@@ -222,10 +212,28 @@ extension ChatFeatureView {
         // `ChatTabletopAdaptiveSurface` so switching into/out of Duo Tabletop Posture never unmounts
         // collapsed task plan state or replays search `.onAppear` focus/jump side effects (FLP-514).
         .safeAreaInset(edge: .top, spacing: 0) {
-            hoistedTopBannersStrip
+            ChatHoistedTopBannersStrip {
+                AnyView(hoistedTopBannersContent)
+            }
         }
         .background { chatPageObserversHost }
         .background { chatTabletopPostureObserver }
+    }
+
+    @ViewBuilder
+    private var hoistedTopBannersContent: some View {
+        // Leaf banners isolate global `usageLimitWaits` and `runnerStates` dictionaries so
+        // background session start/finish never invalidates the active chat list or composer.
+        ChatUsageLimitWaitBanner()
+        ChatActiveRunnerBanner(showsLiveTurn: showsLiveTurn)
+        // Reads the live reducer (todos); a leaf of its own keeps that per-token dependency
+        // out of this page's body, and `.id` isolates manual collapse state per session.
+        ChatActiveTodosStrip(isKeyboardActive: isKeyboardActive)
+            .id(scene.activeSessionKey)
+        if isSearchBarVisible {
+            inChatSearchBar()
+                .transition(.move(edge: .top).combined(with: .opacity))
+        }
     }
 
     private var chatTabletopPostureObserver: some View {
@@ -663,26 +671,11 @@ struct ChatJumpToBottomButton: View {
 /// Tabletop Posture switches while keeping `ChatFeatureView.body`'s Debug stack frame shallow.
 struct ChatHoistedTopBannersStrip: View {
     @Environment(\.hcPalette) private var palette
-    let showsLiveTurn: Bool
-    let isKeyboardActive: Bool
-    let sessionKey: String?
-    let isSearchBarVisible: Bool
-    let searchBar: () -> AnyView
+    let content: () -> AnyView
 
     var body: some View {
         VStack(spacing: 0) {
-            // Leaf banners isolate global `usageLimitWaits` and `runnerStates` dictionaries so
-            // background session start/finish never invalidates the active chat list or composer.
-            ChatUsageLimitWaitBanner()
-            ChatActiveRunnerBanner(showsLiveTurn: showsLiveTurn)
-            // Reads the live reducer (todos); a leaf of its own keeps that per-token dependency
-            // out of this page's body, and `.id` isolates manual collapse state per session.
-            ChatActiveTodosStrip(isKeyboardActive: isKeyboardActive)
-                .id(sessionKey)
-            if isSearchBarVisible {
-                searchBar()
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            }
+            content()
         }
         .background(palette.canvas)
     }
