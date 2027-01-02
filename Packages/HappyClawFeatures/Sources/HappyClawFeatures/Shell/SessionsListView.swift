@@ -17,7 +17,7 @@ struct SessionsSidebarStylePolicy: Equatable, Sendable {
     var sectionSpacing: CGFloat { isSidebarColumn ? 0 : SessionCardMetrics.sectionSpacing }
     var leadingInset: CGFloat { 16 }
     var filterBarHorizontalInset: CGFloat { isSidebarColumn ? 8 : 0 }
-    var bottomScrollMargin: CGFloat { isSidebarColumn ? 16 : 0 }
+    var bottomScrollMargin: CGFloat { isSidebarColumn ? 28 : 0 }
     var directoryInsets: EdgeInsets? {
         isSidebarColumn ? EdgeInsets(top: 6, leading: leadingInset, bottom: 6, trailing: 16) : nil
     }
@@ -332,7 +332,7 @@ struct SessionsListContentView: View {
         AnyView(
             List {
                 #if canImport(UIKit)
-                if !feedModel.isSearchActive { cardControls }
+                if !feedModel.isSearchActive && !isSidebarColumn { cardControls }
                 #endif
                 if showWorkspaceDirectoryMode {
                     workspaceDirectorySections
@@ -373,8 +373,11 @@ struct SessionsListContentView: View {
             .hcSoftScrollEdge()
         switch style.listStyle {
         case .sidebar:
-            // Preserve iOS 26/27 native floating Liquid Glass sidebar material without an opaque backdrop.
-            styled.listStyle(.sidebar)
+            // Clear SwiftUI List's opaque backdrop so the floating drawer's native UIGlassEffect
+            // refracts underlying chat content cleanly (FLP-533).
+            styled
+                .scrollContentBackground(.hidden)
+                .listStyle(.sidebar)
         case .insetGrouped:
             styled
                 .scrollContentBackground(.hidden)
@@ -491,20 +494,39 @@ struct SessionsListContentView: View {
         @Bindable var bindableScene = scene
         if isSidebarColumn {
             #if canImport(UIKit)
-            // On-demand search triggered strictly from the bottom-left `🔍` glass capsule or
-            // collapsed rail search button so the sidebar top stays clean at rest (FLP-498).
+            // Pin the minimalist header row (`[ ◧ 对话 ▾  ⚟ ]`) above the scroll view via
+            // `.safeAreaInset(edge: .top)` so pull-to-refresh never drags the header down (FLP-533).
             let showsSearch = SidebarOnDemandSearchPolicy.isSearchVisible(
                 isPresented: scene.sidebarSearchPresented,
                 query: feedModel.query
             )
             view.safeAreaInset(edge: .top, spacing: 0) {
-                if showsSearch {
-                    SidebarOnDemandSearchBar(
-                        query: $bindableFeed.query,
-                        isPresented: $bindableScene.sidebarSearchPresented,
-                        prompt: SessionsListContentView.searchPrompt
-                    )
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                VStack(spacing: 0) {
+                    SidebarMinimalHeaderRow(
+                        palette: palette,
+                        leadingInset: sidebarStyle.leadingInset,
+                        grouped: showWorkspaceDirectoryMode,
+                        isWorkspaceFiltered: feedModel.isWorkspaceFiltered,
+                        statusFilter: feedModel.statusFilter,
+                        statusCounts: feedModel.statusCounts,
+                        directoryFilterMode: directoryFilterMode,
+                        onClearWorkspaceFilter: { feedModel.clearWorkspaceFilter() },
+                        onClearStatusFilter: { feedModel.statusFilter = .all },
+                        onClearDirectoryFilter: { directoryFilterMode = .all },
+                        onSelectGrouped: { setWorkspaceDirectoryMode($0) },
+                        onSelectStatus: { feedModel.statusFilter = $0 },
+                        onSelectDirectoryFilter: { directoryFilterMode = $0 }
+                    ) {
+                        scopeTitleMenu(toolbarLayout, style: .minimalHeader)
+                    }
+                    if showsSearch {
+                        SidebarOnDemandSearchBar(
+                            query: $bindableFeed.query,
+                            isPresented: $bindableScene.sidebarSearchPresented,
+                            prompt: SessionsListContentView.searchPrompt
+                        )
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                    }
                 }
             }
             .animation(HCMotion.resolve(HCMotion.quick, reduceMotion: reduceMotion), value: showsSearch)
@@ -537,76 +559,53 @@ struct SessionsListContentView: View {
 
     private var cardControls: some View {
         Section {
-            if isSidebarColumn {
-                SidebarMinimalHeaderRow(
-                    palette: palette,
-                    leadingInset: sidebarStyle.leadingInset,
-                    grouped: showWorkspaceDirectoryMode,
-                    isWorkspaceFiltered: feedModel.isWorkspaceFiltered,
-                    statusFilter: feedModel.statusFilter,
-                    statusCounts: feedModel.statusCounts,
-                    directoryFilterMode: directoryFilterMode,
-                    onClearWorkspaceFilter: { feedModel.clearWorkspaceFilter() },
-                    onClearStatusFilter: { feedModel.statusFilter = .all },
-                    onClearDirectoryFilter: { directoryFilterMode = .all },
-                    onSelectGrouped: { setWorkspaceDirectoryMode($0) },
-                    onSelectStatus: { feedModel.statusFilter = $0 },
-                    onSelectDirectoryFilter: { directoryFilterMode = $0 }
-                ) {
-                    scopeTitleMenu(toolbarLayout, style: .minimalHeader)
-                }
-                .listRowInsets(EdgeInsets())
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-            } else {
-                SessionListModeToggleBar(grouped: showWorkspaceDirectoryMode, palette: palette) {
-                    setWorkspaceDirectoryMode($0)
-                }
-                .listRowInsets(EdgeInsets())
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
+            SessionListModeToggleBar(grouped: showWorkspaceDirectoryMode, palette: palette) {
+                setWorkspaceDirectoryMode($0)
+            }
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
 
-                if !showWorkspaceDirectoryMode, let filteredWorkspaceName = feedModel.activeWorkspaceFilterName {
-                    CompactWorkspaceFilterBanner(workspaceName: filteredWorkspaceName, palette: palette) {
-                        feedModel.clearWorkspaceFilter()
+            if !showWorkspaceDirectoryMode, let filteredWorkspaceName = feedModel.activeWorkspaceFilterName {
+                CompactWorkspaceFilterBanner(workspaceName: filteredWorkspaceName, palette: palette) {
+                    feedModel.clearWorkspaceFilter()
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            }
+
+            if !showWorkspaceDirectoryMode {
+                let chips = SessionStatusFilter.visibleChips(counts: feedModel.statusCounts, selected: feedModel.statusFilter)
+                if !chips.isEmpty {
+                    SessionStatusFilterBar(
+                        chips: chips,
+                        selected: feedModel.statusFilter,
+                        counts: feedModel.statusCounts,
+                        palette: palette
+                    ) { filter in
+                        feedModel.statusFilter = filter
                     }
-                    .listRowInsets(EdgeInsets())
+                    .listRowInsets(EdgeInsets(
+                        top: 0,
+                        leading: sidebarStyle.filterBarHorizontalInset,
+                        bottom: 0,
+                        trailing: sidebarStyle.filterBarHorizontalInset
+                    ))
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
-                }
-
-                if !showWorkspaceDirectoryMode {
-                    let chips = SessionStatusFilter.visibleChips(counts: feedModel.statusCounts, selected: feedModel.statusFilter)
-                    if !chips.isEmpty {
-                        SessionStatusFilterBar(
-                            chips: chips,
-                            selected: feedModel.statusFilter,
-                            counts: feedModel.statusCounts,
-                            palette: palette
-                        ) { filter in
-                            feedModel.statusFilter = filter
-                        }
-                        .listRowInsets(EdgeInsets(
-                            top: 0,
-                            leading: sidebarStyle.filterBarHorizontalInset,
-                            bottom: 0,
-                            trailing: sidebarStyle.filterBarHorizontalInset
-                        ))
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                        if let note = SessionStatusFilter.partialCountsNote(
-                            isPartial: feedModel.statusCountsArePartial,
-                            filter: feedModel.statusFilter,
-                            showsTooltips: SessionStatusFilter.platformShowsTooltips
-                        ) {
-                            Text(note)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .accessibilityIdentifier("session-filter-partial")
-                                .listRowInsets(nil)
-                                .listRowBackground(Color.clear)
-                                .listRowSeparator(.hidden)
-                        }
+                    if let note = SessionStatusFilter.partialCountsNote(
+                        isPartial: feedModel.statusCountsArePartial,
+                        filter: feedModel.statusFilter,
+                        showsTooltips: SessionStatusFilter.platformShowsTooltips
+                    ) {
+                        Text(note)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("session-filter-partial")
+                            .listRowInsets(nil)
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
                     }
                 }
             }
@@ -716,10 +715,11 @@ struct SessionsListContentView: View {
                     }
                 }
             } else {
+                let firstSectionID = sections.first?.id
                 ForEach(sections) { section in
                     Section {
                         // Plain list: header as an ordinary row so it does not stick.
-                        sectionHeader(section)
+                        sectionHeader(section, isFirst: section.id == firstSectionID)
                             .accessibilityIdentifier(
                                 section.customGroupId.map { "chat-list-section-group-\($0)" }
                                     ?? "chat-list-section-\(section.bucket.rawValue)"
@@ -777,8 +777,10 @@ struct SessionsListContentView: View {
     }
 
     @ViewBuilder
-    private func sectionHeader(_ section: SessionFeedRenderedSection) -> some View {
-        if usesCardFeed {
+    private func sectionHeader(_ section: SessionFeedRenderedSection, isFirst: Bool = false) -> some View {
+        if isSidebarColumn {
+            SidebarSectionHeaderView(section: section, isFirst: isFirst, palette: palette)
+        } else if usesCardFeed {
             SessionCardSectionHeader(title: section.title, palette: palette)
         } else {
             Text(section.title)

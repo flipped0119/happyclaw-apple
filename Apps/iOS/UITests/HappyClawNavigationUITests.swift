@@ -46,7 +46,7 @@ final class HappyClawNavigationUITests: XCTestCase {
         let app = XCUIApplication.happyClaw()
         // 历史条数可用 TEST_RUNNER_HC_LONG_HISTORY 覆盖，便于对比不同会话长度下的耗时。
         let history = ProcessInfo.processInfo.environment["HC_LONG_HISTORY"] ?? "1500"
-        app.launchArguments = ["--demo", "--demo-long-history=\(history)"]
+        app.launchArguments = ["--demo", "--open-chat", "--demo-long-history=\(history)"]
         app.launch()
 
         let more = app.buttons["更多会话操作"]

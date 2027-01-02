@@ -51,7 +51,7 @@ final class HappyClawAppLockUITests: XCTestCase {
     @MainActor
     func testRejectedAuthenticationKeepsChatHidden() throws {
         let app = XCUIApplication.happyClaw()
-        app.launchArguments = ["--demo", "--demo-app-lock=fail"]
+        app.launchArguments = ["--demo", "--open-chat", "--demo-app-lock=fail"]
         app.launch()
         XCTAssertTrue(
             app.staticTexts["HappyClaw 已锁定"].waitForExistence(timeout: 30),
@@ -85,7 +85,7 @@ final class HappyClawAppLockUITests: XCTestCase {
     @MainActor
     private func launchDemoChat(lockArgument: String) -> XCUIApplication {
         let app = XCUIApplication.happyClaw()
-        app.launchArguments = ["--demo", "--demo-long-history=400", "--reset-read-anchors", lockArgument]
+        app.launchArguments = ["--demo", "--open-chat", "--demo-long-history=400", "--reset-read-anchors", lockArgument]
         app.launch()
         XCTAssertTrue(
             app.chatChromeAnchor.waitForExistence(timeout: 30),

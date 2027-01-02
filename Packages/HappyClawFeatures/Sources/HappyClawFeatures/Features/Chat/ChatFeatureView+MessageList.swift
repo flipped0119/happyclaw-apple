@@ -69,10 +69,10 @@ extension ChatFeatureView {
                         onOpenInspectorFromMenu: { openInspectorFromMenu() }
                     )
                 }
-                // True floating Liquid Glass bottom (FLP-498 / Alma): the scroll list extends full-bleed
-                // behind the Home Indicator while the dock floats in `.overlay(alignment: .bottom)` and
-                // syncs its exact overlap into `UICollectionView.contentInset.bottom`.
-                .overlay(alignment: .bottom) {
+                // True floating Liquid Glass bottom (FLP-498 / FLP-533 / Alma): the scroll list extends
+                // full-bleed behind the Home Indicator while `.hcSafeAreaBar(edge: .bottom)` tracks real
+                // keyboard dismissal and Split View focus changes without stranding the composer mid-screen.
+                .hcSafeAreaBar(edge: .bottom, spacing: 0) {
                     ChatBottomInsetDockView(
                         scene: scene,
                         scroll: scroll,
@@ -80,6 +80,7 @@ extension ChatFeatureView {
                         showsLiveTurn: showsLiveTurn,
                         horizontalPadding: horizontalPadding,
                         composerHorizontalPadding: composerHorizontalPadding,
+                        composerPaddingInsets: composerPaddingInsets,
                         isKeyboardActive: isKeyboardActive,
                         isSoftwareKeyboardCoveringComposer: isSoftwareKeyboardCoveringComposer,
                         isCompactFloatingCollapsed: isCompactFloatingCollapsed,
@@ -102,6 +103,7 @@ extension ChatFeatureView {
                         showsLiveTurn: showsLiveTurn,
                         horizontalPadding: horizontalPadding,
                         composerHorizontalPadding: composerHorizontalPadding,
+                        composerPaddingInsets: composerPaddingInsets,
                         isKeyboardActive: isKeyboardActive,
                         isSoftwareKeyboardCoveringComposer: isSoftwareKeyboardCoveringComposer,
                         isCompactFloatingCollapsed: isCompactFloatingCollapsed,
@@ -218,6 +220,9 @@ extension ChatFeatureView {
         }
         .background { chatPageObserversHost }
         .background { chatTabletopPostureObserver }
+        #if canImport(UIKit)
+        .background { ChatHorizontalSafeAreaObserver(metrics: $horizontalSafeAreaMetrics) }
+        #endif
     }
 
     @ViewBuilder
@@ -495,7 +500,8 @@ extension ChatFeatureView {
         }
         .padding(.top, 10)
         .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
-        .padding(.horizontal, horizontalPadding)
+        .padding(.leading, readingColumnPaddingInsets.leading)
+        .padding(.trailing, readingColumnPaddingInsets.trailing)
         .frame(maxWidth: .infinity)
         .coordinateSpace(.named(Self.contentSpace))
         .hcResignsComposerOnConversationTap {
@@ -581,6 +587,8 @@ struct ChatScrollOverlay: View {
     let scroll: ChatScrollController
     let showsLiveTurn: Bool
     let horizontalPadding: CGFloat
+    var leadingPadding: CGFloat? = nil
+    var trailingPadding: CGFloat? = nil
     var hideJumpButton: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -599,7 +607,8 @@ struct ChatScrollOverlay: View {
             }
         }
         .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
-        .padding(.horizontal, horizontalPadding)
+        .padding(.leading, leadingPadding ?? horizontalPadding)
+        .padding(.trailing, trailingPadding ?? horizontalPadding)
         .padding(.bottom, showsJumpButton ? 8 : 0)
         .frame(maxWidth: .infinity)
         .allowsHitTesting(showsJumpButton)

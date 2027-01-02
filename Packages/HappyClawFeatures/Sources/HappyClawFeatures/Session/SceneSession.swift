@@ -103,6 +103,11 @@ public final class SceneSession: Identifiable {
             if !isReconcilingRegularSettingsTab, nextSection != .platform, settingsSheetPresented {
                 settingsSheetPresented = false
             }
+            if previousSection != nextSection, nextSection == .chat,
+               !isReconcilingRegularSettingsTab, !settingsSheetPresented,
+               !isCompactConversationListRoot, !isDisconnected, let key = activeSessionKey {
+                acknowledgeSessionViewed(key: key)
+            }
         }
     }
     public var inspectorPresented = false
@@ -151,6 +156,21 @@ public final class SceneSession: Identifiable {
     public var commandPaletteSearchOnly = false
     public var showQuickSwitcher = false
     public var pendingOpenChatDetail = false
+    /// True while a compact shell is parked on the conversation list root (no `.session` detail pushed).
+    /// Suppresses visible-session registration so completions of the restored default session still
+    /// record unread markers until the user actually opens the conversation (FLP-533).
+    public var isCompactConversationListRoot = false {
+        didSet {
+            guard isCompactConversationListRoot != oldValue else { return }
+            publishVisibleSession()
+            if !isCompactConversationListRoot,
+               !isDisconnected,
+               HCShellChromePolicy.section(for: selectedTab) == .chat,
+               let key = activeSessionKey {
+                acknowledgeSessionViewed(key: key)
+            }
+        }
+    }
     public var openChatDetailTrigger = 0
     public var scrollToBottomTrigger = 0
     public var contentPlacementTrigger = 0
@@ -550,6 +570,7 @@ public final class SceneSession: Identifiable {
         commandPaletteSearchOnly = false
         showQuickSwitcher = false
         pendingOpenChatDetail = false
+        isCompactConversationListRoot = false
         showWorkspaceFilesSheet = false
         pendingFilesBrowserSubpath = ""
         contextResetTarget = nil
@@ -679,25 +700,6 @@ public final class SceneSession: Identifiable {
                 Array(expandedWorkspaces),
                 forKey: store.scopedDefaultsKey(AppStore.expandedWorkspacesDefaultsKey)
             )
-        }
-    }
-
-    func publishVisibleSession() {
-        guard !isDisconnected else { return }
-        environment.sceneRegistry.updateVisibleSession(
-            scene: id,
-            sessionKey: activeSessionKey,
-            isMainWindow: isMainWindow
-        )
-        guard !isApplyingSelectionBatch else { return }
-        let visible = environment.sceneRegistry.visibleSessionKeys
-        if let key = activeSessionKey {
-            // Background windows must not steal `activeChatJid` from foreground windows.
-            if visible.contains(key) {
-                accountSession?.selectTransportChat(key)
-            }
-        } else if let active = accountSession?.transportChatJid, !visible.contains(active) {
-            accountSession?.selectTransportChat(visible.first)
         }
     }
 

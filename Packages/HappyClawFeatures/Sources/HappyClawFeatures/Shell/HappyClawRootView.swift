@@ -349,6 +349,16 @@ private struct MainShellView: View {
                 } else if scene.chatInboxPresented {
                     // Converge open Inbox sheet into CompactChatWorkbenchView's navigation stack without ghost modals.
                     scene.selectedTab = .chat
+                } else if HCCompactLaunchRoutePolicy.shouldPreserveActiveChatOnRegularToCompactFold(
+                    wasRegular: wasRegular,
+                    nowRegular: nowRegular,
+                    activeTab: scene.selectedTab,
+                    settingsSheetPresented: scene.settingsSheetPresented,
+                    chatInboxPresented: scene.chatInboxPresented,
+                    hasActiveSession: scene.selectedWorkspaceJid != nil && scene.selectedSessionId != nil
+                ) {
+                    // Warm fold from an open regular conversation preserves the active chat in compact width (FLP-533).
+                    scene.openChatDetail()
                 }
             } else if !wasRegular && nowRegular {
                 if HCShellChromePolicy.section(for: scene.selectedTab) == .platform {
@@ -410,6 +420,39 @@ private struct MainShellView: View {
 
 private typealias CompactChatRoute = HCAdaptiveNavigationPolicy.CompactChatStackRoute
 
+/// Pure launch-routing rule for compact-width shells (iPhone / folded iPhone Duo, FLP-533):
+/// - Cold launch always lands cleanly on the conversation list instead of force-pushing the last
+///   session (`autoPushesLastSessionOnColdLaunch == false`).
+/// - Explicit deep links / push notifications / App Intents (`pendingOpenChatDetail`), UI-test
+///   `--open-chat` launch arguments, and warm folds from an open regular chat into compact width
+///   route directly into the active conversation.
+enum HCCompactLaunchRoutePolicy {
+    static let autoPushesLastSessionOnColdLaunch = false
+
+    static func shouldPushChatOnLaunch(
+        hasPendingOpenChatDetail: Bool,
+        launchArguments: [String]
+    ) -> Bool {
+        hasPendingOpenChatDetail || launchArguments.contains("--open-chat")
+    }
+
+    static func shouldPreserveActiveChatOnRegularToCompactFold(
+        wasRegular: Bool,
+        nowRegular: Bool,
+        activeTab: AppTab,
+        settingsSheetPresented: Bool,
+        chatInboxPresented: Bool,
+        hasActiveSession: Bool
+    ) -> Bool {
+        wasRegular
+            && !nowRegular
+            && HCShellChromePolicy.section(for: activeTab) == .chat
+            && !settingsSheetPresented
+            && !chatInboxPresented
+            && hasActiveSession
+    }
+}
+
 /// Compact-width Chat workbench (iPhone / folded Duo 5.4" / iPad Slide Over):
 /// uses native `NavigationStack` + `.navigationDestination` with `.toolbar(.hidden, for: .tabBar)`
 /// so pushing a conversation hides the bottom tab bar cleanly and popping back restores it reliably.
@@ -417,8 +460,9 @@ private struct CompactChatWorkbenchView: View {
     @Environment(SceneSession.self) private var scene
     @State private var preferredCompactColumn: NavigationSplitViewColumn = .detail
     @State private var compactPath: [CompactChatRoute] = []
-    @State private var didSeedInitialCompactRoute = false
-    /// Launch arguments apply once per process.
+    @State private var didConsumeOpenChatLaunchArg = false
+    @State private var pendingLaunchArgOpenChat = false
+    /// Non-routing launch arguments apply once per process.
     @MainActor private static var didApplyLaunchArgs = false
     var body: some View {
         @Bindable var bindableScene = scene
@@ -437,6 +481,7 @@ private struct CompactChatWorkbenchView: View {
                         willPushNavigationDetail: willPushDetail
                     )
                     if willPushDetail {
+                        scene.isCompactConversationListRoot = false
                         compactPath = [target]
                     }
                 }
@@ -475,21 +520,33 @@ private struct CompactChatWorkbenchView: View {
             SessionInspectorView()
         }
         .onAppear {
+            syncCompactConversationListVisibility()
             scene.seedSelectionSynchronouslyIfPossible()
-            seedInitialCompactRouteIfNeeded()
+            let args = ProcessInfo.processInfo.arguments
+            if !didConsumeOpenChatLaunchArg,
+               HCCompactLaunchRoutePolicy.shouldPushChatOnLaunch(
+                   hasPendingOpenChatDetail: false,
+                   launchArguments: args
+               ) {
+                didConsumeOpenChatLaunchArg = true
+                pendingLaunchArgOpenChat = true
+            }
             consumePendingOpenChatDetail()
+            consumePendingLaunchArgOpenChatIfReady()
             if scene.chatInboxPresented {
                 compactPath = HCAdaptiveNavigationPolicy.compactChatPath(compactPath, inboxPresented: true)
             }
+            syncCompactConversationListVisibility()
         }
         .onChange(of: scene.selectedSessionId) { _, _ in
-            seedInitialCompactRouteIfNeeded()
+            consumePendingLaunchArgOpenChatIfReady()
         }
         .onChange(of: scene.chatInboxPresented) { _, presented in
             let next = HCAdaptiveNavigationPolicy.compactChatPath(compactPath, inboxPresented: presented)
             if next != compactPath { compactPath = next }
         }
         .onChange(of: compactPath) { _, path in
+            syncCompactConversationListVisibility()
             // 用户从收件箱返回（系统返回按钮或侧滑）时同步收起状态。
             let presented = HCAdaptiveNavigationPolicy.inboxPresented(
                 afterCompactPathChange: path,
@@ -509,29 +566,36 @@ private struct CompactChatWorkbenchView: View {
             guard !Self.didApplyLaunchArgs else { return }
             Self.didApplyLaunchArgs = true
             let args = ProcessInfo.processInfo.arguments
-            if args.contains("--open-chat") {
-                preferredCompactColumn = .detail
-                pushActiveSessionInCompact()
-            }
             if args.contains("--open-inspector") {
                 scene.inspectorPresented = true
             }
         }
     }
 
-    private func seedInitialCompactRouteIfNeeded() {
-        guard !didSeedInitialCompactRoute else { return }
-        guard let wsJid = scene.selectedWorkspaceJid, let sid = scene.selectedSessionId else { return }
-        didSeedInitialCompactRoute = true
-        if compactPath.isEmpty {
-            compactPath = [.session(.init(workspaceJid: wsJid, sessionId: sid))]
+    private func consumePendingLaunchArgOpenChatIfReady() {
+        guard pendingLaunchArgOpenChat,
+              scene.selectedWorkspaceJid != nil,
+              scene.selectedSessionId != nil else { return }
+        pendingLaunchArgOpenChat = false
+        preferredCompactColumn = .detail
+        pushActiveSessionInCompact()
+    }
+
+    private func syncCompactConversationListVisibility() {
+        let showsSessionDetail = compactPath.contains { route in
+            if case .session = route { return true }
+            return false
+        }
+        let isAtListRoot = !showsSessionDetail
+        if scene.isCompactConversationListRoot != isAtListRoot {
+            scene.isCompactConversationListRoot = isAtListRoot
         }
     }
 
     private func pushActiveSessionInCompact() {
         guard let wsJid = scene.selectedWorkspaceJid,
               let sid = scene.selectedSessionId else { return }
-        didSeedInitialCompactRoute = true
+        scene.isCompactConversationListRoot = false
         let route = CompactChatRoute.session(.init(workspaceJid: wsJid, sessionId: sid))
         if compactPath.last != route {
             compactPath = [route]

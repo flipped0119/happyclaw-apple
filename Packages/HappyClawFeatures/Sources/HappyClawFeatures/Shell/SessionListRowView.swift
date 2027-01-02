@@ -81,8 +81,9 @@ struct SessionListRowContentView: View {
         }
     }
 
-    /// Minimalist single-line expanded sidebar row (FLP-498): clean title + generous breathing room,
-    /// with folded background subtasks represented by a quiet clickable trailing `• N` badge.
+    /// Minimalist single-line expanded sidebar row (FLP-498 / FLP-533): clean title + generous
+    /// breathing room, with restrained monochrome neutral count capsules and status labels
+    /// (reserving subtle semantic color strictly for genuine waiting/approval or failure states).
     private var sidebarRowContent: some View {
         let dot = SessionStatusDot.Kind(state: state)
         return HStack(alignment: .center, spacing: 8) {
@@ -92,7 +93,7 @@ struct SessionListRowContentView: View {
             } label: {
                 HStack(alignment: .center, spacing: 7) {
                     if dot.isVisible {
-                        SessionStatusDot(kind: dot, palette: palette)
+                        SessionStatusDot(kind: dot, palette: palette, monochromeRestrained: true)
                             .accessibilityHidden(true)
                     }
                     if state.isAutomationRun {
@@ -114,7 +115,11 @@ struct SessionListRowContentView: View {
                             .accessibilityHidden(true)
                     }
                     Text(state.title)
-                        .font(.subheadline.weight(state.isSelected || state.isUnread ? .semibold : .regular))
+                        .font(.subheadline.weight(
+                            state.isSelected || state.isUnread
+                                ? .semibold
+                                : (state.workItemFoldBadge != nil ? .medium : .regular)
+                        ))
                         .foregroundStyle(state.isAutomationRun ? palette.textSecondary : palette.textPrimary)
                         .lineLimit(SessionRowTypography.titleLineLimit(dynamicTypeSize))
                         .truncationMode(.tail)
@@ -123,13 +128,13 @@ struct SessionListRowContentView: View {
                         if let status = state.trailingStatus {
                             Text(status.label)
                                 .font(.caption2.weight(.medium))
-                                .foregroundStyle(statusColor(status).opacity(0.88))
+                                .foregroundStyle(sidebarTrailingStatusColor(status))
                                 .lineLimit(1)
                                 .layoutPriority(1)
                         } else if let timeLabel = state.timeLabel {
                             Text(timeLabel)
                                 .font(.caption2.monospacedDigit())
-                                .foregroundStyle(state.isUnread ? palette.accent : palette.textMuted)
+                                .foregroundStyle(state.isUnread ? palette.textSecondary : palette.textMuted)
                                 .lineLimit(1)
                                 .layoutPriority(1)
                         }
@@ -151,13 +156,15 @@ struct SessionListRowContentView: View {
                     callbacks.onToggleWorkItemFold?(state.id)
                 } label: {
                     HStack(spacing: 4) {
-                        Circle()
-                            .fill(workItemBadgeColor(badge.tone))
-                            .frame(width: 5.5, height: 5.5)
-                            .accessibilityHidden(true)
+                        if HCSidebarBadgeStylePolicy.showsWorkItemBadgeDot(for: badge.tone) {
+                            Circle()
+                                .fill(sidebarIndicatorColor(HCSidebarBadgeStylePolicy.workItemBadgeDotTint(for: badge.tone)))
+                                .frame(width: 5, height: 5)
+                                .accessibilityHidden(true)
+                        }
                         Text("\(badge.total)")
-                            .font(.caption2.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(badge.tone == .quiet ? palette.textSecondary : palette.textPrimary)
+                            .font(.caption2.weight(.medium).monospacedDigit())
+                            .foregroundStyle(badge.tone == .needsYou ? palette.textPrimary.opacity(0.88) : palette.textSecondary)
                         if badge.isExpanded {
                             Image(systemName: "chevron.down")
                                 .hcScaledFont(size: 8, weight: .semibold)
@@ -170,7 +177,7 @@ struct SessionListRowContentView: View {
                         Capsule().fill(
                             palette.isDark
                                 ? Color.white.opacity(badge.isExpanded ? 0.14 : 0.08)
-                                : Color.black.opacity(badge.isExpanded ? 0.10 : 0.05)
+                                : Color.black.opacity(badge.isExpanded ? 0.09 : 0.05)
                         )
                     )
                     .frame(minHeight: 30)
@@ -187,12 +194,17 @@ struct SessionListRowContentView: View {
         }
     }
 
-    private func workItemBadgeColor(_ tone: SessionRowWorkItemBadge.Tone) -> Color {
-        switch tone {
-        case .needsYou: return palette.warning
-        case .running: return palette.accent
-        case .quiet: return palette.textMuted.opacity(0.75)
+    private func sidebarIndicatorColor(_ tint: HCSidebarBadgeStylePolicy.IndicatorTint) -> Color {
+        switch tint {
+        case .monochromeMuted: return palette.textSecondary
+        case .monochromePrimary: return palette.textPrimary.opacity(0.65)
+        case .semanticWarning: return palette.warning.opacity(0.85)
+        case .semanticDanger: return palette.danger.opacity(0.82)
         }
+    }
+
+    private func sidebarTrailingStatusColor(_ status: SessionRowTrailingStatus) -> Color {
+        sidebarIndicatorColor(HCSidebarBadgeStylePolicy.trailingStatusTint(for: status))
     }
 
     /// Mac sidebar: the dense single line.
@@ -654,6 +666,7 @@ struct SessionStatusDot: View {
 
     let kind: Kind
     let palette: HappyClawPalette
+    var monochromeRestrained: Bool = false
     @ScaledMetric(relativeTo: .body) private var size: CGFloat = 6
 
     var body: some View {
@@ -661,7 +674,7 @@ struct SessionStatusDot: View {
             .fill(color.opacity(0.85))
             .frame(width: size, height: size)
             .overlay {
-                if kind == .running {
+                if kind == .running && !monochromeRestrained {
                     Circle()
                         .strokeBorder(color.opacity(0.28), lineWidth: 1.25)
                         .frame(width: size + 2.5, height: size + 2.5)
@@ -674,6 +687,15 @@ struct SessionStatusDot: View {
     }
 
     private var color: Color {
+        if monochromeRestrained {
+            switch kind {
+            case .idle: return .clear
+            case .waiting: return palette.warning
+            case .failed: return palette.danger
+            case .running: return palette.textSecondary
+            case .unreadDone: return palette.textPrimary.opacity(0.55)
+            }
+        }
         guard let status = kind.runStatus else { return .clear }
         return palette.status(status)
     }

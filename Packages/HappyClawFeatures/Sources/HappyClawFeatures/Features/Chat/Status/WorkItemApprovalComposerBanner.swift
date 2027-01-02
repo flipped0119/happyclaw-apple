@@ -19,6 +19,8 @@ struct WorkItemApprovalComposerBanner: View {
     #endif
 
     let horizontalPadding: CGFloat
+    var leadingPadding: CGFloat? = nil
+    var trailingPadding: CGFloat? = nil
 
     @State private var pendingConfirmation: PendingAction?
     @State private var detailItem: WorkItem?
@@ -243,7 +245,8 @@ struct WorkItemApprovalComposerBanner: View {
             borderColor: palette.warning.opacity(palette.isDark ? 0.45 : 0.35)
         )
         .frame(maxWidth: HCReadingColumnPolicy.composerMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
-        .padding(.horizontal, horizontalPadding)
+        .padding(.leading, leadingPadding ?? horizontalPadding)
+        .padding(.trailing, trailingPadding ?? horizontalPadding)
         .padding(.bottom, 6)
         .frame(maxWidth: .infinity)
         .transition(.move(edge: .bottom).combined(with: .opacity))

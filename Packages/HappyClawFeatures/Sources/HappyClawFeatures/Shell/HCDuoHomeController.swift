@@ -314,7 +314,7 @@ final class HCDuoHomeController: UIViewController {
     // MARK: - Drawer Chrome & Material
 
     var targetScrimAlpha: CGFloat {
-        pendingIsDark ? 0.42 : 0.22
+        HCDuoHomeLayoutPolicy.drawerScrimAlpha(isDark: pendingIsDark)
     }
 
     private func configureDrawerChrome() {
@@ -329,13 +329,14 @@ final class HCDuoHomeController: UIViewController {
         drawerShadowView.layer.shadowColor = UIColor.black.cgColor
         drawerShadowView.layer.shadowOffset = CGSize(width: 0, height: 10)
         drawerShadowView.layer.shadowRadius = 24
+        drawerShadowView.layer.shadowOpacity = 0
         view.addSubview(drawerShadowView)
 
         drawerChromeView.backgroundColor = .clear
-        drawerChromeView.clipsToBounds = true
+        drawerChromeView.clipsToBounds = false
         drawerChromeView.layer.cornerRadius = HCDuoHomeLayoutPolicy.drawerCornerRadius
         drawerChromeView.layer.cornerCurve = .continuous
-        drawerChromeView.layer.borderWidth = 0.5
+        drawerChromeView.layer.borderWidth = 0
         drawerChromeView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         drawerShadowView.addSubview(drawerChromeView)
 
@@ -349,45 +350,107 @@ final class HCDuoHomeController: UIViewController {
 
     private func applyDrawerMaterialIfNeeded(force: Bool = false) {
         guard isViewLoaded else { return }
-        let reduceTransparency = isReduceTransparencyEnabled() || pendingReduceGlassEffects
+        let reduceTransparency = isReduceTransparencyEnabled()
+        let effectiveOpaqueFallback = reduceTransparency || pendingReduceGlassEffects
         if !force,
-           lastAppliedReduceTransparency == reduceTransparency,
+           lastAppliedReduceTransparency == effectiveOpaqueFallback,
            lastAppliedGlassInBookMode == isUsingBookArrangement {
             return
         }
-        lastAppliedReduceTransparency = reduceTransparency
+        lastAppliedReduceTransparency = effectiveOpaqueFallback
         lastAppliedGlassInBookMode = isUsingBookArrangement
 
         if isUsingBookArrangement {
             primaryHost.view.backgroundColor = pendingSidebarColor
             primaryNav.view.backgroundColor = pendingSidebarColor
+            primaryHost.view.isOpaque = true
+            primaryNav.view.isOpaque = true
+            primaryNav.view.clipsToBounds = false
+            primaryNav.view.layer.cornerRadius = 0
+            if #available(iOS 26.0, *) {
+                primaryNav.view.cornerConfiguration = .corners(radius: .fixed(0))
+            }
             return
         }
 
-        drawerShadowView.layer.shadowOpacity = pendingIsDark ? 0.36 : 0.16
-        drawerChromeView.layer.borderColor = (
-            pendingIsDark
-                ? UIColor.white.withAlphaComponent(0.14)
-                : UIColor.black.withAlphaComponent(0.08)
-        ).cgColor
-
-        if reduceTransparency {
-            drawerGlassView.effect = nil
-            drawerTintView.backgroundColor = pendingSidebarColor
-            primaryHost.view.backgroundColor = pendingSidebarColor
-            primaryNav.view.backgroundColor = pendingSidebarColor
+        let supportsNativeGlass: Bool
+        if #available(iOS 26.0, *) {
+            supportsNativeGlass = true
         } else {
+            supportsNativeGlass = false
+        }
+
+        let usesNativeGlassChrome = HCDuoHomeLayoutPolicy.drawerUsesNativeGlassChrome(
+            reduceTransparency: reduceTransparency,
+            reduceGlassEffects: pendingReduceGlassEffects,
+            supportsNativeGlass: supportsNativeGlass
+        )
+
+        if usesNativeGlassChrome {
             if #available(iOS 26.0, *) {
                 let glass = UIGlassEffect(style: .regular)
-                glass.tintColor = pendingSidebarColor.withAlphaComponent(pendingIsDark ? 0.72 : 0.76)
+                // Pure native Liquid Glass with zero opaque paint tint so underlying chat
+                // content refracts cleanly through the floating drawer (FLP-533).
+                glass.tintColor = nil
                 drawerGlassView.effect = glass
-                drawerTintView.backgroundColor = .clear
+                drawerGlassView.cornerConfiguration = .corners(radius: .fixed(HCDuoHomeLayoutPolicy.drawerCornerRadius))
+                primaryNav.view.cornerConfiguration = .corners(radius: .fixed(HCDuoHomeLayoutPolicy.drawerCornerRadius))
+            }
+            drawerShadowView.layer.shadowOpacity = 0
+            drawerShadowView.layer.shadowPath = nil
+            drawerChromeView.clipsToBounds = false
+            drawerChromeView.layer.borderWidth = 0
+            drawerChromeView.layer.borderColor = nil
+            drawerTintView.backgroundColor = .clear
+            primaryNav.view.clipsToBounds = true
+            primaryHost.view.backgroundColor = .clear
+            primaryNav.view.backgroundColor = .clear
+            primaryHost.view.isOpaque = false
+            primaryNav.view.isOpaque = false
+        } else {
+            drawerChromeView.clipsToBounds = true
+            drawerChromeView.layer.cornerRadius = HCDuoHomeLayoutPolicy.drawerCornerRadius
+            drawerChromeView.layer.cornerCurve = .continuous
+            drawerChromeView.layer.borderWidth = 0.5
+            drawerChromeView.layer.borderColor = (
+                pendingIsDark
+                    ? UIColor.white.withAlphaComponent(0.14)
+                    : UIColor.black.withAlphaComponent(0.08)
+            ).cgColor
+            drawerShadowView.layer.shadowOpacity = pendingIsDark ? 0.30 : 0.12
+            updateDrawerShadowPath()
+            primaryNav.view.clipsToBounds = false
+            if #available(iOS 26.0, *) {
+                drawerGlassView.cornerConfiguration = .corners(radius: .fixed(HCDuoHomeLayoutPolicy.drawerCornerRadius))
+                primaryNav.view.cornerConfiguration = .corners(radius: .fixed(0))
+            }
+
+            if effectiveOpaqueFallback {
+                drawerGlassView.effect = nil
+                drawerTintView.backgroundColor = pendingSidebarColor
+                primaryHost.view.backgroundColor = pendingSidebarColor
+                primaryNav.view.backgroundColor = pendingSidebarColor
+                primaryHost.view.isOpaque = true
+                primaryNav.view.isOpaque = true
             } else {
                 drawerGlassView.effect = UIBlurEffect(style: .systemChromeMaterial)
                 drawerTintView.backgroundColor = pendingSidebarColor.withAlphaComponent(pendingIsDark ? 0.65 : 0.72)
+                primaryHost.view.backgroundColor = .clear
+                primaryNav.view.backgroundColor = .clear
+                primaryHost.view.isOpaque = false
+                primaryNav.view.isOpaque = false
             }
-            primaryHost.view.backgroundColor = .clear
-            primaryNav.view.backgroundColor = .clear
+        }
+    }
+
+    private func updateDrawerShadowPath() {
+        if drawerShadowView.layer.shadowOpacity > 0, !drawerShadowView.bounds.isEmpty {
+            drawerShadowView.layer.shadowPath = UIBezierPath(
+                roundedRect: drawerShadowView.bounds,
+                cornerRadius: HCDuoHomeLayoutPolicy.drawerCornerRadius
+            ).cgPath
+        } else {
+            drawerShadowView.layer.shadowPath = nil
         }
     }
 
@@ -423,10 +486,7 @@ final class HCDuoHomeController: UIViewController {
         let targetFrame = drawerOpenFrame()
         drawerShadowView.transform = .identity
         drawerShadowView.frame = targetFrame
-        drawerShadowView.layer.shadowPath = UIBezierPath(
-            roundedRect: drawerShadowView.bounds,
-            cornerRadius: HCDuoHomeLayoutPolicy.drawerCornerRadius
-        ).cgPath
+        updateDrawerShadowPath()
         drawerChromeView.frame = drawerShadowView.bounds
         drawerGlassView.frame = drawerChromeView.bounds
         drawerTintView.frame = drawerGlassView.contentView.bounds

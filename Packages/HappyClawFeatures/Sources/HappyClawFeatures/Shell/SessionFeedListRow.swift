@@ -33,10 +33,14 @@ enum SessionFeedListRowStyle {
                 return EdgeInsets(top: cardVerticalInset, leading: 16, bottom: cardVerticalInset, trailing: 16)
             }
             return EdgeInsets(top: cardVerticalInset, leading: 12, bottom: cardVerticalInset, trailing: 16)
-        case .workItem:
-            return isSidebarColumn
-                ? EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16)
-                : WorkItemFoldMetrics.cardInsets
+        case .workItem(let line):
+            guard isSidebarColumn else { return WorkItemFoldMetrics.cardInsets }
+            if case .disclosure = line {
+                return EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16)
+            }
+            // Tree child & ended-toggle rows use zero vertical insets so the 1pt vertical trunk
+            // connects continuously from sibling to sibling (FLP-533).
+            return EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16)
         case .automationGroup:
             return isCompactDesktop
                 ? EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16)
@@ -247,6 +251,7 @@ private struct SessionFeedRowCell: View, Equatable {
                     state: line,
                     palette: palette,
                     isCompactDesktop: isCompactDesktop,
+                    isSidebarColumn: isSidebarColumn,
                     showsSelection: showsSelection,
                     callbacks: foldCallbacks
                 )

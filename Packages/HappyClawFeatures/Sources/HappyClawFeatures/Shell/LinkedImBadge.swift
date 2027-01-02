@@ -4,6 +4,7 @@ import HappyClawKit
 
 /// Compact badge rendered on session rows when a session is linked to one or more IM / Feishu chats.
 struct HCLinkedImBadge: View {
+    @Environment(\.hcPalette) private var palette
     let groups: [LinkedImGroup]
 
     init(groups: [LinkedImGroup]?) {
@@ -14,15 +15,19 @@ struct HCLinkedImBadge: View {
         if !groups.isEmpty {
             HStack(spacing: 3) {
                 Image(systemName: iconName)
-                    .hcFont(.micro, weight: .semibold)
+                    .hcFont(.micro, weight: .medium)
                 Text(labelText)
-                    .hcFont(.micro, weight: .semibold)
+                    .hcFont(.micro, weight: .medium)
                     .lineLimit(1)
             }
-            .foregroundStyle(tintColor)
+            .foregroundStyle(palette.textSecondary)
             .padding(.horizontal, 5)
             .padding(.vertical, 1.5)
-            .background(Capsule().fill(tintColor.opacity(0.14)))
+            .background(
+                Capsule().fill(
+                    palette.isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06)
+                )
+            )
             .accessibilityLabel("已绑定 \(groups.map(\.name).joined(separator: "、"))")
         }
     }
@@ -33,10 +38,6 @@ struct HCLinkedImBadge: View {
 
     private var iconName: String {
         isFeishuPrimary ? "paperplane.fill" : "link"
-    }
-
-    private var tintColor: Color {
-        isFeishuPrimary ? .blue : .teal
     }
 
     private var labelText: String {

@@ -4,6 +4,13 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
 
+/// Nonisolated popover sizing metrics for `WorkspaceScopeTrigger` (FLP-533): fits comfortably
+/// below the top `对话 ▾` button across iPhone Duo unfolded landscape (`669pt`) and outer (`678pt`).
+enum HCWorkspaceScopePopoverMetrics {
+    static let width: CGFloat = 336
+    static let height: CGFloat = 430
+}
+
 enum WorkspaceScopeAction {
     case select(SessionFeed.Scope)
     case icon(WorkspaceGroup)
@@ -33,7 +40,7 @@ struct WorkspaceScopeTrigger<Label: View>: View {
     private var usePopover: Bool {
         #if canImport(UIKit)
         HCAdaptivePresentationLock.effectivePrefersPopover(
-            prefersPopover: sidebar || sizeClass == .regular,
+            prefersPopover: true,
             isCompactHeight: verticalSizeClass == .compact,
             hasVerticalToolbar: toolbarVerticalEdge != nil
         )
@@ -66,8 +73,8 @@ struct WorkspaceScopeTrigger<Label: View>: View {
         .hcLockedPopoverOrSheet(
             isPresented: $showWorkspaceScopeSwitcher,
             prefersPopover: usePopover,
-            popoverWidth: 360,
-            popoverHeight: 520,
+            popoverWidth: HCWorkspaceScopePopoverMetrics.width,
+            popoverHeight: HCWorkspaceScopePopoverMetrics.height,
             popoverBackground: palette.groupedBackground
         ) {
             switcher
@@ -119,16 +126,19 @@ struct WorkspaceScopeSwitcherView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 #endif
                 .toolbar {
-                    ToolbarItem(placement: .primaryAction) {
+                    ToolbarItem(placement: .cancellationAction) {
                         Button("新建工作区", systemImage: "folder.badge.plus") {
                             choose(.toolbar(.newWorkspace))
                         }
                         .labelStyle(.iconOnly)
                         .accessibilityIdentifier("chat-list-scope-new-workspace")
                     }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("完成") { dismiss() }
-                            .accessibilityIdentifier("chat-list-scope-done")
+                    HCSheetClose(
+                        id: "chat-list-scope-done",
+                        doneOnMac: true,
+                        placement: .confirmationAction
+                    ) {
+                        dismiss()
                     }
                 }
         }
@@ -145,21 +155,24 @@ struct WorkspaceScopeSwitcherView: View {
         )
         let isReorderEnabled = !projection.isSearching
         let prefs = account?.workspaceSidebarPrefs
-        VStack(spacing: 0) {
-            ScopeSearchField(query: $query)
-            List {
-                if !projection.isSearching {
+        let directory = (scope == nil)
+
+        List {
+            if !projection.isSearching {
+                Section {
                     Button { choose(.select(.all)) } label: {
                         ScopeRowLabel(
-                            name: "全部", count: sidebar.candidates.keys.reduce(0) { $0 + feed.conversationCount(in: $1) },
-                            selected: scope == .all, signal: nil
+                            name: "全部",
+                            count: sidebar.candidates.keys.reduce(0) { $0 + feed.conversationCount(in: $1) },
+                            selected: scope == .all,
+                            signal: nil
                         ) {
                             Image(systemName: "tray.full")
                                 .hcFont(.caption, weight: .semibold)
                                 .foregroundStyle(palette.textSecondary)
                                 .frame(width: WorkspaceSidebarIcon.glyphColumnWidth, height: WorkspaceSidebarIcon.glyphColumnWidth)
                                 .background(
-                                    palette.textSecondary.opacity(palette.isDark ? 0.18 : 0.10),
+                                    palette.textSecondary.opacity(palette.isDark ? 0.14 : 0.08),
                                     in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                                 )
                         }
@@ -168,92 +181,146 @@ struct WorkspaceScopeSwitcherView: View {
                     .listRowInsets(ScopeRowLabel<EmptyView>.rowInsets)
                     .listRowBackground(palette.groupedCard)
                 }
-                if !projection.attention.isEmpty {
-                    Section("进行中 / 待处理") {
-                        ForEach(projection.attention.items) { item in
-                            row(item.workspace, identifier: "chat-list-attention-\(item.id)")
-                        }
+            }
+            if !projection.attention.isEmpty {
+                Section("进行中 / 待处理") {
+                    ForEach(projection.attention.items) { item in
+                        row(item.workspace, identifier: "chat-list-attention-\(item.id)")
                     }
                 }
-                ForEach(projection.groups) { group in
-                    let expanded = prefs?.isAgentExpandedAll(group.id) ?? true
-                    let slice = sidebar.slice(group, selected: selectedJid, showAll: expanded || projection.isSearching)
-                    Section(sidebar.agentNames[group.id] ?? group.title) {
-                        ForEach(slice.visible) { workspace in
+            }
+            ForEach(projection.groups) { group in
+                let expanded = prefs?.isAgentExpandedAll(group.id) ?? true
+                let slice = sidebar.slice(group, selected: selectedJid, showAll: expanded || projection.isSearching)
+                Section(sidebar.agentNames[group.id] ?? group.title) {
+                    ForEach(slice.visible) { workspace in
+                        row(workspace)
+                    }
+                    .hcReorderable(collectionID: group.id, isEnabled: isReorderEnabled)
+                    if !projection.isSearching, slice.collapsibleCount > 0, let prefs {
+                        Button(expanded ? "收起" : "展开其余 \(slice.hiddenCount) 个",
+                               systemImage: expanded ? "chevron.up.circle" : "chevron.down.circle") {
+                            HCHaptics.light()
+                            prefs.toggleAgentExpandedAll(group.id)
+                        }
+                        .hcFont(.meta)
+                        .foregroundStyle(palette.textSecondary)
+                        .listRowBackground(palette.groupedCard)
+                    }
+                }
+            }
+            if !projection.archived.isEmpty {
+                Section {
+                    if !projection.isSearching {
+                        Button("已归档（\(projection.archived.count)）",
+                               systemImage: archivedExpanded ? "chevron.up" : "chevron.down") {
+                            HCHaptics.light()
+                            archivedExpanded.toggle()
+                        }
+                        .hcFont(.meta)
+                        .foregroundStyle(palette.textSecondary)
+                        .listRowBackground(palette.groupedCard)
+                    }
+                    if archivedExpanded || projection.isSearching {
+                        ForEach(projection.archived) { workspace in
                             row(workspace)
                         }
-                        .hcReorderable(collectionID: group.id, isEnabled: isReorderEnabled)
-                        if !projection.isSearching, slice.collapsibleCount > 0, let prefs {
-                            Button(expanded ? "收起" : "展开其余 \(slice.hiddenCount) 个",
-                                   systemImage: expanded ? "chevron.up.circle" : "chevron.down.circle") {
-                                HCHaptics.light()
-                                prefs.toggleAgentExpandedAll(group.id)
-                            }
-                            .hcFont(.meta)
-                            .foregroundStyle(palette.accent)
-                            .listRowBackground(palette.groupedCard)
-                        }
                     }
+                } header: {
+                    if projection.isSearching { Text("已归档") }
                 }
-                if !projection.archived.isEmpty {
-                    Section {
-                        if !projection.isSearching {
-                            Button("已归档（\(projection.archived.count)）",
-                                   systemImage: archivedExpanded ? "chevron.up" : "chevron.down") {
-                                HCHaptics.light()
-                                archivedExpanded.toggle()
-                            }
-                            .hcFont(.meta)
-                            .listRowBackground(palette.groupedCard)
-                        }
-                        if archivedExpanded || projection.isSearching {
-                            ForEach(projection.archived) { workspace in
-                                row(workspace)
-                            }
-                        }
-                    } header: {
-                        if projection.isSearching { Text("已归档") }
+            }
+            if !projection.isSearching {
+                Section("视图与操作") {
+                    Button {
+                        choose(.toolbar(.layoutToggle))
+                    } label: {
+                        Label(
+                            directory ? "平铺显示对话" : "按工作区分组",
+                            systemImage: directory ? "list.bullet" : "list.bullet.indent"
+                        )
+                        .hcFont(.body)
+                        .foregroundStyle(palette.textPrimary)
                     }
-                }
-                if !activeSavedOrder.isEmpty && !projection.isSearching {
-                    Section {
-                        Button("恢复默认排序", systemImage: "arrow.counterclockwise") {
+                    .accessibilityIdentifier("chat-list-scope-layout-toggle")
+                    .listRowBackground(palette.groupedCard)
+
+                    if extraActions.contains(.inbox) {
+                        Button {
+                            choose(.toolbar(.inbox))
+                        } label: {
+                            Label("收件箱", systemImage: "tray")
+                                .hcFont(.body)
+                                .foregroundStyle(palette.textPrimary)
+                        }
+                        .listRowBackground(palette.groupedCard)
+                    }
+                    if extraActions.contains(.commandPalette) {
+                        Button {
+                            choose(.toolbar(.commandPalette))
+                        } label: {
+                            Label("命令面板", systemImage: "command")
+                                .hcFont(.body)
+                                .foregroundStyle(palette.textPrimary)
+                        }
+                        .listRowBackground(palette.groupedCard)
+                    }
+                    if extraActions.contains(.workspaceFiles) {
+                        Button {
+                            choose(.toolbar(.workspaceFiles))
+                        } label: {
+                            Label("浏览工作区文件", systemImage: "folder")
+                                .hcFont(.body)
+                                .foregroundStyle(palette.textPrimary)
+                        }
+                        .listRowBackground(palette.groupedCard)
+                    }
+                    if !activeSavedOrder.isEmpty {
+                        Button {
                             resetCustomOrder()
+                        } label: {
+                            Label("恢复默认排序", systemImage: "arrow.counterclockwise")
+                                .hcFont(.body)
+                                .foregroundStyle(palette.textSecondary)
                         }
-                        .hcFont(.meta, weight: .medium)
-                        .foregroundStyle(palette.accent)
                         .accessibilityIdentifier("chat-list-scope-reset-order")
                         .listRowBackground(palette.groupedCard)
                     }
                 }
-                if projection.isSearching && projection.groups.isEmpty && projection.archived.isEmpty {
-                    Text("没有匹配的工作区").hcFont(.meta).foregroundStyle(palette.textSecondary)
-                        .listRowBackground(palette.groupedCard)
-                }
             }
-            .hcReorderContainer(
-                for: WorkspaceGroup.self,
-                in: String.self,
-                isEnabled: isReorderEnabled
-            ) { sources, destination, targetGroupID in
-                handleWorkspaceReorder(
-                    sources: sources,
-                    destination: destination,
-                    targetGroupID: targetGroupID,
-                    groups: projection.groups
-                )
+            if projection.isSearching && projection.groups.isEmpty && projection.archived.isEmpty {
+                ContentUnavailableView.search(text: query)
+                    .listRowBackground(Color.clear)
             }
-            #if canImport(UIKit)
-            .listStyle(.insetGrouped)
-            .listSectionSpacing(14)
-            #else
-            .listStyle(.inset)
-            #endif
-            .buttonStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .scrollDismissesKeyboard(.interactively)
-            ScopeFooter(directory: scope == nil, extras: extraActions, choose: choose)
         }
+        .hcReorderContainer(
+            for: WorkspaceGroup.self,
+            in: String.self,
+            isEnabled: isReorderEnabled
+        ) { sources, destination, targetGroupID in
+            handleWorkspaceReorder(
+                sources: sources,
+                destination: destination,
+                targetGroupID: targetGroupID,
+                groups: projection.groups
+            )
+        }
+        #if canImport(UIKit)
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(14)
+        .searchable(
+            text: $query,
+            placement: .navigationBarDrawer(displayMode: .automatic),
+            prompt: "搜索工作区"
+        )
+        #else
+        .listStyle(.inset)
+        .searchable(text: $query, prompt: "搜索工作区")
+        #endif
+        .buttonStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .scrollDismissesKeyboard(.interactively)
+        .hcSoftScrollEdge()
         .background(palette.groupedBackground)
         .onChange(of: customOrderAccountKey, initial: true) { _, newKey in
             savedOrder = customOrderStore.loadOrder()
@@ -391,38 +458,6 @@ struct WorkspaceScopeSwitcherView: View {
     }
 }
 
-private struct ScopeSearchField: View {
-    @Environment(\.hcPalette) private var palette
-    @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
-    @Binding var query: String
-
-    var body: some View {
-        let horizontalInsets = HCDuoOuterLayoutPolicy.insetGroupedAlignedPadding(
-            base: 16,
-            verticalToolbarEdge: toolbarVerticalEdge
-        )
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(palette.textSecondary)
-            TextField("搜索工作区、文件夹或智能体", text: $query)
-                .textFieldStyle(.plain)
-                .hcFont(.body)
-                .autocorrectionDisabled()
-            if !query.isEmpty {
-                Button("清空搜索", systemImage: "xmark.circle.fill") { query = "" }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(palette.textSecondary)
-            }
-        }
-        .padding(.horizontal, 12)
-        .frame(minHeight: 44)
-        .background(palette.groupedCard, in: RoundedRectangle(cornerRadius: 12))
-        .padding(horizontalInsets)
-        .padding(.top, 8)
-        .padding(.bottom, 2)
-    }
-}
-
 private struct ScopeRowLabel<Glyph: View>: View {
     static var rowInsets: EdgeInsets { EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16) }
 
@@ -433,32 +468,43 @@ private struct ScopeRowLabel<Glyph: View>: View {
     let signal: HCWorkspaceAttentionSignal?
     @ViewBuilder let glyph: () -> Glyph
 
+    private var signalDotColor: Color {
+        switch signal {
+        case .waiting: return palette.warning.opacity(0.85)
+        case .unread: return palette.textPrimary.opacity(0.55)
+        case .running: return palette.textSecondary.opacity(0.75)
+        case nil: return .clear
+        }
+    }
+
     var body: some View {
         HStack(spacing: 12) {
             glyph().frame(width: WorkspaceSidebarIcon.glyphColumnWidth)
             Text(name)
                 .hcFont(.body, weight: selected ? .semibold : .regular)
-                .foregroundStyle(selected ? palette.accent : palette.textPrimary)
+                .foregroundStyle(palette.textPrimary)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             Spacer(minLength: 8)
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 if let signal {
                     Circle()
-                        .fill(signal == .waiting ? palette.warning : signal == .unread ? palette.accent : palette.success)
-                        .frame(width: 7, height: 7)
+                        .fill(signalDotColor)
+                        .frame(width: 6, height: 6)
                         .accessibilityLabel(signal.label)
                 }
+                Text("\(count)")
+                    .hcFont(.meta, weight: .regular)
+                    .monospacedDigit()
+                    .foregroundStyle(palette.textMuted)
                 if selected {
                     Image(systemName: "checkmark")
-                        .hcFont(.caption, weight: .bold)
-                        .foregroundStyle(palette.accent)
+                        .hcFont(.caption, weight: .semibold)
+                        .foregroundStyle(palette.textPrimary)
+                        .frame(width: 14, alignment: .trailing)
                         .accessibilityHidden(true)
                 }
-                Text("\(count)")
-                    .hcFont(.meta, weight: .regular).monospacedDigit()
-                    .foregroundStyle(palette.textSecondary)
             }
             .fixedSize()
             .layoutPriority(1)
@@ -466,45 +512,5 @@ private struct ScopeRowLabel<Glyph: View>: View {
         .frame(minHeight: 40)
         .contentShape(Rectangle())
         .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
-private struct ScopeFooter: View {
-    @Environment(\.hcPalette) private var palette
-    @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
-    let directory: Bool
-    let extras: [HCConversationListToolbarLayout.Action]
-    let choose: (WorkspaceScopeAction) -> Void
-
-    var body: some View {
-        let horizontalInsets = HCDuoOuterLayoutPolicy.insetGroupedAlignedPadding(
-            base: 20,
-            verticalToolbarEdge: toolbarVerticalEdge,
-            verticalEdgePadding: 4
-        )
-        VStack(spacing: 0) {
-            Divider()
-                .overlay(palette.border.opacity(0.45))
-            HStack(spacing: 12) {
-                Button(directory ? "平铺显示对话" : "按工作区分组", systemImage: directory ? "list.bullet" : "list.bullet.indent") {
-                    choose(.toolbar(.layoutToggle))
-                }
-                .accessibilityIdentifier("chat-list-scope-layout-toggle")
-                Spacer(minLength: 0)
-                if !extras.isEmpty {
-                    Menu("更多操作", systemImage: "ellipsis.circle") {
-                        if extras.contains(.inbox) { Button("收件箱") { choose(.toolbar(.inbox)) } }
-                        if extras.contains(.commandPalette) { Button("命令面板") { choose(.toolbar(.commandPalette)) } }
-                        if extras.contains(.workspaceFiles) { Button("浏览工作区文件") { choose(.toolbar(.workspaceFiles)) } }
-                    }
-                    .labelStyle(.iconOnly)
-                }
-            }
-            .hcFont(.meta, weight: .medium)
-            .frame(minHeight: 44)
-            .padding(horizontalInsets)
-            .padding(.bottom, 4)
-        }
-        .background(palette.groupedBackground)
     }
 }

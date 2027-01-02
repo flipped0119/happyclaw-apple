@@ -80,6 +80,37 @@ public struct SessionRowWorkItemBadge: Equatable, Hashable, Sendable {
     }
 }
 
+/// Restrained monochrome presentation rules for expanded sidebar row badges & indicators (FLP-533):
+/// keeps count pills and status labels quiet neutral monochrome, reserving a subtle semantic color
+/// cue strictly for genuine "needs your reply / approval" (and failed) states.
+public enum HCSidebarBadgeStylePolicy: Sendable {
+    public enum IndicatorTint: Equatable, Sendable {
+        case monochromeMuted
+        case monochromePrimary
+        case semanticWarning
+        case semanticDanger
+    }
+
+    public static func showsWorkItemBadgeDot(for tone: SessionRowWorkItemBadge.Tone) -> Bool {
+        tone == .needsYou
+    }
+
+    public static func workItemBadgeDotTint(for tone: SessionRowWorkItemBadge.Tone) -> IndicatorTint {
+        switch tone {
+        case .needsYou: return .semanticWarning
+        case .running, .quiet: return .monochromeMuted
+        }
+    }
+
+    public static func trailingStatusTint(for status: SessionRowTrailingStatus) -> IndicatorTint {
+        switch status {
+        case .waitingAnswer: return .semanticWarning
+        case .failed: return .semanticDanger
+        case .running, .stopping, .usageLimitWait: return .monochromeMuted
+        }
+    }
+}
+
 /// Precomputed, pure-value render state for a single minimal conversation row.
 ///
 /// Row views take only this value (`Equatable`) and callbacks; they never touch `AppStore`,

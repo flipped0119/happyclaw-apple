@@ -286,7 +286,10 @@ public final class AppEnvironment {
         if phase == .active, notificationBootstrap.deferredForActiveSceneSessionID != nil {
             handleActiveSceneForNotificationBootstrap()
         }
-        currentSession?.reconcileTransportVisibility(activatedKey: phase == .active ? scene.activeSessionKey : nil, registry: sceneRegistry)
+        currentSession?.reconcileTransportVisibility(
+            activatedKey: phase == .active ? scene.effectiveVisibleSessionKey : nil,
+            registry: sceneRegistry
+        )
 
         if consumedSessionRouteBeforeResume, transition != .resumed, let session = currentSession {
             // App was inactive (not suspended), so no foreground resync fired; load normally once.

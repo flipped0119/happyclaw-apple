@@ -168,7 +168,7 @@ extension AccountSession {
     func reconcileTransportVisibility(activatedKey: String?, registry: SceneRegistry) {
         guard !isClosed else { return }
         let visible = registry.visibleSessionKeys
-        if let activatedKey {
+        if let activatedKey, visible.contains(activatedKey) {
             selectTransportChat(activatedKey)
             requestVisibleMissingSnapshotsIfNeeded()
         } else if let active = transportChatJid, !visible.contains(active) {

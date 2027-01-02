@@ -363,7 +363,8 @@ extension AppStore {
             chatError = "演示数据初始化失败：\(error.localizedDescription)"
         }
 
-        pendingOpenChatDetail = true
+        // Do not set `pendingOpenChatDetail = true` during automatic demo seeding so compact
+        // cold launches land cleanly on the conversation list unless explicitly routed (FLP-533).
         updateLocalBadge(count: pendingInboxCount)
 
         if enableWebSocket {

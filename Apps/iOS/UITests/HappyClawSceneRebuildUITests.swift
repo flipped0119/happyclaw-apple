@@ -17,7 +17,7 @@ import UIKit
 /// can stay in the tree while nothing is drawn.
 final class HappyClawSceneRebuildUITests: XCTestCase {
     private static let discardArg = "--debug-rebuild-scene-after-background"
-    private static let baseArgs = ["--demo", "--demo-long-history=400", "--reset-read-anchors", "--demo-live-resume"]
+    private static let baseArgs = ["--demo", "--open-chat", "--demo-long-history=400", "--reset-read-anchors", "--demo-live-resume"]
 
     override func setUpWithError() throws {
         continueAfterFailure = false

@@ -91,6 +91,7 @@ struct UnifiedRegularSplitShell: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
 
     let layoutMetrics: ShellLayoutMetrics
 
@@ -159,6 +160,22 @@ struct UnifiedRegularSplitShell: View {
         )
     }
 
+    private var usesChatToolbarExpandButton: Bool {
+        #if canImport(UIKit)
+        showsCollapsedExpandButton
+            && HCDuoHomeLayoutPolicy.usesChatToolbarExpandButton(
+                hasVerticalToolbar: toolbarVerticalEdge != nil,
+                isChatSection: activeDetailSection == .chat
+            )
+        #else
+        false
+        #endif
+    }
+
+    private var showsOverlayCollapsedExpandButton: Bool {
+        showsCollapsedExpandButton && !usesChatToolbarExpandButton
+    }
+
     var body: some View {
         @Bindable var bindableScene = scene
         let policy = HCSectionKeepAlivePolicy(selected: activeDetailSection, previous: sectionHistory)
@@ -212,10 +229,15 @@ struct UnifiedRegularSplitShell: View {
             #endif
         }
         .overlay(alignment: .topLeading) {
-            if showsCollapsedExpandButton {
+            if showsOverlayCollapsedExpandButton {
                 collapsedSidebarExpandButton
-                    .padding(.leading, 18)
-                    .padding(.top, 20)
+                    .padding(.leading, HCDuoHomeLayoutPolicy.collapsedSidebarButtonLeadingPadding)
+                    .padding(
+                        .top,
+                        HCDuoHomeLayoutPolicy.collapsedSidebarButtonTopPadding(
+                            hasVerticalToolbar: toolbarVerticalEdge != nil
+                        )
+                    )
                     .transition(.opacity)
             }
         }
@@ -275,6 +297,7 @@ struct UnifiedRegularSplitShell: View {
             .hcLargeContentSheetSizing()
         }
         .onAppear {
+            scene.isCompactConversationListRoot = false
             #if canImport(UIKit)
             modalProbe.onWindowChanged = { [weak scene] window in
                 scene?.hostWindow = window
@@ -425,6 +448,10 @@ struct UnifiedRegularSplitShell: View {
         #if canImport(UIKit)
         .environment(\.hcSidebarCollapseAction, collapseAction)
         .toolbarVisibility(.hidden, for: .navigationBar)
+        .containerBackground(
+            isBookMode ? AnyShapeStyle(palette.groupedBackground) : AnyShapeStyle(Color.clear),
+            for: .navigation
+        )
         #endif
         .hcSafeAreaBar(edge: .bottom, spacing: 0) {
             UnifiedSidebarFooterRow(
@@ -455,8 +482,15 @@ struct UnifiedRegularSplitShell: View {
         ) == .trailingColumn
         switch tab {
         case .chat, .workspaces, .platform:
+            let expandAction: HCSidebarCollapseAction? = usesChatToolbarExpandButton
+                ? HCSidebarCollapseAction { [scene] in
+                    scene.hasConfiguredChatSplitVisibility = true
+                    scene.chatSplitVisibility = .all
+                }
+                : nil
             NavigationStack(path: $bindableScene.chatDetailPath) {
                 ChatFeatureView()
+                    .environment(\.hcCollapsedSidebarExpandAction, expandAction)
                     .navigationDestination(for: HCRegularChatDetailRoute.self) { route in
                         switch route {
                         case let .workItem(id):

@@ -338,14 +338,14 @@ extension SessionsListContentView {
                         .lineLimit(1)
                         .truncationMode(.tail)
                     if hasAttention {
-                        Circle().fill(palette.accent).frame(width: 6, height: 6).fixedSize()
+                        Circle().fill(palette.warning.opacity(0.85)).frame(width: 5.5, height: 5.5).fixedSize()
                     }
                     Image(systemName: "chevron.down")
                         .hcFont(.micro, weight: .semibold)
                         .foregroundStyle(palette.textMuted)
                         .fixedSize()
                 }
-                .frame(minHeight: 34)
+                .frame(minHeight: HCSidebarHeaderMetrics.controlTargetSize)
                 .contentShape(Rectangle())
             }
         }

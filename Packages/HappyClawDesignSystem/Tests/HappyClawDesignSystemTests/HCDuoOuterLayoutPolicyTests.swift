@@ -4,10 +4,12 @@ import Testing
 
 @Suite("HCDuoOuterLayoutPolicy (FLP-473)")
 struct HCDuoOuterLayoutPolicyTests {
-    @Test("Full-height sheets activate only when a vertical system toolbar is present")
+    @Test("Half-screen medium/large sheets stay enabled on Duo outer & split views; full-height only on compact-height landscape")
     func fullHeightSheetGating() {
         #expect(HCDuoOuterLayoutPolicy.usesFullHeightSheet(hasVerticalToolbar: false) == false)
-        #expect(HCDuoOuterLayoutPolicy.usesFullHeightSheet(hasVerticalToolbar: true) == true)
+        #expect(HCDuoOuterLayoutPolicy.usesFullHeightSheet(hasVerticalToolbar: true) == false)
+        #expect(HCDuoOuterLayoutPolicy.usesFullHeightSheet(hasVerticalToolbar: false, isCompactHeight: true) == true)
+        #expect(HCDuoOuterLayoutPolicy.usesFullHeightSheet(hasVerticalToolbar: true, isCompactHeight: true) == true)
     }
 
     @Test("Inset-grouped alignment trims redundant outer padding on the vertical toolbar edge only")

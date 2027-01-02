@@ -336,7 +336,7 @@ struct QuickWorkspaceSwitcherSheet: View {
         _ entry: QuickWorkspaceSwitcherQuickSectionsPolicy.ActiveEntry
     ) -> some View {
         let statusText = entry.status == .pending ? "待处理" : "运行中"
-        let statusTint = entry.status == .pending ? palette.warning : palette.success
+        let statusTint = entry.status == .pending ? palette.warning : palette.textSecondary
         return Button {
             selectSessionAndDismiss(workspaceJid: entry.workspace.jid, sessionId: entry.session.id)
         } label: {
@@ -354,11 +354,13 @@ struct QuickWorkspaceSwitcherSheet: View {
                     HStack(spacing: 6) {
                         Text(entry.workspace.name)
                             .hcFont(.micro, weight: .medium)
-                            .foregroundStyle(palette.workspaceColor(for: entry.workspace.jid))
+                            .foregroundStyle(palette.textSecondary)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
                             .background(
-                                Capsule().fill(palette.workspaceColor(for: entry.workspace.jid).opacity(0.12))
+                                Capsule().fill(
+                                    palette.isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06)
+                                )
                             )
                             .lineLimit(1)
                         Text(statusText)
@@ -367,7 +369,7 @@ struct QuickWorkspaceSwitcherSheet: View {
                         if entry.isPreviousSession {
                             Text("上一会话")
                                 .hcFont(.micro, weight: .medium)
-                                .foregroundStyle(palette.accent)
+                                .foregroundStyle(palette.textSecondary)
                         }
                     }
                 }
@@ -375,7 +377,7 @@ struct QuickWorkspaceSwitcherSheet: View {
                 if entry.isCurrent {
                     Image(systemName: "checkmark")
                         .hcFont(.caption, weight: .semibold)
-                        .foregroundStyle(palette.accent)
+                        .foregroundStyle(palette.textPrimary)
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
