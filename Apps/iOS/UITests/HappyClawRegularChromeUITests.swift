@@ -97,8 +97,12 @@ final class HappyClawRegularChromeUITests: XCTestCase {
 
         if scopeVisible {
             scope.tap()
+            let switcher = app.descendants(matching: .any)["chat-list-scope-switcher"]
+            let switcherPushed = switcher.waitForExistence(timeout: 4)
+            if asserts {
+                XCTAssertTrue(switcherPushed, "\(tag)：点击侧栏顶部工作区标题应在抽屉 NavigationStack 内原地推入工作区页")
+            }
             snapshot("\(tag)-2-scope-menu")
-            // Menu items keep their label but not always their identifier ("全部、13" is the filter chip).
             let all = app.buttons.matching(NSPredicate(format: "identifier == 'chat-list-scope-all' OR label == '全部' OR label BEGINSWITH '全部工作区'")).firstMatch
             if all.waitForExistence(timeout: 3) {
                 all.tap()
@@ -107,7 +111,8 @@ final class HappyClawRegularChromeUITests: XCTestCase {
             }
         }
         if asserts {
-            XCTAssertTrue(app.buttons["chat-list-new-session"].isHittable, "\(tag)：新建对话位于底部悬浮胶囊，直接可点")
+            let newSessionAfterPop = app.buttons["chat-list-new-session"]
+            XCTAssertTrue(newSessionAfterPop.waitForExistence(timeout: 4) && newSessionAfterPop.isHittable, "\(tag)：从工作区页返回后新建对话位于底部悬浮胶囊，直接可点")
         }
 
         let sessionButton = app.collectionViews["sidebar-list"]
