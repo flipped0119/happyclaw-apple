@@ -34,19 +34,46 @@ public enum ChatCollectionTopInset {
 }
 
 /// Resolves the `contentInset.bottom` needed for `ChatCollectionList` when the floating composer
-/// dock is overlaid on top of a full-bleed `UICollectionView` (`ignoresSafeArea(.container, edges: [.top, .bottom])`),
-/// keeping the newest message clear of the dock at rest while letting scrolled history pass behind
-/// the translucent Liquid Glass composer all the way to the physical bottom edge of the display.
+/// dock sits in `.hcSafeAreaBar(edge: .bottom)` over a full-bleed `UICollectionView`
+/// (`ignoresSafeArea(.container, edges: [.top, .bottom])`), keeping the newest message clear of the
+/// dock at rest without ever double-insetting UIKit's own `safeAreaInsets.bottom` / automatic bar
+/// adjustments while letting scrolled history pass behind the translucent Liquid Glass chrome all
+/// the way to the physical bottom edge of the display (FLP-498 / FLP-562).
 public enum ChatCollectionBottomInset {
-    /// Returns the `contentInset.bottom` delta to add on top of UIKit's own `safeAreaInsets.bottom`
-    /// so `adjustedContentInset.bottom` matches `dockOverlap` without double-insetting.
+    /// Light breathing clearance below the last message row above the floating bottom dock (FLP-562).
+    public static let breathingMargin: CGFloat = 8
+
+    /// Returns the effective automatic bottom inset UIKit already applied to the scroll view,
+    /// covering both `safeAreaInsets.bottom` and any `.safeAreaBar(edge: .bottom)` adjustment
+    /// surfaced directly through `adjustedContentInset.bottom - contentInset.bottom`.
+    public static func effectiveUIKitBottomInset(
+        safeAreaBottom: CGFloat,
+        adjustedContentInsetBottom: CGFloat,
+        contentInsetBottom: CGFloat
+    ) -> CGFloat {
+        let clampedSafe = safeAreaBottom.isFinite ? max(0, safeAreaBottom) : 0
+        let autoAdjusted: CGFloat
+        if adjustedContentInsetBottom.isFinite, contentInsetBottom.isFinite {
+            autoAdjusted = max(0, adjustedContentInsetBottom - contentInsetBottom)
+        } else {
+            autoAdjusted = 0
+        }
+        return max(clampedSafe, autoAdjusted)
+    }
+
+    /// Returns the `contentInset.bottom` delta to add on top of UIKit's automatic bottom inset
+    /// so `adjustedContentInset.bottom` matches `dockOverlap + breathingMargin` without ever
+    /// double-insetting `.safeAreaBar(edge: .bottom)` + `ChatFloatingDockInsetBridge`.
     public static func resolvedContentInsetBottom(
         dockOverlap: CGFloat,
+        breathingMargin: CGFloat = 0,
         uiKitSafeAreaBottom: CGFloat
     ) -> CGFloat {
         let clampedOverlap = dockOverlap.isFinite ? max(0, dockOverlap) : 0
+        let clampedBreathing = breathingMargin.isFinite ? max(0, breathingMargin) : 0
+        let desiredTotal = clampedOverlap + clampedBreathing
         let clampedUIKitSafe = uiKitSafeAreaBottom.isFinite ? max(0, uiKitSafeAreaBottom) : 0
-        return max(0, clampedOverlap - clampedUIKitSafe)
+        return max(0, desiredTotal - clampedUIKitSafe)
     }
 
     /// Computes the vertical overlap from the floating dock's top edge (`dockMinY`) to the
@@ -276,9 +303,10 @@ public enum ChatCollectionMetrics {
     public static let rowSpacing: CGFloat = 16
     /// `.padding(.top, 10)` above the first row.
     public static let topPadding: CGFloat = 10
-    /// Clearance below the last row: the stack spacing plus the 28 pt bottom anchor, so landing on
-    /// the bottom leaves the same 44 pt as the SwiftUI list.
-    public static let bottomClearance: CGFloat = rowSpacing + 28
+    /// Light breathing clearance below the last row above the floating bottom dock (FLP-562).
+    /// `adjustedContentInset.bottom` already covers the floating dock height and Home Indicator,
+    /// so keeping section clearance to `8pt` prevents a dead black void above the bottom bar.
+    public static let bottomClearance: CGFloat = ChatCollectionBottomInset.breathingMargin
     /// Starting estimate for an unmeasured row; rows self-size once they are laid out. The list
     /// measures every row whose estimated frame reaches into the viewport, so an estimate far
     /// under a long reply's real height measured several screens of Markdown to fill one; an

@@ -56,6 +56,7 @@ public final class ChatMessageCollectionView: UICollectionView, ChatCollectionSu
     var targetExtraTopInset: CGFloat = 0
     var targetMinimumTopSafeAreaInset: CGFloat = 0
     var targetBottomDockOverlap: CGFloat = 0
+    private var isSyncingBottomInset = false
 
     public func cancelResizeAnchor() {
         let hadTarget = resizeAnchor.lockedTarget != nil
@@ -68,6 +69,12 @@ public final class ChatMessageCollectionView: UICollectionView, ChatCollectionSu
     public override func safeAreaInsetsDidChange() {
         super.safeAreaInsetsDidChange()
         syncTopContentInset()
+        syncBottomContentInset()
+    }
+
+    public override func adjustedContentInsetDidChange() {
+        super.adjustedContentInsetDidChange()
+        guard !isSyncingBottomInset else { return }
         syncBottomContentInset()
     }
 
@@ -87,9 +94,14 @@ public final class ChatMessageCollectionView: UICollectionView, ChatCollectionSu
     }
 
     private var resolvedBaseBottomInset: CGFloat {
-        ChatCollectionBottomInset.resolvedContentInsetBottom(
+        let uiKitBottom = ChatCollectionBottomInset.effectiveUIKitBottomInset(
+            safeAreaBottom: safeAreaInsets.bottom,
+            adjustedContentInsetBottom: adjustedContentInset.bottom,
+            contentInsetBottom: contentInset.bottom
+        )
+        return ChatCollectionBottomInset.resolvedContentInsetBottom(
             dockOverlap: targetBottomDockOverlap,
-            uiKitSafeAreaBottom: safeAreaInsets.bottom
+            uiKitSafeAreaBottom: uiKitBottom
         )
     }
 
@@ -101,6 +113,7 @@ public final class ChatMessageCollectionView: UICollectionView, ChatCollectionSu
     }
 
     func syncBottomContentInset() {
+        guard !isSyncingBottomInset else { return }
         let base = resolvedBaseBottomInset
         let target = base + tailRoom.reservedBottomInset
         let insetChanged = abs(contentInset.bottom - target) > ChatStreamTailRoom.epsilon
@@ -111,6 +124,8 @@ public final class ChatMessageCollectionView: UICollectionView, ChatCollectionSu
             && !isDecelerating
             && !isAnimatingProgrammaticScroll
             && !suppressesLayoutCorrections
+        isSyncingBottomInset = true
+        defer { isSyncingBottomInset = false }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         UIView.performWithoutAnimation {
@@ -434,6 +449,8 @@ public final class ChatMessageCollectionView: UICollectionView, ChatCollectionSu
     public func applyTailRoomInset() {
         let target = resolvedBaseBottomInset + tailRoom.reservedBottomInset
         guard abs(contentInset.bottom - target) > ChatStreamTailRoom.epsilon else { return }
+        isSyncingBottomInset = true
+        defer { isSyncingBottomInset = false }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         UIView.performWithoutAnimation {

@@ -298,7 +298,7 @@ struct ChatCollectionAnchorTests {
     @Test func metricsMatchTheSwiftUIStack() {
         #expect(ChatCollectionMetrics.rowSpacing == 16)
         #expect(ChatCollectionMetrics.topPadding == 10)
-        #expect(ChatCollectionMetrics.bottomClearance == 44)
+        #expect(ChatCollectionMetrics.bottomClearance == 8)
     }
 }
 

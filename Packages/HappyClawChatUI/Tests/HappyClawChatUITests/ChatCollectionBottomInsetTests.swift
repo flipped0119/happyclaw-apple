@@ -32,6 +32,36 @@ struct ChatCollectionBottomInsetTests {
                 uiKitSafeAreaBottom: 34
             ) == 86
         )
+        // FLP-562: When `.hcSafeAreaBar(edge: .bottom)` already delivered the full dock height via
+        // UIKit `safeAreaInsets.bottom` (96pt == 96pt), `extraContentInset` MUST be 0 (never 96).
+        #expect(
+            ChatCollectionBottomInset.resolvedContentInsetBottom(
+                dockOverlap: 96,
+                uiKitSafeAreaBottom: 96
+            ) == 0
+        )
+        // When UIKit reports only partial bottom inset (< dockOverlap), only the net delta is added.
+        #expect(
+            ChatCollectionBottomInset.resolvedContentInsetBottom(
+                dockOverlap: 96,
+                uiKitSafeAreaBottom: 34
+            ) == 62
+        )
+        // Optional breathing margin adds cleanly without double-insetting UIKit safeAreaBottom.
+        #expect(
+            ChatCollectionBottomInset.resolvedContentInsetBottom(
+                dockOverlap: 96,
+                breathingMargin: ChatCollectionBottomInset.breathingMargin,
+                uiKitSafeAreaBottom: 96
+            ) == ChatCollectionBottomInset.breathingMargin
+        )
+        #expect(
+            ChatCollectionBottomInset.resolvedContentInsetBottom(
+                dockOverlap: 96,
+                breathingMargin: ChatCollectionBottomInset.breathingMargin,
+                uiKitSafeAreaBottom: 34
+            ) == 62 + ChatCollectionBottomInset.breathingMargin
+        )
         // Clamps negative or non-finite inputs safely.
         #expect(
             ChatCollectionBottomInset.resolvedContentInsetBottom(
@@ -45,6 +75,48 @@ struct ChatCollectionBottomInsetTests {
                 uiKitSafeAreaBottom: -5
             ) == 0
         )
+    }
+
+    @Test("FLP-562: effectiveUIKitBottomInset detects both safeAreaInsets.bottom and adjustedContentInset auto-bar injection without double counting")
+    func effectiveUIKitBottomInsetHandlesSafeAreaBarAdjustedContentInset() {
+        // Standard UIKit safeAreaInsets.bottom path.
+        #expect(
+            ChatCollectionBottomInset.effectiveUIKitBottomInset(
+                safeAreaBottom: 96,
+                adjustedContentInsetBottom: 96,
+                contentInsetBottom: 0
+            ) == 96
+        )
+        // iOS 26/27 safeAreaBar adjustment surfaced via adjustedContentInset while safeAreaInsets.bottom == 0.
+        #expect(
+            ChatCollectionBottomInset.effectiveUIKitBottomInset(
+                safeAreaBottom: 0,
+                adjustedContentInsetBottom: 192,
+                contentInsetBottom: 96
+            ) == 96
+        )
+        // Full-bleed ignoresSafeArea where UIKit applies 0 automatic bottom inset and contentInset holds full overlap.
+        #expect(
+            ChatCollectionBottomInset.effectiveUIKitBottomInset(
+                safeAreaBottom: 0,
+                adjustedContentInsetBottom: 83,
+                contentInsetBottom: 83
+            ) == 0
+        )
+        // Non-finite or inverted values clamp safely to 0.
+        #expect(
+            ChatCollectionBottomInset.effectiveUIKitBottomInset(
+                safeAreaBottom: .nan,
+                adjustedContentInsetBottom: 50,
+                contentInsetBottom: 80
+            ) == 0
+        )
+    }
+
+    @Test("FLP-562: collection bottomClearance uses light 8pt breathing margin instead of legacy 44pt void")
+    func collectionBottomClearanceUsesLightBreathingMargin() {
+        #expect(ChatCollectionBottomInset.breathingMargin == 8)
+        #expect(ChatCollectionMetrics.bottomClearance == ChatCollectionBottomInset.breathingMargin)
     }
 
     @Test("Composer surface stays translucent Liquid Glass while floating and solid when docked or Reduce Transparency")
