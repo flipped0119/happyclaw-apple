@@ -35,17 +35,21 @@ Authoritative PR review standard for `happyclaw-apple`, paired with [AGENTS.md](
 
 ### 3.2 Crash Safety, Swift 6 & Release `-O` [P0/P1]
 - Ban `Dictionary(uniqueKeysWithValues:)`, `try!`, `as!`, `fatalError()`, `preconditionFailure()`, `kCFBooleanTrue!`, `@AppStorage`, and `withTaskGroup` tuple returns in production sources.
+- Guard Obj-C/runtime traps: verify `JSONSerialization.isValidJSONObject` before `JSONSerialization.data(withJSONObject:)`, check `UserNotificationCenterAvailability.isAvailable()` before `UNUserNotificationCenter.current()`, clamp finite floats before `Int(...)`, and sanitize all `Transferable.suggestedFileName` / `.fileExporter(defaultFilename:)` via `HCTransferableFilename` (prevents iOS 27.3 `NSFileWrapper` `NSInvalidArgumentException`).
 - System background callbacks carry explicit `@Sendable`; `Binding(get:set:)` passes closure literals; `CheckedContinuation` resumes once without leaking; `AVAudioFormat` validates `sampleRate > 0 && channelCount > 0` before `installTap`.
-- Gate every `#if DEBUG`-only helper and test under `#if DEBUG` so Release `-O` builds compile cleanly.
+- Release `-O` & SDK safety: hoist `#available` out of `@ToolbarContentBuilder` (prevents unexported `buildLimitedAvailability` link failures), compare `Date.timeIntervalSinceReferenceDate` instead of `Date >=`/`<=` (prevents `@backDeployed` weak-import `0x0` crashes), ban `UNUserNotificationCenterDelegate` `async` methods, `Button(configuration).buttonStyle(.glass)`, and `.toolbarVisibility(..., for: .tabBar)`, and gate every `#if DEBUG`-only helper/test under `#if DEBUG`.
+- Keep screen `body` Debug stack `< 512 KB` via sibling `.background` leaf drivers, lift `openURL` to list scope, and keep O(n²)/O(n³) reconciliation, ImageIO probing, and Base64 decoding off the main thread.
 
-### 3.3 Concurrency, Auth & Cache Lifecycle [P1]
-- Bind stream cursors, backfill gaps, and replay buffers to explicit stream/run generation tokens; never let duplicate handshakes or stale events advance past unbackfilled ranges or swallow active runs.
+### 3.3 Concurrency, Ownership, Auth & Cache Lifecycle [P1]
+- Bind stream cursors, backfill gaps, and replay buffers to explicit stream/run generation tokens; advance WS resume cursors only after persistence ACK; apply tombstones to both memory and SQLite writes; never let stale events advance past gaps or swallow active runs.
+- Persist conservative quarantine intent before async account-ownership checks or destructive wipes; enforce AppLock grace across all entry points (including macOS `MenuBarExtra` and deferred cold restore); bind immutable targets/account IDs across async waits in App Intents.
 - Re-verify live notification permission and APNs registration ownership before every upload/retry, revoke immediately on permission loss, and never drop in-flight revocation checks on foreground resume.
-- Purge disk and memory caches (math, media, session) on logout and session clear; give every `NSCache` explicit count/cost bounds; any bug or state-machine fix ships with a deterministic regression test using `TestDefaults.suite(named:)`.
+- Enforce zero-network isolation, WebContent-crash recovery, and synchronous logout/reset cache purge on offline `WKWebView`/KaTeX/media caches; give every `NSCache` explicit count/cost bounds; any bug/state-machine fix ships with a deterministic regression test (using `TestDefaults.suite(named:)` when touching preferences and `XCUIApplication.happyClaw()` for UI tests).
 
-### 3.4 Adaptive UI, Posture & Accessibility [P1]
-- Guard split-view and sheet transitions against narrow-width layout loops; preserve active recording, search focus, and collapsed task badges across Book/Duo posture switches and incremental list updates.
-- Keep macOS paste/shortcut commands wired to real image/text payloads; route animations via `HCMotion.resolve`, haptics via `HCHaptics`, fonts via `.hcFont`, and Liquid Glass (`.glassEffect()`) to floating controls only.
+### 3.4 Apple Platform Adaptation, Posture & Accessibility [P1]
+- **Zero `UISplitViewController` / `NavigationSplitView` on iOS/iPadOS/Duo** (eliminates iOS 27.3.1 `_solveLayout` 4 GB OOM loops; macOS standalone wide windows `>= 640pt` only). Use persistent `HCDuoHomeController` (`0.035 rad` hinge deadzone) and preserve recording, IME, search focus, and collapsed task badges across Book posture switches and incremental updates.
+- Compensate `contentInset.top` whenever `.hcSafeAreaBar(edge: .top)` meets `.ignoresSafeArea(.container, edges: .top)`, apply `.hcSoftScrollEdge()` instead of `.automatic`, never treat `horizontalSizeClass == .regular` as desktop (`HCPlatform.isMac`), keep macOS native sidebar `List` / `NSTextView` image-only paste and iPad hardware Return (`pressesBegan`) intact, and never nest `.glassEffect()` or force `.colorScheme` over glass.
+- Pair container `.accessibilityIdentifier` with `.accessibilityElement(children: .contain)`, enforce 44×44pt `.contentShape(Rectangle())` hit targets, hide obscured VoiceOver elements under open drawers, preserve sheet identity across size-class changes, and route animations/haptics/fonts through `HCMotion.resolve`, `HCHaptics`, and `.hcFont`.
 
 ### 3.5 Public-Repo Privacy & Upgrade Compatibility [P0/P1]
 - Zero `.xcodeproj`, signing artifacts, private IPs, local filesystem paths, or personal credentials in diffs or commit history.
@@ -63,6 +67,6 @@ Authoritative PR review standard for `happyclaw-apple`, paired with [AGENTS.md](
 
 | Layer | Owner | Responsibility & Boundary |
 | :--- | :--- | :--- |
-| **L1 Mechanical Guards** | `ci/check_engineering_guards.sh`, `ci/check_architecture_guards.sh`, `ci/check_perf_guards.py`, `ci/check_regression_cases.rb` | Static crash safety, Swift 6 traps, `@AppStorage`, motion/haptics/font tokens, `NSCache` bounds, `TestDefaults`, TCC plists, architecture & baseline ratchet. |
+| **L1 Mechanical Guards** | `ci/check_engineering_guards.sh`, `ci/check_architecture_guards.sh`, `ci/check_perf_guards.py`, `ci/check_binary_symbols.sh`, `ci/check_regression_cases.rb` | Static crash safety, Swift 6 traps, binary symbol checks, `@AppStorage`, motion/haptics/font tokens, `NSCache` bounds, `TestDefaults`, TCC plists, architecture & baseline ratchet. |
 | **L2 Deterministic Verification** | `swift test`, `ci/run_all_tests.sh`, GitHub Actions CI & Release `-O` builds | Proves compilation, Debug/Release parity, and unit/UI regression suites; reviewers audit test soundness and never fabricate unrun pass claims. |
 | **L3 Semantic Review** | Human & automated reviewers (using `base` `REVIEW.md`) | Audits logic, stream/auth/state-machine races, cache/lifecycle leaks, adaptive layout/focus regressions, backward compatibility, and L1 bypasses without duplicating L1 passes. |
