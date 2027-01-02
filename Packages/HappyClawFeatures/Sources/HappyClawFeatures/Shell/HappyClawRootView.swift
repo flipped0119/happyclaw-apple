@@ -166,9 +166,13 @@ private struct LaunchSafeModeAlertDriver: View {
     @Environment(SceneSession.self) private var scene
     @State private var showSafeModeAlert = false
 
+    private var launchGuard: HCLaunchGuard {
+        scene.environment.launchGuard
+    }
+
     private var shouldPresent: Bool {
         if case .connected = scene.store.connectionState {
-            return HCLaunchGuard.shared.isAlertPending
+            return launchGuard.isAlertPending
         }
         return false
     }
@@ -185,7 +189,7 @@ private struct LaunchSafeModeAlertDriver: View {
                     showSafeModeAlert = false
                 }
             }
-            .onReceive(NotificationCenter.default.publisher(for: HCLaunchGuard.didChangeNotification)) { _ in
+            .onReceive(NotificationCenter.default.publisher(for: HCLaunchGuard.didChangeNotification, object: launchGuard)) { _ in
                 let pending = shouldPresent
                 if showSafeModeAlert != pending {
                     showSafeModeAlert = pending
@@ -193,10 +197,10 @@ private struct LaunchSafeModeAlertDriver: View {
             }
             .alert("已进入安全模式", isPresented: $showSafeModeAlert) {
                 Button("留在会话列表", role: .cancel) {
-                    HCLaunchGuard.shared.dismissAlert()
+                    launchGuard.dismissAlert()
                 }
                 Button("恢复正常模式") {
-                    HCLaunchGuard.shared.openNormally()
+                    launchGuard.openNormally()
                     scene.seedSelectionSynchronouslyIfPossible()
                 }
             } message: {

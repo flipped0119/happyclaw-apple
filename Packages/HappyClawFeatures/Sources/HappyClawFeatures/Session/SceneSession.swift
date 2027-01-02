@@ -69,7 +69,7 @@ public final class SceneSession: Identifiable {
     public var stopSendGuard: HCStopSendGuardController {
         accountSession?.stopSendGuard ?? fallbackStopSendGuard
     }
-    /// Test-injectable safe-mode override (defaults to `HCLaunchGuard.shared.isSafeMode`).
+    /// Test-injectable safe-mode override (defaults to `environment.launchGuard.isSafeMode`).
     @ObservationIgnored public var launchSafeModeOverride: Bool?
     @ObservationIgnored var isApplyingSelectionBatch = false
 

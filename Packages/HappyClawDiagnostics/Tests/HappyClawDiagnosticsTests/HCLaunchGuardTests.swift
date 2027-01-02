@@ -140,4 +140,62 @@ struct HCLaunchGuardTests {
         #expect(!testGuard.isAlertPending)
         #expect(defaults.integer(forKey: HCLaunchGuard.unfinishedLaunchesKey) == 99)
     }
+
+    @Test("SwiftPM and Xcode test runners bypass HCLaunchGuard without mutating persisted defaults")
+    @MainActor
+    func swiftPMAndXcodeTestRunnersBypassLaunchGuard() throws {
+        // Pure argument/environment detection covers SwiftPM Swift Testing, SwiftPM XCTest, and Xcode test hosts
+        #expect(HCLaunchGuard.defaultIsAutomatedTestProcess(
+            arguments: ["/usr/libexec/swift/pm/swiftpm-testing-helper", "--test-bundle-path", "/tmp/Tests.xctest"],
+            environment: [:]
+        ))
+        #expect(HCLaunchGuard.defaultIsAutomatedTestProcess(
+            arguments: ["/usr/bin/xctest", "/tmp/Tests.xctest"],
+            environment: [:]
+        ))
+        #expect(HCLaunchGuard.defaultIsAutomatedTestProcess(
+            arguments: ["TestRunner", "--testing-library", "swift-testing"],
+            environment: [:]
+        ))
+        #expect(HCLaunchGuard.defaultIsAutomatedTestProcess(
+            arguments: ["App"],
+            environment: ["XCTestBundlePath": "/tmp/AppTests.xctest"]
+        ))
+        #expect(HCLaunchGuard.defaultIsAutomatedTestProcess(
+            arguments: ["App"],
+            environment: ["XCTestSessionIdentifier": "session-1"]
+        ))
+        #expect(HCLaunchGuard.defaultIsAutomatedTestProcess(
+            arguments: ["App"],
+            environment: ["DYLD_INSERT_LIBRARIES": "/usr/lib/libXCTestBundleInject.dylib"]
+        ))
+        #expect(HCLaunchGuard.defaultIsAutomatedTestProcess(
+            arguments: ["App"],
+            environment: ["DYLD_INSERT_LIBRARIES": "/usr/lib/libXCTTargetBootstrapInject.dylib"]
+        ))
+        #expect(!HCLaunchGuard.defaultIsAutomatedTestProcess(
+            arguments: ["/Applications/HappyClaw.app/Contents/MacOS/HappyClaw"],
+            environment: [:]
+        ))
+
+        // Live test process detection must always identify the active SwiftPM/Xcode runner
+        // so default HCLaunchGuard initialization never writes crash counters or trips safe mode
+        // even when persisted defaults already carry stale safe-mode/crash-loop markers.
+        #expect(HCLaunchGuard.isCurrentProcessAutomatedTest())
+        #expect(HCLaunchGuard.shared.isBypassedForAutomatedTesting)
+        #expect(!HCLaunchGuard.shared.isSafeMode)
+
+        let suiteName = "io.happyclaw.tests.launch-guard.swiftpm-bypass.\(UUID().uuidString)"
+        let defaults = try #require(TestDefaults.suite(named: suiteName))
+        defaults.set(HCLaunchGuard.crashThreshold, forKey: HCLaunchGuard.unfinishedLaunchesKey)
+        defaults.set("0", forKey: HCLaunchGuard.unfinishedBuildKey)
+        defaults.set("0", forKey: HCLaunchGuard.safeModeBuildKey)
+
+        let liveTestGuard = HCLaunchGuard(defaults: defaults, buildVersion: "0")
+        #expect(liveTestGuard.isBypassedForAutomatedTesting)
+        #expect(!liveTestGuard.isSafeMode)
+        #expect(!liveTestGuard.isAlertPending)
+        #expect(defaults.integer(forKey: HCLaunchGuard.unfinishedLaunchesKey) == HCLaunchGuard.crashThreshold)
+        #expect(defaults.string(forKey: HCLaunchGuard.safeModeBuildKey) == "0")
+    }
 }
