@@ -661,7 +661,7 @@ struct FLP502DuoHomeControllerIOSTests {
     }
 
     @Test("FLP-561: Hosted WorkspaceScopeSwitcherView keeps UINavigationController bar hidden when embedded in drawer and visible in standalone sheet")
-    func embeddedWorkspaceSwitcherKeepsNavigationBarHiddenWhileSheetShowsBar() async throws {
+    func embeddedWorkspaceSwitcherKeepsNavigationBarHiddenWhileSheetShowsBar() throws {
         func findNavigationController(in root: UIViewController) -> UINavigationController? {
             var stack: [UIViewController] = [root]
             while let next = stack.popLast() {
