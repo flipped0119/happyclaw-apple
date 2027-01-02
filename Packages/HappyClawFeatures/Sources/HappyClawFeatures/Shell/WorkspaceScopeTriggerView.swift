@@ -40,6 +40,7 @@ enum HCWorkspaceScopeSwitcherSurfacePolicy: Equatable, Sendable {
     /// Keep the system navigation bar hidden identically to the root sidebar column so pushing or
     /// popping inside the floating drawer never triggers a navigation-bar show/hide jump (FLP-561).
     var hidesNavigationBar: Bool { self == .embeddedGlassSidebar }
+    var navigationBarVisibility: Visibility { hidesNavigationBar ? .hidden : .visible }
     var usesInlineHeaderAndSearchBar: Bool { self == .embeddedGlassSidebar }
     var usesNativeNavigationBarSearchable: Bool { self == .standaloneSheet }
     var preservesInteractivePopGesture: Bool { self == .embeddedGlassSidebar }

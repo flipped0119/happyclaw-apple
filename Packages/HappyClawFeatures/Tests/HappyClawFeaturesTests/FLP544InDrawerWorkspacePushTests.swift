@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 import HappyClawCore
 import HappyClawKit
@@ -41,6 +42,7 @@ struct FLP544InDrawerWorkspacePushTests {
         #expect(embedded.usesOpaqueGroupedCardRowBackground == false)
         #expect(embedded.hidesRowSeparators == true)
         #expect(embedded.hidesNavigationBar == true)
+        #expect(embedded.navigationBarVisibility == .hidden)
         #expect(embedded.usesInlineHeaderAndSearchBar == true)
         #expect(embedded.usesNativeNavigationBarSearchable == false)
         #expect(embedded.preservesInteractivePopGesture == true)
@@ -54,6 +56,7 @@ struct FLP544InDrawerWorkspacePushTests {
         #expect(sheet.usesOpaqueGroupedCardRowBackground == true)
         #expect(sheet.hidesRowSeparators == false)
         #expect(sheet.hidesNavigationBar == false)
+        #expect(sheet.navigationBarVisibility == .visible)
         #expect(sheet.usesInlineHeaderAndSearchBar == false)
         #expect(sheet.usesNativeNavigationBarSearchable == true)
         #expect(sheet.preservesInteractivePopGesture == false)

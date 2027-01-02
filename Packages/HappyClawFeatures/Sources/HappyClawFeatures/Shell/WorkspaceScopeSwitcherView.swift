@@ -73,10 +73,12 @@ struct WorkspaceScopeSwitcherView: View {
             if embeddedInNavigationStack {
                 embeddedScopeContent
                     #if canImport(UIKit)
-                    .toolbarVisibility(.hidden, for: .navigationBar)
+                    .toolbarVisibility(surfacePolicy.navigationBarVisibility, for: .navigationBar)
                     .containerBackground(Color.clear, for: .navigation)
                     .background {
-                        HCNavigationInteractivePopEnabler()
+                        if surfacePolicy.preservesInteractivePopGesture {
+                            HCNavigationInteractivePopEnabler()
+                        }
                     }
                     #endif
             } else {
@@ -354,7 +356,7 @@ struct WorkspaceScopeSwitcherView: View {
                         onNewWorkspace: { choose(.toolbar(.newWorkspace)) }
                     )
                 }
-        } else {
+        } else if surfacePolicy.usesNativeNavigationBarSearchable {
             baseList
                 .listStyle(.insetGrouped)
                 .listSectionSpacing(14)
@@ -363,6 +365,10 @@ struct WorkspaceScopeSwitcherView: View {
                     placement: .navigationBarDrawer(displayMode: .automatic),
                     prompt: "搜索工作区"
                 )
+        } else {
+            baseList
+                .listStyle(.insetGrouped)
+                .listSectionSpacing(14)
         }
         #else
         if surfacePolicy.usesInlineHeaderAndSearchBar {
@@ -377,10 +383,13 @@ struct WorkspaceScopeSwitcherView: View {
                         onNewWorkspace: { choose(.toolbar(.newWorkspace)) }
                     )
                 }
-        } else {
+        } else if surfacePolicy.usesNativeNavigationBarSearchable {
             baseList
                 .listStyle(.inset)
                 .searchable(text: $query, prompt: "搜索工作区")
+        } else {
+            baseList
+                .listStyle(.inset)
         }
         #endif
     }

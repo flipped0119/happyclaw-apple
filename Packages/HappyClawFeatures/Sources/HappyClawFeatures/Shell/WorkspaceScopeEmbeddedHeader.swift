@@ -137,7 +137,10 @@ struct WorkspaceScopeInlineHeaderAndSearch: View {
                         Image(systemName: "xmark.circle.fill")
                             .font(.footnote)
                             .foregroundStyle(palette.textMuted)
-                            .frame(minWidth: 32, minHeight: HCSidebarHeaderMetrics.controlTargetSize)
+                            .frame(
+                                minWidth: HCSidebarHeaderMetrics.controlTargetSize,
+                                minHeight: HCSidebarHeaderMetrics.controlTargetSize
+                            )
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -145,7 +148,8 @@ struct WorkspaceScopeInlineHeaderAndSearch: View {
                     .accessibilityIdentifier("chat-list-scope-search-clear")
                 }
             }
-            .padding(.horizontal, 14)
+            .padding(.leading, 14)
+            .padding(.trailing, query.isEmpty ? 14 : 4)
             .frame(minHeight: HCSidebarHeaderMetrics.controlTargetSize)
             .hcLiquidGlass(in: Capsule(), interactive: true)
             .padding(.horizontal, 12)
@@ -264,6 +268,8 @@ final class HCInteractivePopBridgeViewController: UIViewController {
     private weak var attachedNavigationController: UINavigationController?
     private weak var previousEdgeDelegate: (any UIGestureRecognizerDelegate)?
     private weak var previousContentDelegate: (any UIGestureRecognizerDelegate)?
+    private var previousEdgeEnabled: Bool?
+    private var previousContentEnabled: Bool?
     private var popDelegate: HCNavigationInteractivePopDelegate?
 
     override func loadView() {
@@ -316,16 +322,26 @@ final class HCInteractivePopBridgeViewController: UIViewController {
         guard edgeRecognizer != nil || contentRecognizer != nil else { return }
 
         if attachedNavigationController === nav, let popDelegate {
-            if let edgeRecognizer, edgeRecognizer.delegate !== popDelegate {
-                previousEdgeDelegate = edgeRecognizer.delegate
-                edgeRecognizer.delegate = popDelegate
+            if let edgeRecognizer {
+                if previousEdgeEnabled == nil {
+                    previousEdgeEnabled = edgeRecognizer.isEnabled
+                }
+                if edgeRecognizer.delegate !== popDelegate {
+                    previousEdgeDelegate = edgeRecognizer.delegate
+                    edgeRecognizer.delegate = popDelegate
+                }
+                edgeRecognizer.isEnabled = true
             }
-            edgeRecognizer?.isEnabled = true
-            if let contentRecognizer, contentRecognizer.delegate !== popDelegate {
-                previousContentDelegate = contentRecognizer.delegate
-                contentRecognizer.delegate = popDelegate
+            if let contentRecognizer {
+                if previousContentEnabled == nil {
+                    previousContentEnabled = contentRecognizer.isEnabled
+                }
+                if contentRecognizer.delegate !== popDelegate {
+                    previousContentDelegate = contentRecognizer.delegate
+                    contentRecognizer.delegate = popDelegate
+                }
+                contentRecognizer.isEnabled = true
             }
-            contentRecognizer?.isEnabled = true
             return
         }
 
@@ -335,11 +351,13 @@ final class HCInteractivePopBridgeViewController: UIViewController {
         popDelegate = delegate
         if let edgeRecognizer {
             previousEdgeDelegate = edgeRecognizer.delegate
+            previousEdgeEnabled = edgeRecognizer.isEnabled
             edgeRecognizer.delegate = delegate
             edgeRecognizer.isEnabled = true
         }
         if let contentRecognizer {
             previousContentDelegate = contentRecognizer.delegate
+            previousContentEnabled = contentRecognizer.isEnabled
             contentRecognizer.delegate = delegate
             contentRecognizer.isEnabled = true
         }
@@ -350,18 +368,26 @@ final class HCInteractivePopBridgeViewController: UIViewController {
             if let edgeRecognizer = nav.interactivePopGestureRecognizer,
                edgeRecognizer.delegate === popDelegate {
                 edgeRecognizer.delegate = previousEdgeDelegate
+                if let previousEdgeEnabled {
+                    edgeRecognizer.isEnabled = previousEdgeEnabled
+                }
             }
             #if compiler(>=6.2)
             if #available(iOS 26.0, *),
                let contentRecognizer = nav.interactiveContentPopGestureRecognizer,
                contentRecognizer.delegate === popDelegate {
                 contentRecognizer.delegate = previousContentDelegate
+                if let previousContentEnabled {
+                    contentRecognizer.isEnabled = previousContentEnabled
+                }
             }
             #endif
         }
         attachedNavigationController = nil
         previousEdgeDelegate = nil
         previousContentDelegate = nil
+        previousEdgeEnabled = nil
+        previousContentEnabled = nil
         popDelegate = nil
     }
 }
