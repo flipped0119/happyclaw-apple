@@ -1,12 +1,35 @@
+import CoreGraphics
 import Foundation
 import HappyClawCore
 import HappyClawKit
 import HappyClawSession
+import ImageIO
 import Testing
 @testable import HappyClawFeatureSupport
 
 @Suite("FLP-526 MarkdownImageStore Remote Disk LRU & 3-Step Retry")
 struct MarkdownImageStoreRemoteCacheAndRetryTests {
+    private static func makeValidPNG() throws -> Data {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        let ctx = try #require(CGContext(
+            data: nil,
+            width: 2,
+            height: 2,
+            bitsPerComponent: 8,
+            bytesPerRow: 8,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ))
+        ctx.setFillColor(red: 0.2, green: 0.6, blue: 0.9, alpha: 1.0)
+        ctx.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+        let image = try #require(ctx.makeImage())
+        let out = NSMutableData()
+        let dest = try #require(CGImageDestinationCreateWithData(out, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, image, nil)
+        #expect(CGImageDestinationFinalize(dest))
+        return out as Data
+    }
     private final class RecordingClock: Clock, @unchecked Sendable {
         struct Instant: InstantProtocol {
             var offset: Duration
@@ -46,7 +69,7 @@ struct MarkdownImageStoreRemoteCacheAndRetryTests {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let url = try #require(URL(string: "https://cdn.example.com/hero.png"))
-        let payload = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x42])
+        let payload = try Self.makeValidPNG()
         let networkCalls = CounterBox()
         let diskA = HCRemoteImageDiskCache(accountHash: "user-alpha", baseDirectory: root)
         let scope = AccountTaskScope()
@@ -118,6 +141,22 @@ struct MarkdownImageStoreRemoteCacheAndRetryTests {
         let vanishedURL = try #require(URL(string: "https://cdn.example.com/vanished.png"))
         #expect(await relaunchedStore.loadCachedRemoteImageOnly(vanishedURL) == nil)
         #expect(relaunchedCalls.current == 0)
+
+        // 4) Non-decodable bytes (e.g. HTML error page or corrupt payload) must NEVER be persisted to
+        //    the account disk cache, avoiding permanent cache poisoning.
+        let corruptURL = try #require(URL(string: "https://cdn.example.com/corrupt.png"))
+        let corruptBytes = Data("<html><body>502 Bad Gateway</body></html>".utf8)
+        #expect(!MarkdownImageStore.isDecodableImageData(corruptBytes))
+        let corruptDisk = HCRemoteImageDiskCache(accountHash: "user-corrupt-check", baseDirectory: root)
+        let corruptStore = MarkdownImageStore(
+            remoteFetcher: { _ in corruptBytes },
+            remoteDiskCache: corruptDisk,
+            retryClock: RecordingClock()
+        )
+        let corruptResult = await corruptStore.loadWithPolicy(.remote(corruptURL), workspace: nil, scope: scope)
+        #expect(corruptResult?.cacheable == false)
+        #expect(!corruptDisk.contains(url: corruptURL))
+        #expect(await corruptStore.loadCachedRemoteImageOnly(corruptURL) == nil)
 
         // Another account (user-beta) cannot see user-alpha's cached remote image.
         let storeBeta = MarkdownImageStore(

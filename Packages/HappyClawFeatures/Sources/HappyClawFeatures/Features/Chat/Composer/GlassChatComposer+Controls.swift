@@ -80,42 +80,15 @@ extension GlassChatComposer {
         )
     }
 
-    /// Handles a Stop tap (or Esc stop): pins the exact `(workspaceJid, sessionId, accountSessionID)`
-    /// synchronously at tap time, enters `stopping` immediately on frame 0, suppresses duplicates
-    /// for up to 10 s `stopPatience`, permits a deduplication-clearing retry after 10 s, and rolls
-    /// back local stopping immediately if the request explicitly fails.
+    /// Handles a Stop tap (or Esc stop) through `SceneSession.beginGuardedStopActiveSession`,
+    /// sharing the exact same 0-frame feedback, 10 s stop-patience recovery, target pinning, and
+    /// explicit-failure rollback with every other stop entry point in the app.
     @discardableResult
     func handleStopAction(streaming: Bool, storeStopping: Bool) -> Bool {
-        guard let wsJid = scene.selectedWorkspaceJid,
-              let sid = scene.selectedSessionId else {
-            return false
-        }
-        let originSessionKey = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
-        let originAccountID = scene.accountSession?.id
-        guard let request = scene.stopSendGuard.beginStop(
-            isGenerating: streaming,
-            sessionKey: originSessionKey
-        ) else {
+        guard scene.beginGuardedStopActiveSession(isGenerating: streaming) else {
             return false
         }
         HCHaptics.medium()
-        let scene = scene
-        Task { @MainActor in
-            let delivered = await scene.stopSession(
-                workspaceJid: wsJid,
-                sessionId: sid,
-                expectedAccountSessionID: originAccountID,
-                forceRetryAfterPatience: request.isPatienceRetry
-            )
-            if !delivered,
-               scene.accountSession?.id == originAccountID,
-               scene.store.isSessionRunning(workspaceJid: wsJid, sessionId: sid) {
-                scene.stopSendGuard.cancelStop(
-                    token: request.token,
-                    sessionKey: originSessionKey
-                )
-            }
-        }
         return true
     }
 

@@ -1,10 +1,34 @@
 import Foundation
 import HappyClawCore
 import HappyClawSession
+import ImageIO
 
 /// Account-scoped disk LRU persistence and 3-step exponential-backoff transient retry helpers for
 /// `MarkdownImageStore` remote images.
 public extension MarkdownImageStore {
+    /// Lightweight off-main validation confirming raw remote bytes represent a real, decodable
+    /// raster image (positive pixel dimensions + decodable tiny thumbnail) before persisting to
+    /// account disk LRU so HTML error pages or corrupt payloads never poison the disk cache.
+    nonisolated static func isDecodableImageData(_ data: Data) -> Bool {
+        guard !data.isEmpty, data.count <= byteLimit else { return false }
+        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions),
+              CGImageSourceGetCount(source) > 0,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0,
+              height > 0 else {
+            return false
+        }
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: false,
+            kCGImageSourceCreateThumbnailWithTransform: false,
+            kCGImageSourceThumbnailMaxPixelSize: 16,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) != nil
+    }
     /// Default 3-step exponential backoff delays for transient remote image download failures.
     nonisolated static let defaultRemoteRetryDelays: [Duration] = [
         .milliseconds(250),
@@ -49,8 +73,13 @@ public extension MarkdownImageStore {
         }
         guard Self.allowsRemoteURL(url), let diskCache = remoteDiskCache else { return nil }
         let startGen = resetGeneration
-        let diskData = await OffMainWork.run(priority: .userInitiated) {
-            diskCache.load(for: url)
+        let diskData = await OffMainWork.run(priority: .userInitiated) { () -> Data? in
+            guard let raw = diskCache.load(for: url) else { return nil }
+            guard MarkdownImageStore.isDecodableImageData(raw) else {
+                diskCache.remove(for: url)
+                return nil
+            }
+            return raw
         }
         guard let diskData, !diskData.isEmpty, diskData.count <= Self.byteLimit,
               !Task.isCancelled, resetGeneration == startGen else {
@@ -140,8 +169,13 @@ public extension MarkdownImageStore {
         guard Self.allowsRemoteURL(url) else { return nil }
 
         if let diskCache = remoteDiskCache {
-            let diskData = await OffMainWork.run(priority: .userInitiated) {
-                diskCache.load(for: url)
+            let diskData = await OffMainWork.run(priority: .userInitiated) { () -> Data? in
+                guard let raw = diskCache.load(for: url) else { return nil }
+                guard MarkdownImageStore.isDecodableImageData(raw) else {
+                    diskCache.remove(for: url)
+                    return nil
+                }
+                return raw
             }
             if let diskData, !diskData.isEmpty, diskData.count <= Self.byteLimit {
                 guard !Task.isCancelled, resetGeneration == startGen, scope.isActive else { return nil }
@@ -156,19 +190,27 @@ public extension MarkdownImageStore {
             return nil
         }
 
-        cache.setObject(fetched as NSData, forKey: key as NSString, cost: fetched.count)
         if let diskCache = remoteDiskCache {
             let expectedGen = resetGeneration
-            _ = await OffMainWork.run(priority: .utility) {
-                diskCache.store(fetched, for: url)
+            let persisted = await OffMainWork.run(priority: .utility) { () -> Bool in
+                guard MarkdownImageStore.isDecodableImageData(fetched) else { return false }
+                return diskCache.store(fetched, for: url)
             }
-            // If account closed or reset raced with disk write, wipe the late entry immediately.
-            if resetGeneration != expectedGen || !scope.isActive {
-                await OffMainWork.run(priority: .utility) {
-                    diskCache.remove(for: url)
+            guard !Task.isCancelled, resetGeneration == expectedGen, scope.isActive else {
+                if persisted {
+                    await OffMainWork.run(priority: .utility) {
+                        diskCache.remove(for: url)
+                    }
                 }
+                return nil
             }
+            if persisted {
+                cache.setObject(fetched as NSData, forKey: key as NSString, cost: fetched.count)
+            }
+            return CachedDownloadResult(data: fetched, cacheable: persisted)
         }
+
+        cache.setObject(fetched as NSData, forKey: key as NSString, cost: fetched.count)
         return CachedDownloadResult(data: fetched, cacheable: true)
     }
 

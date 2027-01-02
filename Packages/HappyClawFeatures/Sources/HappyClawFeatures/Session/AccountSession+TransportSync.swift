@@ -31,11 +31,6 @@ extension AccountSession {
         }
         let diskCache = HCRemoteImageDiskCache(accountHash: hash, baseDirectory: fileCacheBaseDirectory)
         markdownImageStore.bindRemoteDiskCache(diskCache)
-        taskScope.spawnKeyed("remote-image-disk-warm") {
-            await OffMainWork.run(priority: .utility) {
-                diskCache.warmIndex()
-            }
-        }
     }
 
     func resetUserScopedTransportAndIconState(previousUserId: String? = nil) {
@@ -53,9 +48,11 @@ extension AccountSession {
             }
         }
         if !remoteCachesToClear.isEmpty {
-            Task(priority: .utility) {
-                for cache in remoteCachesToClear {
-                    cache.removeAll()
+            for cache in remoteCachesToClear {
+                taskScope.spawnKeyed("remote-image-disk-clear:\(cache.accountHash)") {
+                    await OffMainWork.run(priority: .utility) {
+                        cache.removeAll()
+                    }
                 }
             }
         }

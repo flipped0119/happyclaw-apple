@@ -394,6 +394,160 @@ struct FLP526AlmaEngineeringFinishTests {
         siblingScene.disconnect()
     }
 
+    @Test("Unified stopActiveSession shares 10s patience retry across all entry points and isolates late cancelled results")
+    @MainActor
+    func unifiedStopActiveSessionSharesPatienceRetryAndIsolatesCancelledLateCompletion() async throws {
+        actor TwoPhaseInterruptGate {
+            private var call = 0
+            private var firstStarted = false
+            private var secondStarted = false
+            private var firstWaiters: [CheckedContinuation<Void, Never>] = []
+            private var secondWaiters: [CheckedContinuation<Void, Never>] = []
+            private var firstHold: [CheckedContinuation<Void, Never>] = []
+            private var secondHold: [CheckedContinuation<Void, Never>] = []
+
+            func handle() async throws -> (Data, Int) {
+                call += 1
+                let current = call
+                if current == 1 {
+                    firstStarted = true
+                    for w in firstWaiters { w.resume() }
+                    firstWaiters.removeAll()
+                    // Intentionally wait until explicitly released even after cancellation so we
+                    // exercise a late-completing cancelled request racing a newer patience retry.
+                    await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                        firstHold.append(c)
+                    }
+                    return (Data(#"{"error":"late cancelled error"}"#.utf8), 500)
+                } else {
+                    secondStarted = true
+                    for w in secondWaiters { w.resume() }
+                    secondWaiters.removeAll()
+                    await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                        secondHold.append(c)
+                    }
+                    return (Data(#"{"interrupted":true}"#.utf8), 200)
+                }
+            }
+
+            func waitForFirst() async {
+                if firstStarted { return }
+                await withCheckedContinuation { firstWaiters.append($0) }
+            }
+
+            func waitForSecond() async {
+                if secondStarted { return }
+                await withCheckedContinuation { secondWaiters.append($0) }
+            }
+
+            func releaseFirst() {
+                for c in firstHold { c.resume() }
+                firstHold.removeAll()
+            }
+
+            func releaseSecond() {
+                for c in secondHold { c.resume() }
+                secondHold.removeAll()
+            }
+        }
+
+        let suite = "io.happyclaw.tests.flp526.unified-stop.\(UUID().uuidString)"
+        let defaults = try #require(TestDefaults.suite(named: suite))
+        let clock = MutableClock(900.0)
+        let env = AppEnvironment(keychain: InMemoryCredentialStore(), userDefaults: defaults)
+        let (_, account) = env.replaceSession(
+            reason: .switchAccount,
+            state: .live,
+            serverURL: "https://example.test",
+            username: "stop-user"
+        )
+        account.stopSendGuard = HCStopSendGuardController(now: { clock.now() })
+        let store = account.store
+        let gate = TwoPhaseInterruptGate()
+        let baseURL = try #require(URL(string: "https://example.test"))
+        store.apiClient = HappyClawAPIClient(
+            baseURL: baseURL,
+            sessionToken: "tok",
+            transport: ClosureHTTPTransport { request in
+                let (data, status) = try await gate.handle()
+                let resp = HTTPURLResponse(url: request.url ?? baseURL, statusCode: status, httpVersion: nil, headerFields: nil)!
+                return (data, resp)
+            },
+            enableResponseCache: false
+        )
+
+        let scene = env.makeSceneSession(isMainWindow: true)
+        scene.selectedWorkspaceJid = "ws-u"
+        scene.selectedSessionId = "s-u"
+        let key = SessionAddress.runtimeJid(workspaceJid: "ws-u", sessionId: "s-u")
+        store.runnerStates[key] = "running"
+
+        // First stop via unified `stopActiveSession()` (shared by menu bar, command palette, compact chrome)
+        let firstTask = Task { await scene.stopActiveSession() }
+        await gate.waitForFirst()
+        #expect(store.stoppingSessionKeys.contains(key))
+        #expect(scene.stopSendGuard.effectiveStopping(isGenerating: true, storeStopping: true, sessionKey: key))
+
+        // Duplicate call within 10s is suppressed
+        #expect(!(await scene.stopActiveSession()))
+
+        // After 10s patience expires, calling unified `stopActiveSession()` triggers a real patience retry
+        clock.advance(by: HCStopSendGuard.stopPatience)
+        #expect(!scene.stopSendGuard.effectiveStopping(isGenerating: true, storeStopping: true, sessionKey: key))
+        let retryTask = Task { await scene.stopActiveSession() }
+        await gate.waitForSecond()
+        #expect(store.stoppingSessionKeys.contains(key))
+
+        // Late completion from the cancelled 1st request must NOT clear retry's stopping state or guard
+        await gate.releaseFirst()
+        #expect(!(await firstTask.value))
+        #expect(store.stoppingSessionKeys.contains(key))
+        #expect(scene.stopSendGuard.effectiveStopping(isGenerating: true, storeStopping: true, sessionKey: key))
+
+        // Retry succeeds cleanly
+        await gate.releaseSecond()
+        #expect(await retryTask.value)
+        #expect(store.stoppingSessionKeys.contains(key))
+
+        scene.disconnect()
+        await account.closeAndWait(reason: .cancelled)
+    }
+
+    @Test("AppEnvironment folds multi-window scene phases before settling HCLaunchGuard")
+    @MainActor
+    func multiWindowScenePhaseAggregationSettlesLaunchGuardOnlyWhenAllWindowsBackground() throws {
+        let suiteName = "io.happyclaw.tests.flp526.launch-multiwindow.\(UUID().uuidString)"
+        let defaults = try #require(TestDefaults.suite(named: suiteName))
+        let launchGuard = HCLaunchGuard(
+            defaults: defaults,
+            buildVersion: "900",
+            isAutomatedTesting: false,
+            settleDelay: .seconds(60)
+        )
+        #expect(defaults.integer(forKey: HCLaunchGuard.unfinishedLaunchesKey) == 1)
+
+        let env = AppEnvironment(keychain: InMemoryCredentialStore(), userDefaults: defaults)
+        env.launchGuard = launchGuard
+        let win1 = env.makeSceneSession(isMainWindow: true)
+        let win2 = env.makeSceneSession(isMainWindow: false)
+
+        // Both windows become active
+        win1.updatePhase(.active)
+        win2.updatePhase(.active)
+        #expect(defaults.integer(forKey: HCLaunchGuard.unfinishedLaunchesKey) == 1)
+
+        // Moving only window 2 to background while window 1 stays active must NOT prematurely settle launch
+        win2.updatePhase(.background)
+        #expect(defaults.integer(forKey: HCLaunchGuard.unfinishedLaunchesKey) == 1)
+
+        // Only once window 1 also backgrounds (whole process suspended) does the launch settle cleanly
+        win1.updatePhase(.background)
+        #expect(defaults.integer(forKey: HCLaunchGuard.unfinishedLaunchesKey) == 0)
+
+        win1.disconnect()
+        win2.disconnect()
+    }
+
     #if canImport(UIKit)
     @Test("HCDuoHomeController resets isDrawerInteractivelyRevealing when migrating into Book Posture")
     @MainActor

@@ -224,8 +224,11 @@ public final class AppEnvironment {
     func unregisterSceneSession(_ scene: SceneSession) {
         sceneSessionsByID.removeValue(forKey: scene.id)
         sceneRegistry.remove(scene: scene.id)
+        syncLaunchGuardWithProcessPhase()
         currentSession?.reconcileTransportVisibility(activatedKey: nil, registry: sceneRegistry)
     }
+
+    @ObservationIgnored public var launchGuard: HCLaunchGuard = .shared
 
     /// Single entry point invoked by `HappyClawSceneView` whenever a window's `scenePhase` changes.
     public func handleScenePhaseChange(scene: SceneSession, phase: HCScenePhase) {
@@ -279,6 +282,7 @@ public final class AppEnvironment {
             phase: phase,
             isMainWindow: scene.isMainWindow
         )
+        syncLaunchGuardWithProcessPhase()
         if phase == .active, notificationBootstrap.deferredForActiveSceneSessionID != nil {
             handleActiveSceneForNotificationBootstrap()
         }

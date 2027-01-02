@@ -2,7 +2,6 @@ import Foundation
 import SwiftUI
 import HappyClawCore
 import HappyClawDesignSystem
-import HappyClawDiagnostics
 import HappyClawFeatures
 import HappyClawKit
 import HappyClawSession
@@ -79,10 +78,7 @@ private struct MainScenePhaseSideEffectModifier: ViewModifier {
         content
             .onChange(of: phase, initial: true) { _, newPhase in
                 if newPhase == .active {
-                    HCLaunchGuard.shared.sceneDidBecomeActive()
                     sceneSession.seedSelectionSynchronouslyIfPossible()
-                } else {
-                    HCLaunchGuard.shared.sceneDidLeaveForeground(toBackground: newPhase == .background)
                 }
                 let scope = sceneSession.timingScope
                 let action = HCInteractionTimingPolicy.evaluateForegroundPhaseChange(

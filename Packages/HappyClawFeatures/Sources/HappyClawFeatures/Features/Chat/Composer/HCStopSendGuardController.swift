@@ -19,6 +19,7 @@ public final class HCStopSendGuardController {
         var guardState = HCStopSendGuard()
         var lastObservedGenerating = false
         var activeStopToken: UInt64?
+        var dispatchGeneration: UInt64 = 0
         var lastTouchedAt: TimeInterval = 0
     }
 
@@ -123,6 +124,23 @@ public final class HCStopSendGuardController {
         revision &+= 1
         scheduleEarliestExpiry(now: timestamp)
         return StopRequest(token: token, isPatienceRetry: wasExpiredPatience)
+    }
+
+    /// Monotonically advances and returns the dispatch generation for `sessionKey` so late results
+    /// from a cancelled/superseded stop request cannot roll back or mutate a newer retry's state.
+    public func nextDispatchGeneration(for sessionKey: String) -> UInt64 {
+        let key = normalizedKey(sessionKey)
+        var entry = entries[key] ?? SessionEntry()
+        entry.dispatchGeneration &+= 1
+        entry.lastTouchedAt = now()
+        entries[key] = entry
+        pruneIfNeeded(keeping: key)
+        return entry.dispatchGeneration
+    }
+
+    public func isCurrentDispatchGeneration(_ generation: UInt64, for sessionKey: String) -> Bool {
+        let key = normalizedKey(sessionKey)
+        return entries[key]?.dispatchGeneration == generation
     }
 
     /// Rolls back the local stopping state immediately when the matching stop request explicitly
