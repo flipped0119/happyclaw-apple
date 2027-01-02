@@ -325,6 +325,62 @@ struct FLP516HumanActivityOrderingTests {
             let maps = history.humanInteractionMaps(for: store, account: account)
             #expect(maps.workspaces[wsA.jid] == ms(0))
             #expect(maps.sessions["web:a#agent:s-a"] == ms(0))
+
+            // Cycle order stays linear A -> B -> C (humans before automations) regardless of local interaction bumps.
+            let cycleSessions = [
+                SessionInfo(id: "auto", name: "Auto", createdAt: iso(-1), sourceKind: "automation"),
+                SessionInfo(id: "a", name: "A", createdAt: iso(-10)),
+                SessionInfo(id: "b", name: "B", createdAt: iso(-20)),
+                SessionInfo(id: "c", name: "C", createdAt: iso(-30)),
+            ]
+            let ids = HappyClawWindowCommands.cycleSessionOrder(for: cycleSessions)
+            #expect(ids == ["a", "b", "c", "auto"])
+            let step1 = HCSessionCycle.adjacent(in: ids, current: "a", offset: 1)
+            let step2 = HCSessionCycle.adjacent(in: ids, current: step1, offset: 1)
+            #expect(step1 == "b")
+            #expect(step2 == "c")
+        }
+    }
+
+    @Test("Incremental append keeps in-cut waiting automation runs out of rebuilt automation groups")
+    func incrementalAppendExcludesWaitingAutomationFromGroup() async throws {
+        try await withEnvironment { _, account, scene in
+            let store = account.store
+            let ws = WorkspaceGroup(jid: "web:main", name: "主工作区", folder: "main", isHome: true)
+            store.workspaces = [ws]
+
+            // 10 human chats + 20 spawns (count toward screenful) + 1 in-cut waiting automation + 1 quiet automation
+            // + 1 trailing automation beyond the 25-line cut.
+            var sessions: [SessionInfo] = []
+            for i in 1...10 {
+                let ts = iso(-Double(i * 60))
+                sessions.append(SessionInfo(id: "h-\(i)", name: "Human \(i)", createdAt: ts, lastActiveAt: ts))
+            }
+            for i in 1...20 {
+                let ts = iso(-Double(1_000 + i * 60))
+                sessions.append(SessionInfo(id: "sp-\(i)", name: "Spawn \(i)", kind: "spawn", createdAt: ts))
+            }
+            sessions.append(SessionInfo(id: "auto-wait", name: "等待审批", createdAt: iso(-5), lastActiveAt: iso(-5), sourceKind: "automation"))
+            sessions.append(SessionInfo(id: "auto-1", name: "巡检 1", createdAt: iso(-10), lastActiveAt: iso(-10), sourceKind: "automation"))
+            sessions.append(SessionInfo(id: "auto-2", name: "巡检 2", createdAt: iso(-5_000), lastActiveAt: iso(-5_000), sourceKind: "automation"))
+            store.sessionsByWorkspace = [ws.jid: sessions]
+            store.sharedData.waitingQuestionSessionKeys.insert("web:main#agent:auto-wait")
+
+            let incremental = SessionFeedModel(store: store, sceneSession: scene, promotePinned: false, userDefaults: store.userDefaults)
+            incremental.sync(now: Self.fixedNow, calendar: Self.utc)
+            incremental.needMore()
+            incremental.sync(now: Self.fixedNow, calendar: Self.utc)
+
+            let reference = SessionFeedModel(store: store, sceneSession: scene, promotePinned: false, userDefaults: store.userDefaults)
+            reference.needMore()
+            reference.sync(now: Self.fixedNow, calendar: Self.utc)
+
+            #expect(incremental.renderedSections == reference.renderedSections)
+            let group = incremental.renderedSections.flatMap(\.entries).compactMap { entry -> AutomationGroupViewState? in
+                if case let .automationGroup(g) = entry { return g }
+                return nil
+            }.first
+            #expect(group?.count == 2, "Waiting automation must stay unfolded and excluded from the collapsed automation group count")
         }
     }
 

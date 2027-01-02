@@ -1,6 +1,7 @@
 import SwiftUI
 import HappyClawChatUI
 import HappyClawCore
+import HappyClawKit
 import HappyClawDesignSystem
 import HappyClawFeatureSupport
 
@@ -373,19 +374,17 @@ public struct HappyClawWindowCommands: Commands {
         _ = await Self.performSwitchToPreviousSession(scene: scene, store: store)
     }
 
-    /// ⌘[ / ⌘]: previous / next session of the current workspace, in display order (#189, FLP-516).
+    /// ⌘[ / ⌘]: previous / next session of the current workspace, in stable human-first order (#189, FLP-516).
+    /// Intentionally excludes transient local interaction timestamps from traversal order so repeated
+    /// `⌘]` presses step linearly `A -> B -> C` instead of bouncing `A <-> B` as each switch updates recency.
+    static func cycleSessionOrder(for sessions: [SessionInfo]) -> [String] {
+        HCWorkspaceHumanActivityPolicy.sortSessionsHumanFirst(sessions).map(\.id)
+    }
+
     private func cycleSession(_ offset: Int) async {
         guard let scene, let store, let jid = scene.selectedWorkspaceJid,
               let loadedSessions = store.sessionsByWorkspace[jid] else { return }
-        let localSessionMs = HCSessionSwitchHistoryStore.shared.humanInteractionMaps(
-            for: store,
-            account: scene.accountSession
-        ).sessions
-        let ids = HCWorkspaceHumanActivityPolicy.sortSessionsHumanFirst(
-            loadedSessions,
-            localHumanInteractionMs: localSessionMs,
-            workspaceJid: jid
-        ).map(\.id)
+        let ids = Self.cycleSessionOrder(for: loadedSessions)
         guard let next = HCSessionCycle.adjacent(in: ids, current: scene.selectedSessionId, offset: offset) else { return }
         HCSessionSwitchHistoryStore.shared.recordTransition(
             in: scene,

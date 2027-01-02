@@ -54,6 +54,12 @@ extension SessionFeedModel {
         var sections = renderedSections
         var newAutomationByBucket: [SessionFeedGrouping.Bucket: [SessionFeed.Row]] = [:]
 
+        func isFoldedAutomationRun(_ row: SessionFeed.Row) -> Bool {
+            guard !row.takesOwnLine else { return false }
+            let key = SessionAddress.runtimeJid(workspaceJid: row.workspaceJid, sessionId: row.session.id)
+            return !liveInput.waitingAnswerKeys.contains(key)
+        }
+
         for row in newRows {
             cachedRowById[row.id] = row
             let bucket = bucketForRow(
@@ -62,7 +68,7 @@ extension SessionFeedModel {
                 boundaries: boundaries,
                 demoteAutomatedAfterHumans: demoteAutomated
             )
-            if !row.takesOwnLine {
+            if isFoldedAutomationRun(row) {
                 newAutomationByBucket[bucket, default: []].append(row)
                 continue
             }
@@ -103,7 +109,7 @@ extension SessionFeedModel {
                 }) {
                     // Rebuild just this bucket's trailing automation group accurately from cachedPrefixRows + newRows.
                     let allBucketRuns = (cachedPrefixRows + newRows).filter {
-                        !$0.takesOwnLine && bucketForRow(
+                        isFoldedAutomationRun($0) && bucketForRow(
                             $0,
                             pinnedSection: pinnedSection,
                             boundaries: boundaries,
