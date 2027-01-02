@@ -146,6 +146,7 @@ extension ChatFeatureView {
                 .coordinateSpace(.named(Self.surfaceChromeSpace))
         }
         .background(palette.canvas.ignoresSafeArea())
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-tabletop-primary-pane")
     }
 
@@ -241,10 +242,17 @@ extension ChatFeatureView {
             onWindowBoundsChanged: { size in
                 updateTabletopGeometry(windowSize: size)
             },
+            isScrollTransitionInFlight: {
+                ChatTabletopScrollPreserver.isScrollTransitionInFlight(
+                    scroll: scroll,
+                    searchJumpInFlightUntil: searchJumpInFlightUntil
+                )
+            },
             onWillCommitPostureChange: {
                 ChatTabletopScrollPreserver.prepareForPostureSwap(
                     scroll: scroll,
-                    activeSessionKey: scene.activeSessionKey
+                    activeSessionKey: scene.activeSessionKey,
+                    fallbackAnchorId: activeSearchMatchMessageId ?? renderTargetId
                 )
             },
             geometrySnapshot: $tabletopGeometry,
@@ -260,10 +268,17 @@ extension ChatFeatureView {
             hasSidebarModal: shellTransientState?.hasActiveModal == true,
             isComposerFocused: isComposerFocused,
             isKeyboardActive: isKeyboardActive,
+            isScrollTransitionInFlight: {
+                ChatTabletopScrollPreserver.isScrollTransitionInFlight(
+                    scroll: scroll,
+                    searchJumpInFlightUntil: searchJumpInFlightUntil
+                )
+            },
             onWillCommitPostureChange: {
                 ChatTabletopScrollPreserver.prepareForPostureSwap(
                     scroll: scroll,
-                    activeSessionKey: scene.activeSessionKey
+                    activeSessionKey: scene.activeSessionKey,
+                    fallbackAnchorId: activeSearchMatchMessageId ?? renderTargetId
                 )
             },
             geometrySnapshot: $tabletopGeometry,
@@ -635,15 +650,42 @@ struct ChatHoistedTopBannersStrip: View {
 }
 
 /// Preserves live reading position (including mid-history search jumps) and unseen-message
-/// counters across Duo Tabletop container switches by capturing the current visible anchor and
-/// arming `ChatScrollController.pendingRecoveryRemount` before the posture subtree swaps (FLP-514).
+/// counters across Duo Tabletop container switches by deferring swaps while scrolling/placement
+/// animations are in flight, capturing the settled visible anchor (with fallback to an active
+/// search match if unmeasured), and arming `ChatScrollController.pendingRecoveryRemount` (FLP-514).
 @MainActor
 enum ChatTabletopScrollPreserver {
-    static func prepareForPostureSwap(scroll: ChatScrollController, activeSessionKey: String?) {
-        guard activeSessionKey != nil else { return }
+    static func isScrollTransitionInFlight(
+        scroll: ChatScrollController,
+        searchJumpInFlightUntil: ContinuousClock.Instant? = nil,
+        now: ContinuousClock.Instant = .now
+    ) -> Bool {
+        if let searchJumpInFlightUntil, now < searchJumpInFlightUntil {
+            return true
+        }
+        return scroll.isUserScrolling
+            || scroll.hasPendingPlacement
+            || scroll.isSettlingToBottom
+            || scroll.isRestoringAnchor
+            || scroll.isRepinning
+            || scroll.isVerifyingForeground
+    }
+
+    static func prepareForPostureSwap(
+        scroll: ChatScrollController,
+        activeSessionKey: String?,
+        fallbackAnchorId: String? = nil
+    ) {
+        guard let activeSessionKey else { return }
+        let wasFollowing = scroll.followLatch.isFollowing
         scroll.rememberCurrentAnchor()
+        if !wasFollowing,
+           case .bottom = scroll.environment.initialPlacement(activeSessionKey),
+           let fallbackAnchorId {
+            scroll.environment.rememberAnchor(fallbackAnchorId, activeSessionKey)
+        }
         if scroll.pendingRecoveryRemount == nil {
-            scroll.pendingRecoveryRemount = scroll.followLatch.isFollowing ? .bottom : .anchor
+            scroll.pendingRecoveryRemount = wasFollowing ? .bottom : .anchor
         }
     }
 }

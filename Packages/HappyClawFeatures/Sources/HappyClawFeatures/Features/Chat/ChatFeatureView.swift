@@ -47,6 +47,7 @@ struct ChatFeatureView: View {
         let dockInsetBridge = ChatFloatingDockInsetBridge()
         #endif
         var lastContainerSize: CGSize = .zero
+        var searchJumpInFlightUntil: ContinuousClock.Instant?
     }
 
     #if canImport(UIKit)
@@ -139,6 +140,10 @@ struct ChatFeatureView: View {
     var lastMeasuredContainerSize: CGSize {
         get { coordinators.lastContainerSize }
         nonmutating set { coordinators.lastContainerSize = newValue }
+    }
+    var searchJumpInFlightUntil: ContinuousClock.Instant? {
+        get { coordinators.searchJumpInFlightUntil }
+        nonmutating set { coordinators.searchJumpInFlightUntil = newValue }
     }
 
     @State var isContentUnderTopBar = false
@@ -344,6 +349,7 @@ struct ChatFeatureView: View {
         collectionViewport.focusPart(hitPart, ofMessage: messageId)
         tableViewport.focusPart(hitPart, ofMessage: messageId)
         updateRenderWindow({ $0.include(messageId, in: scene.activeMessages, sessionKey: scene.activeSessionKey) }) {
+            searchJumpInFlightUntil = ContinuousClock.now + .milliseconds(ChatScrollController.jumpSettleDelayMs + ChatScrollController.jumpRetrySettleDelayMs)
             scroll.perform(.searchJump(messageId: messageId))
         }
     }

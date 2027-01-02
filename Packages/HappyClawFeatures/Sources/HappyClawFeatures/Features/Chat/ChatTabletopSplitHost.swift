@@ -22,13 +22,17 @@ extension EnvironmentValues {
 /// columns never conflict with portrait Tabletop Posture.
 struct ChatTabletopGeometrySnapshot: Equatable, Sendable {
     let isMeasured: Bool
+    let isStrictlyPortraitWindow: Bool
     let posture: HCDuoWindowPosture
     let usesCompactCreaseInset: Bool
 
-    var isPortraitWindow: Bool { isMeasured && posture == .tallRegular }
+    /// Requires BOTH real portrait window geometry (`height > width`, so landscape/square windows
+    /// can never enter Tabletop) AND shell-aligned `.tallRegular` quantized posture (so near-square
+    /// windows where the shell retains Book Posture never conflict).
+    var isPortraitWindow: Bool { isMeasured && isStrictlyPortraitWindow && posture == .tallRegular }
 
     static let unmeasured = ChatTabletopGeometrySnapshot(
-        isMeasured: false, posture: .compact, usesCompactCreaseInset: false
+        isMeasured: false, isStrictlyPortraitWindow: false, posture: .compact, usesCompactCreaseInset: false
     )
 
     static func resolve(
@@ -54,6 +58,7 @@ struct ChatTabletopGeometrySnapshot: Equatable, Sendable {
         )
         return Self(
             isMeasured: true,
+            isStrictlyPortraitWindow: effective.height > effective.width,
             posture: quantized,
             usesCompactCreaseInset: effective.height < HCDuoTabletopPosturePolicy.standardCreaseHeightThreshold
         )
@@ -131,10 +136,12 @@ enum ChatTabletopModalGuard: Sendable {
         hasSidebarModal: Bool,
         hasPresentedUIKitModal: Bool,
         isVoiceDictationActive: Bool = false,
-        isTextInputOrIMEActive: Bool = false
+        isTextInputOrIMEActive: Bool = false,
+        isScrollTransitionActive: Bool = false
     ) -> Bool {
         hasRowAction || isComposerModalPresented || hasSceneModal || hasSidebarModal
             || hasPresentedUIKitModal || isVoiceDictationActive || isTextInputOrIMEActive
+            || isScrollTransitionActive
     }
 }
 
@@ -237,6 +244,7 @@ final class ChatTabletopDeferralProbeBox {
     var modalPresentationOverride: (() -> Bool)?
     var textInputActiveOverride: (() -> Bool)?
     var bookPostureActiveOverride: (() -> Bool)?
+    var scrollTransitionActiveProbe: (() -> Bool)?
 
     #if canImport(UIKit)
     weak var window: UIWindow?
@@ -262,8 +270,6 @@ final class ChatTabletopDeferralProbeBox {
         #endif
     }
 
-    /// True when the enclosing shell (`HCDuoHomeController` or any non-Tabletop ancestor
-    /// `UIArrangementViewController`) is currently hosting horizontal Book Posture.
     var isShellBookPostureActive: Bool {
         if let bookPostureActiveOverride { return bookPostureActiveOverride() }
         #if canImport(UIKit)
@@ -300,12 +306,10 @@ final class ChatTabletopDeferralProbeBox {
         ChatTabletopPostureSupport.wantsTabletop(
             supportsNativeSplit: supportsNativeSplit, isRegularWidth: isRegularWidth,
             geometry: geometry, hingeState: hingeState,
-            isBookPostureActive: isShellBookPostureActive,
-            forcedTabletopOverride: forcedTabletopOverride
+            isBookPostureActive: isShellBookPostureActive, forcedTabletopOverride: forcedTabletopOverride
         )
     }
 
-    /// True when Tabletop would activate once a transient ancestor Book Posture finishes exiting.
     var hasPendingBookExclusionReconcile: Bool {
         isShellBookPostureActive && ChatTabletopPostureSupport.wantsTabletop(
             supportsNativeSplit: supportsNativeSplit, isRegularWidth: isRegularWidth,
@@ -320,7 +324,8 @@ final class ChatTabletopDeferralProbeBox {
             hasSceneModal: hasSceneModal, hasSidebarModal: hasSidebarModal,
             hasPresentedUIKitModal: hasPresentedUIKitModal,
             isVoiceDictationActive: isVoiceDictationActive,
-            isTextInputOrIMEActive: isComposerFocused || hasActiveTextInputOrIME
+            isTextInputOrIMEActive: isComposerFocused || hasActiveTextInputOrIME,
+            isScrollTransitionActive: scrollTransitionActiveProbe?() ?? false
         )
     }
 
@@ -391,6 +396,7 @@ struct ChatTabletopPostureObserver: View {
     let dockInsetBridge: ChatFeatureView.ChatFloatingDockInsetBridge
     let onWindowBoundsChanged: (CGSize?) -> Void
     #endif
+    let isScrollTransitionInFlight: () -> Bool
     let onWillCommitPostureChange: () -> Void
     @Binding var geometrySnapshot: ChatTabletopGeometrySnapshot
     @Binding var committedTabletopPosture: Bool
@@ -481,6 +487,7 @@ struct ChatTabletopPostureObserver: View {
         deferralProbe.hasSidebarModal = trigger.hasSidebarModal
         deferralProbe.isVoiceDictationActive = trigger.isVoiceDictationActive
         deferralProbe.isComposerFocused = trigger.isComposerFocused
+        deferralProbe.scrollTransitionActiveProbe = isScrollTransitionInFlight
         #if canImport(UIKit)
         deferralProbe.window = windowBox.window ?? (scene.hostWindow as? UIWindow)
         deferralProbe.anchorView = windowBox.anchorView
@@ -580,13 +587,11 @@ struct ChatTabletopDeckView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(palette.groupedBackground.ignoresSafeArea())
         .overlay(alignment: .top) {
-            Rectangle()
-                .fill(palette.border)
-                .frame(height: 0.5)
+            Rectangle().fill(palette.border).frame(height: 0.5)
                 .ignoresSafeArea(.container, edges: .top)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+                .allowsHitTesting(false).accessibilityHidden(true)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-tabletop-input-deck")
     }
 }

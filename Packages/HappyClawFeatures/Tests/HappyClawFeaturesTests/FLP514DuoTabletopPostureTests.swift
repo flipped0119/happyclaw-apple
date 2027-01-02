@@ -364,10 +364,24 @@ struct FLP514DuoTabletopPostureTests {
             previous: nearSquarePortrait
         )
         #expect(clearPortrait.posture == .tallRegular)
+        #expect(clearPortrait.isStrictlyPortraitWindow)
         #expect(clearPortrait.isPortraitWindow)
         probe.geometry = clearPortrait
         #expect(probe.wantsTabletop)
         #expect(probe.resolvedNextPosture(currentTabletopPosture: false))
+
+        // Reverse direction: resizing from portrait (800x830) to near-square LANDSCAPE (801x800,
+        // width > height within 16pt hysteresis) MUST reject Tabletop immediately via real window orientation.
+        let nearSquareLandscape = ChatTabletopGeometrySnapshot.resolve(
+            windowSize: CGSize(width: 801, height: 800),
+            fallbackContainerSize: CGSize(width: 475, height: 800),
+            previous: clearPortrait
+        )
+        #expect(!nearSquareLandscape.isStrictlyPortraitWindow)
+        #expect(!nearSquareLandscape.isPortraitWindow)
+        probe.geometry = nearSquareLandscape
+        #expect(!probe.wantsTabletop)
+        #expect(!probe.resolvedNextPosture(currentTabletopPosture: true))
     }
 
     @Test("Tabletop deck policy compacts line limit under software keyboard and expands text height at rest")
@@ -724,8 +738,56 @@ struct FLP514DuoTabletopPostureTests {
         #expect(!scroll.followLatch.isFollowing)
         #expect(adapter.scrolledToMessageIds.contains("msg-12"))
 
+        // Active user drag, anchor restore, and in-flight search jump defer Tabletop swap until settled.
+        let portrait = ChatTabletopGeometrySnapshot.resolve(
+            windowSize: CGSize(width: 669, height: 951),
+            fallbackContainerSize: CGSize(width: 669, height: 951)
+        )
+        let probe = ChatTabletopDeferralProbeBox()
+        probe.supportsNativeSplit = true
+        probe.isRegularWidth = true
+        probe.geometry = portrait
+        probe.hingeState = HCDuoHingeState(status: .partiallyOpen, angleRadians: .pi / 2)
+
+        var jumpDeadline: ContinuousClock.Instant? = nil
+        let fixedNow = ContinuousClock.now
+        probe.scrollTransitionActiveProbe = {
+            ChatTabletopScrollPreserver.isScrollTransitionInFlight(
+                scroll: scroll,
+                searchJumpInFlightUntil: jumpDeadline,
+                now: fixedNow
+            )
+        }
+
+        // 1. Active user scroll drag far from bottom defers swap and reconciles when scroll returns to idle.
+        scroll.syncBottomState(distanceFromBottom: 320, isStranded: false)
+        scroll.handle(.scrollPhaseChanged(old: .idle, new: .interacting))
+        #expect(ChatTabletopScrollPreserver.isScrollTransitionInFlight(scroll: scroll, searchJumpInFlightUntil: nil, now: fixedNow))
+        #expect(!probe.resolvedNextPosture(currentTabletopPosture: false))
+        scroll.handle(.scrollPhaseChanged(old: .interacting, new: .idle))
+        #expect(!scroll.followLatch.isFollowing)
+
+        // 2. Active search-jump settle window defers swap until deadline elapses.
+        jumpDeadline = fixedNow + .milliseconds(ChatScrollController.jumpSettleDelayMs)
+        #expect(ChatTabletopScrollPreserver.isScrollTransitionInFlight(scroll: scroll, searchJumpInFlightUntil: jumpDeadline, now: fixedNow))
+        #expect(!probe.resolvedNextPosture(currentTabletopPosture: false))
+        jumpDeadline = nil
+
+        // Unmeasured fallback anchor preserves active search target when topVisibleId is momentarily nil.
+        rememberedAnchors.removeAll()
+        adapter.topVisibleMessageId = nil
+        scroll.pendingRecoveryRemount = nil
+        ChatTabletopScrollPreserver.prepareForPostureSwap(
+            scroll: scroll,
+            activeSessionKey: sessionKey,
+            fallbackAnchorId: "msg-12"
+        )
+        #expect(rememberedAnchors[sessionKey] == "msg-12")
+        #expect(scroll.pendingRecoveryRemount == .anchor)
+
         // When following bottom, posture swap preserves bottom-follow intent and clears stale anchor.
         scroll.perform(.followBottom)
+        scroll.pendingRecoveryRemount = nil
         adapter.scrollToBottomCalls = 0
         ChatTabletopScrollPreserver.prepareForPostureSwap(scroll: scroll, activeSessionKey: sessionKey)
         #expect(rememberedAnchors[sessionKey] == nil)
