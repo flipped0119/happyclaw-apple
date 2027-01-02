@@ -350,8 +350,9 @@ print(devs[0]["udid"] if devs else "")
     # Share one per-run temporary DerivedData directory across all three iOS packages so
     # ModuleCache, SDKStatCaches, and compiled Build/Products artifacts are reused across packages
     # while keeping each package's SourcePackages isolated. Claiming a deterministic per-worktree
-    # temp path atomically via mkdir lets Xcode 27.2 CAS hit on repeated runs in the same worktree
-    # while still deleting all DerivedData on exit (falls back to mktemp -d if busy).
+    # temp path atomically via mkdir (and enabling Xcode 27 relocatable CAS prefix-mapping flags)
+    # lets CAS hit across worktrees and temporary DerivedData paths while still deleting all
+    # DerivedData on exit (falls back to mktemp -d if busy).
     _wt_hash="$(printf '%s' "$ROOT_DIR" | shasum -a 256 | cut -c1-12)"
     _preferred_tmp="${TMPDIR:-/tmp}/hc-ios-tests-${_wt_hash}"
     if mkdir "$_preferred_tmp" 2>/dev/null; then
@@ -369,6 +370,11 @@ print(devs[0]["udid"] if devs else "")
       [[ "$_cas_limit" =~ ^[1-9][0-9]*([KMGkmg])?$ ]] || _cas_limit="2G"
       IOS_CAS_ARGS=(
         COMPILATION_CACHE_ENABLE_CACHING=YES
+        COMPILATION_CACHE_ENABLE_DETACHED_KEY_QUERIES=YES
+        SWIFT_ENABLE_PREFIX_MAPPING=YES
+        SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES
+        CLANG_ENABLE_PREFIX_MAPPING=YES
+        CLANG_ENABLE_PROJECT_PREFIX_MAPPING=YES
         COMPILATION_CACHE_CAS_PATH="$_cas_path"
         COMPILATION_CACHE_LIMIT_SIZE="$_cas_limit"
       )

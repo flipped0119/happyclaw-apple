@@ -13,7 +13,7 @@
 #     each wave boots, tests, audits, and shuts down before the next wave boots, capping peak
 #     booted simulators at <=2 so 4-sim swap thrashing never occurs
 #   - Optional Xcode 27.2 native compilation cache (HC_COMPILATION_CACHE_CAS_PATH +
-#     HC_COMPILATION_CACHE_LIMIT_SIZE) for stable DerivedData paths
+#     HC_COMPILATION_CACHE_LIMIT_SIZE) with path-independent prefix mapping & detached key queries
 #   - A destination with several simulators (SIM_GROUPS) splits its plan across them
 #     (ci/ui_test_shards.py) instead of Xcode's parallel-testing clones, which boot stock under new
 #     UDIDs at test time and escape the log and crash audits
@@ -79,6 +79,11 @@ resolve_cas_args() {
   fi
   printf '%s\n' \
     "COMPILATION_CACHE_ENABLE_CACHING=YES" \
+    "COMPILATION_CACHE_ENABLE_DETACHED_KEY_QUERIES=YES" \
+    "SWIFT_ENABLE_PREFIX_MAPPING=YES" \
+    "SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES" \
+    "CLANG_ENABLE_PREFIX_MAPPING=YES" \
+    "CLANG_ENABLE_PROJECT_PREFIX_MAPPING=YES" \
     "COMPILATION_CACHE_CAS_PATH=${cas_path}" \
     "COMPILATION_CACHE_LIMIT_SIZE=${cas_limit}"
 }
@@ -160,8 +165,8 @@ self_test() {
   got="$(resolve_cas_args "" "2G" auto)"; check "empty CAS path emits no CAS args" "$got" ""
   got="$(resolve_cas_args "/tmp/cas" "2G" 0)"; check "disabled CAS emits no CAS args" "$got" ""
   got="$(resolve_cas_args "/tmp/cas" "2G" auto | tr '\n' ' ')"
-  check "valid CAS path emits expected build settings" "$got" \
-    "COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH=/tmp/cas COMPILATION_CACHE_LIMIT_SIZE=2G "
+  check "valid CAS path emits expected relocatable build settings" "$got" \
+    "COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_ENABLE_DETACHED_KEY_QUERIES=YES SWIFT_ENABLE_PREFIX_MAPPING=YES SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES CLANG_ENABLE_PREFIX_MAPPING=YES CLANG_ENABLE_PROJECT_PREFIX_MAPPING=YES COMPILATION_CACHE_CAS_PATH=/tmp/cas COMPILATION_CACHE_LIMIT_SIZE=2G "
   got="$(resolve_cas_args "/tmp/cas" "2048M" auto | tail -n 1)"
   check "valid MB CAS limit is preserved" "$got" "COMPILATION_CACHE_LIMIT_SIZE=2048M"
   got="$(resolve_cas_args "/tmp/cas" "5" auto | tail -n 1)"

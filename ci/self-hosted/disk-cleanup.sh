@@ -264,6 +264,8 @@ self_test() {
     mkdir -p "$tmp/home/runner/DerivedData/ios-sim/Logs/Test/ci-run-1.xcresult" "$tmp/archive/hc-apple-ci"
     echo data > "$tmp/home/runner/DerivedData/ios-sim/Logs/Test/ci-run-1.xcresult/Info.plist"
     mkdir -p "$tmp/home/runner/DerivedData/ios-sim/Build"
+    mkdir -p "$tmp/home/runner/DerivedData/CompilationCache.noindex"
+    echo cas-entry > "$tmp/home/runner/DerivedData/CompilationCache.noindex/cas.db"
     # Old date directory from this script, and an unrelated old directory in the same share.
     mkdir -p "$tmp/archive/hc-apple-ci/2000-01-01" "$tmp/archive/hc-apple-ci/keep-me" "$tmp/archive/other"
     touch -t 200001010000 "$tmp/archive/hc-apple-ci/2000-01-01" "$tmp/archive/hc-apple-ci/keep-me" "$tmp/archive/other"
@@ -287,6 +289,7 @@ self_test() {
   check "retention removes old date directories" '[ ! -e "$tmp/archive/hc-apple-ci/2000-01-01" ]'
   check "retention keeps other directories" '[ -d "$tmp/archive/hc-apple-ci/keep-me" ] && [ -d "$tmp/archive/other" ]'
   check "keeps the build cache above the threshold" '[ -d "$tmp/home/runner/DerivedData/ios-sim/Build" ]'
+  check "preserves CompilationCache.noindex above the threshold" '[ -f "$tmp/home/runner/DerivedData/CompilationCache.noindex/cas.db" ]'
   check "standard output has no paths" '! printf "%s" "$out" | grep -q "/"'
   check "standard output reports the archive" 'printf "%s" "$out" | grep -q "archive: ok"'
   check "lock is released" '[ ! -e "$tmp/home/runner/.cleanup.lock" ]'
@@ -295,6 +298,7 @@ self_test() {
   echo 5 > "$tmp/free"
   out="$(run "")"
   check "clears the build cache below the threshold" '[ ! -e "$tmp/home/runner/DerivedData" ]'
+  check "reclaims CompilationCache.noindex only when DerivedData is cleared below threshold" '[ ! -e "$tmp/home/runner/DerivedData/CompilationCache.noindex" ]'
   check "without an archive directory the archive is off" 'printf "%s" "$out" | grep -q "archive: off"'
 
   setup_tree

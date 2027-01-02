@@ -264,10 +264,13 @@ time; clones get new UDIDs, so they never inherit the overrides, boot stock whil
 UDID) never saw them. Now `.github/actions/ci-simulator` creates `count` slim simulators per
 destination that boot while the app builds, and `ci/run_ios_smoke_and_audit.sh` (`SIM_GROUPS`)
 runs one `xcodebuild test-without-building` per simulator on a share of the plan, then audits every
-one of them. `ci/ui_test_shards.py` balances the shares by the per-test durations this Mac measured
-(`~/Library/Caches/hc-apple-ci/ui-test-durations.json`). `-only-testing` replaces a test plan's own
-selection, so all shards but one get exact test methods from the plan, and the last one runs the
-plan minus those (`-skip-testing`), which also covers the unit tests and anything the scan missed.
+one of them. `ci/ui_test_shards.py` balances the shares with LPT (longest-processing-time-first)
+using per-test durations measured on this Mac (`~/Library/Caches/hc-apple-ci/ui-test-durations.json`,
+including `Skipped` tests so opt-in and opposite-family `XCTSkip` cases do not inflate bin loads),
+falling back to cold-start baseline weights (`ci/ui-test-durations-baseline.json`) before a runner
+has measured them. `-only-testing` replaces a test plan's own selection, so all shards but one get
+exact test methods from the plan, and the last one runs the plan minus those (`-skip-testing`),
+which also covers the unit tests and anything the scan missed.
 
 - Simulators per destination: repository variables `HC_UI_SIMS_SINGLE` (iPhone-only smoke,
   default 2) and `HC_UI_SIMS_DUAL` (iPhone and iPad each, default 2), 1-9; one for a dispatch
@@ -308,10 +311,14 @@ plan minus those (`-skip-testing`), which also covers the unit tests and anythin
   changed package plus every package that depends on it; app-only, docs and project files run
   none; anything else, or a new package, runs all). Pushes to main and releases run all.
 - **Xcode 27.2 compilation caching (`COMPILATION_CACHE_ENABLE_CACHING=YES`):** enabled on
-  self-hosted CI jobs with a stable per-instance `-derivedDataPath` (`ios-ci.yml` `build` and
-  `ui-tests`) and in local `.dev.json` builds, storing the CAS at
-  `<runner>/DerivedData/CompilationCache.noindex` with `COMPILATION_CACHE_LIMIT_SIZE=2G` (so low-disk
-  DerivedData clearing automatically reclaims it and instances never contend on the same CAS).
+  self-hosted CI jobs (`ios-ci.yml` `build` and `ui-tests`), `ci/run_all_tests.sh`, and local
+  `.dev.json` builds, storing the CAS at `<runner>/DerivedData/CompilationCache.noindex` with
+  `COMPILATION_CACHE_LIMIT_SIZE=2G` (preserved during normal cleanup and reclaimed automatically
+  only if low-disk DerivedData clearing triggers). All CAS-enabled invocations also pass Xcode 27's
+  five path-independent relocatable flags (`COMPILATION_CACHE_ENABLE_DETACHED_KEY_QUERIES=YES`,
+  `SWIFT_ENABLE_PREFIX_MAPPING=YES`, `SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES`,
+  `CLANG_ENABLE_PREFIX_MAPPING=YES`, `CLANG_ENABLE_PROJECT_PREFIX_MAPPING=YES`) so cache keys stay
+  portable across different `-derivedDataPath` directories, ephemeral checkouts, and worktrees.
   Measured on Xcode 27.2 (Build 27B52, 4 compile jobs):
   - iOS Simulator `build-for-testing` (same DerivedData, clean rebuild): **79.3 s → 15.6 s**
     (**5.1×**, 364 hits / 0 misses; 619 MB CAS)
@@ -319,10 +326,8 @@ plan minus those (`-skip-testing`), which also covers the unit tests and anythin
     **66.4 s → 15.0 s** (**4.4×**)
   - macOS `HappyClawMac` Debug build (same DerivedData, clean rebuild): **70.8 s → 11.9 s**
     (**5.9×**, 377 hits / 0 misses; 1.3 GB combined CAS)
-  - Cross-DerivedData caveat: when `-derivedDataPath` changes between builds (as in release archives
-    under `RUNNER_TEMP`, or earlier experiments that saw only 36 s → 29 s), Swift embeds the
-    DerivedData path in compilation cache keys, dropping the speedup to ~1.0–1.1× with +6–12% cold
-    overhead. Release archive jobs therefore intentionally leave CAS disabled.
+  - Release archive jobs (`release.yml`, `release: "true"`) intentionally keep CAS disabled to stay
+    isolated from PR build caches and preserve unmapped archive debug paths.
 - Self-tests of `sim_slim.sh`, `ui_test_shards.py`, `spm-budget.sh`, `affected_packages.py`, and
   `run_ios_smoke_and_audit.sh` run in CI.
 
