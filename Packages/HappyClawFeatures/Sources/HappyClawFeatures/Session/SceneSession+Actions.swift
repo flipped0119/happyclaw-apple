@@ -109,9 +109,58 @@ extension SceneSession {
 
     // MARK: - Session Operations (Window-Scoped Target)
 
-    public func stopActiveSession() async {
-        guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId else { return }
-        _ = await store.interruptSession(workspaceJid: wsJid, sessionId: sid)
+    @discardableResult
+    public func stopActiveSession(forceRetryAfterPatience: Bool = false) async -> Bool {
+        guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId else { return false }
+        return await stopSession(
+            workspaceJid: wsJid,
+            sessionId: sid,
+            expectedAccountSessionID: accountSession?.id,
+            forceRetryAfterPatience: forceRetryAfterPatience
+        )
+    }
+
+    /// Dispatches an account-scoped interrupt request for a fixed `(workspaceJid, sessionId)` target.
+    ///
+    /// Runs inside `store.taskScope.spawnKeyed("stop-request:\(key)")` so closing the initiating
+    /// window (`SceneSession.disconnect()`) never cancels an in-flight stop request or leaves
+    /// `store.stoppingSessionKeys` stranded for sibling windows of the same account.
+    @discardableResult
+    public func stopSession(
+        workspaceJid: String,
+        sessionId: String,
+        expectedAccountSessionID: AccountSessionID? = nil,
+        forceRetryAfterPatience: Bool = false
+    ) async -> Bool {
+        if let expectedAccountSessionID, accountSession?.id != expectedAccountSessionID {
+            return false
+        }
+        let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
+        let backing = store
+        if forceRetryAfterPatience {
+            // 10s stop-patience expired while a previous interrupt request remained hung or wedged:
+            // cancel the superseded account-scoped stop task and clear store deduplication.
+            backing.taskScope.cancel(key: "stop-request:\(key)")
+            backing.cancelInterruptFallback(for: key)
+            backing.stoppingSessionKeys.remove(key)
+        } else if backing.stoppingSessionKeys.contains(key) {
+            // Ordinary duplicate stop (e.g. sibling window command palette) must not cancel the
+            // already in-flight account-scoped stop request.
+            return false
+        }
+        final class DeliveryBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = false
+            func set(_ next: Bool) { lock.withLock { value = next } }
+            func get() -> Bool { lock.withLock { value } }
+        }
+        let box = DeliveryBox()
+        let task = backing.taskScope.spawnKeyed("stop-request:\(key)") { @MainActor in
+            let delivered = await backing.interruptSession(workspaceJid: workspaceJid, sessionId: sessionId)
+            box.set(delivered)
+        }
+        await task.value
+        return box.get()
     }
 
     public func clearActiveHistory(sessionKey: String? = nil) async {

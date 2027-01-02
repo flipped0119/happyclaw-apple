@@ -68,13 +68,92 @@ extension GlassChatComposer {
         }
     }
 
+    // MARK: - Stop ↔ Send Anti-Mistap Guard (`HCStopSendGuard`)
+
+    /// Combines zero-frame local `HCStopSendGuard` stopping state (with 10 s liveness patience)
+    /// with the store's stopping state for the active session.
+    func effectiveStoppingState(streaming: Bool, storeStopping: Bool) -> Bool {
+        scene.stopSendGuard.effectiveStopping(
+            isGenerating: streaming,
+            storeStopping: storeStopping,
+            sessionKey: scene.activeSessionKey
+        )
+    }
+
+    /// Handles a Stop tap (or Esc stop): pins the exact `(workspaceJid, sessionId, accountSessionID)`
+    /// synchronously at tap time, enters `stopping` immediately on frame 0, suppresses duplicates
+    /// for up to 10 s `stopPatience`, permits a deduplication-clearing retry after 10 s, and rolls
+    /// back local stopping immediately if the request explicitly fails.
+    @discardableResult
+    func handleStopAction(streaming: Bool, storeStopping: Bool) -> Bool {
+        guard let wsJid = scene.selectedWorkspaceJid,
+              let sid = scene.selectedSessionId else {
+            return false
+        }
+        let originSessionKey = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
+        let originAccountID = scene.accountSession?.id
+        guard let request = scene.stopSendGuard.beginStop(
+            isGenerating: streaming,
+            sessionKey: originSessionKey
+        ) else {
+            return false
+        }
+        HCHaptics.medium()
+        let scene = scene
+        Task { @MainActor in
+            let delivered = await scene.stopSession(
+                workspaceJid: wsJid,
+                sessionId: sid,
+                expectedAccountSessionID: originAccountID,
+                forceRetryAfterPatience: request.isPatienceRetry
+            )
+            if !delivered,
+               scene.accountSession?.id == originAccountID,
+               scene.store.isSessionRunning(workspaceJid: wsJid, sessionId: sid) {
+                scene.stopSendGuard.cancelStop(
+                    token: request.token,
+                    sessionKey: originSessionKey
+                )
+            }
+        }
+        return true
+    }
+
+    /// Handles a touch/pointer tap on the Send button, swallowing inertial mistaps during the
+    /// post-generation coyote-time guard (350 ms natural end / 450 ms after stop). Hardware Return
+    /// and keyboard shortcuts call `triggerSendDraft()` directly and are never blocked.
+    func handleTouchSendTap(streaming: Bool, mode: FollowUpMode? = nil) {
+        guard !scene.stopSendGuard.isTouchSendGuarded(
+            isGenerating: streaming,
+            sessionKey: scene.activeSessionKey
+        ) else {
+            return
+        }
+        triggerSendDraft(mode: mode)
+    }
+
     /// `+`: attachments and workspace files. Shared by the capsule and the card.
+    @ViewBuilder
     func plusMenu(well plusHasWell: Bool = false) -> some View {
         // Claude / ChatGPT minimalist `+` attachment & workspace files menu on the leading edge
         let intelligence = HCOnDeviceIntelligenceService.shared
         let hasDraftText = !scene.composerDraftBoundaries.isEmpty
         let showsInlinePolish = intelligence.canOfferInlineAssist && (hasDraftText || intelligence.isPolishingDraft)
-        return Menu {
+        #if canImport(UIKit)
+        HCComposerLazyAttachMenuButton(
+            accessibilityLabel: "添加文件、图片或浏览工作目录",
+            items: {
+                buildLazyPlusMenuItems(
+                    intelligence: intelligence,
+                    showsInlinePolish: showsInlinePolish
+                )
+            }
+        ) {
+            plusMenuIcon(isBusy: store.isUploadingFile || intelligence.isPolishingDraft)
+        }
+        .frame(minWidth: HCComposerHitTarget.minimum, minHeight: HCComposerHitTarget.minimum)
+        #else
+        Menu {
             if showsInlinePolish {
                 if intelligence.isPolishingDraft {
                     Button(role: .destructive) {
@@ -120,56 +199,172 @@ extension GlassChatComposer {
             }
             .disabled(scene.composerAttachments.count >= 10)
 
-            #if os(iOS)
-            if CameraImagePickerSheet.isCameraAvailable {
-                Button {
-                    isComposerModalPresented.wrappedValue = true
-                    showCameraPicker = true
-                } label: {
-                    Label("拍照添加图片", systemImage: "camera")
-                }
-                .disabled(scene.composerAttachments.count >= 10)
-            }
-
-            if pasteboardHasImages {
-                Button {
-                    if !pasteComposerImages() { store.showToast("剪贴板中没有可用图片") }
-                } label: {
-                    Label("粘贴图片", systemImage: "doc.on.clipboard")
-                }
-                .disabled(scene.composerAttachments.count >= 10)
-            }
-            #endif
-
             Divider()
             voiceEngineMenu
 
-            #if os(macOS)
             Button {
                 if !pasteComposerImages() { store.showToast("剪贴板中没有可用图片") }
             } label: {
                 Label("粘贴图片", systemImage: "doc.on.clipboard")
             }
             .disabled(scene.composerAttachments.count >= 10)
-            #endif
         } label: {
-            Group {
-                if store.isUploadingFile || intelligence.isPolishingDraft {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                    Image(systemName: "plus")
-                        .hcScaledFont(size: 18, weight: .medium)
-                        .foregroundStyle(palette.textPrimary)
-                }
-            }
-            .frame(width: 22, height: 22)
+            plusMenuIcon(isBusy: store.isUploadingFile || intelligence.isPolishingDraft)
         }
         .menuIndicator(.hidden)
         .hcNativeGlassButtonStyle(prominent: false, shape: .circle)
         .frame(minWidth: HCComposerHitTarget.minimum, minHeight: HCComposerHitTarget.minimum)
         .accessibilityLabel("添加文件、图片或浏览工作目录")
+        #endif
     }
+
+    private func plusMenuIcon(isBusy: Bool) -> some View {
+        Group {
+            if isBusy {
+                ProgressView()
+                    .controlSize(.small)
+            } else {
+                Image(systemName: "plus")
+                    .hcScaledFont(size: 18, weight: .medium)
+                    .foregroundStyle(palette.textPrimary)
+            }
+        }
+        .frame(width: 22, height: 22)
+    }
+
+    #if canImport(UIKit)
+    private func buildLazyPlusMenuItems(
+        intelligence: HCOnDeviceIntelligenceService,
+        showsInlinePolish: Bool
+    ) -> [HCComposerLazyMenuItem] {
+        var items: [HCComposerLazyMenuItem] = []
+        if showsInlinePolish {
+            if intelligence.isPolishingDraft {
+                items.append(HCComposerLazyMenuItem(
+                    title: "取消端侧润色",
+                    systemImage: "xmark.circle",
+                    destructive: true,
+                    action: {
+                        HCHaptics.light()
+                        intelligence.cancelInlinePolish()
+                    }
+                ))
+            } else {
+                items.append(HCComposerLazyMenuItem(
+                    title: "端侧润色",
+                    systemImage: "sparkles",
+                    action: { triggerOnDeviceDraftPolish() }
+                ))
+            }
+        }
+
+        let startsFilesGroup = !items.isEmpty
+        if scene.selectedWorkspace != nil {
+            items.append(HCComposerLazyMenuItem(
+                title: "浏览工作区文件",
+                systemImage: "folder",
+                startsGroup: startsFilesGroup,
+                action: {
+                    HCHaptics.light()
+                    isComposerFocused.wrappedValue = false
+                    scene.showWorkspaceFilesSheet = true
+                }
+            ))
+        }
+        items.append(HCComposerLazyMenuItem(
+            title: "上传文件",
+            systemImage: "doc.badge.plus",
+            startsGroup: startsFilesGroup && scene.selectedWorkspace == nil,
+            action: {
+                isComposerModalPresented.wrappedValue = true
+                showFileImporter = true
+            }
+        ))
+
+        let attachmentLimitReached = scene.composerAttachments.count >= 10
+        items.append(HCComposerLazyMenuItem(
+            title: "从相册选择",
+            systemImage: "photo.on.rectangle.angled",
+            disabled: attachmentLimitReached,
+            startsGroup: true,
+            action: {
+                isComposerModalPresented.wrappedValue = true
+                showPhotoPicker = true
+            }
+        ))
+        if CameraImagePickerSheet.isCameraAvailable {
+            items.append(HCComposerLazyMenuItem(
+                title: "拍照添加图片",
+                systemImage: "camera",
+                disabled: attachmentLimitReached,
+                action: {
+                    isComposerModalPresented.wrappedValue = true
+                    showCameraPicker = true
+                }
+            ))
+        }
+        // Lazy pasteboard check: evaluated strictly inside `UIDeferredMenuElement.uncached`
+        // when the user opens `+`, eliminating session-switch XPC stalls and system paste banners.
+        if HCClipboard.hasImages {
+            items.append(HCComposerLazyMenuItem(
+                title: "粘贴图片",
+                systemImage: "doc.on.clipboard",
+                disabled: attachmentLimitReached,
+                action: {
+                    if !pasteComposerImages() { store.showToast("剪贴板中没有可用图片") }
+                }
+            ))
+        }
+
+        items.append(Self.makeVoiceEngineLazyMenuItem(scene: scene, onShowToast: { store.showToast($0) }))
+        return items
+    }
+
+    static func makeVoiceEngineLazyMenuItem(
+        scene: SceneSession,
+        onShowToast: @escaping (String) -> Void
+    ) -> HCComposerLazyMenuItem {
+        var children: [HCComposerLazyMenuItem] = []
+        if let degraded = HCVoiceEngineAvailability.evaluate(
+            engine: scene.environment.voicePreferences.engine,
+            serverConfigured: scene.accountSession?.voiceTranscriptionStatus.configured == true
+        ).detail {
+            children.append(HCComposerLazyMenuItem(
+                title: degraded,
+                systemImage: "exclamationmark.triangle",
+                disabled: true
+            ))
+        }
+        let currentEngine = scene.environment.voicePreferences.engine
+        for (idx, engine) in HCVoiceEngine.allCases.enumerated() {
+            children.append(HCComposerLazyMenuItem(
+                title: engine.displayName,
+                systemImage: currentEngine == engine ? "checkmark" : engine.systemImage,
+                startsGroup: idx == 0 && !children.isEmpty,
+                checked: currentEngine == engine,
+                action: {
+                    HCHaptics.selection()
+                    scene.environment.voicePreferences.engine = engine
+                    onShowToast("已切换语音引擎：\(engine.displayName)")
+                }
+            ))
+        }
+        children.append(HCComposerLazyMenuItem(
+            title: "语音设置…",
+            systemImage: "slider.horizontal.3",
+            startsGroup: true,
+            action: {
+                scene.openPlatformDestination(.voiceInput)
+            }
+        ))
+        return HCComposerLazyMenuItem(
+            title: "语音识别引擎",
+            systemImage: "waveform",
+            startsGroup: true,
+            children: children
+        )
+    }
+    #endif
 
     func triggerOnDeviceDraftPolish() {
         let intelligence = HCOnDeviceIntelligenceService.shared

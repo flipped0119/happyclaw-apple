@@ -25,6 +25,7 @@ public struct HCResizeAnchor: Equatable, Sendable {
 
     public let windowDuration: TimeInterval
     public private(set) var lastWidth: CGFloat?
+    public private(set) var lastHeight: CGFloat?
     public private(set) var lockedTarget: Target?
     public private(set) var windowDeadline: TimeInterval?
 
@@ -143,10 +144,58 @@ public struct HCResizeAnchor: Equatable, Sendable {
         windowDeadline = nil
     }
 
-    /// Full reset including `lastWidth`.
+    /// Records the latest observed viewport size (width and/or height).
+    ///
+    /// - Initial valid size seeds `lastWidth`/`lastHeight` without opening a stabilization window.
+    /// - Subsequent width or height changes (`>= widthTolerance`) lock the pre-resize anchor once
+    ///   on entry and extend the stabilization deadline by `windowDuration`.
+    /// - Returns `true` when size changed and a stabilization window was opened or extended.
+    @discardableResult
+    public mutating func noteSize(
+        _ size: CGSize,
+        at now: TimeInterval,
+        capture: () -> Target?
+    ) -> Bool {
+        guard size.width.isFinite, size.width > 0,
+              size.height.isFinite, size.height > 0,
+              now.isFinite else {
+            return false
+        }
+        guard let previousWidth = lastWidth, let previousHeight = lastHeight else {
+            lastWidth = size.width
+            lastHeight = size.height
+            return false
+        }
+        let widthChanged = abs(size.width - previousWidth) >= Self.widthTolerance
+        let heightChanged = abs(size.height - previousHeight) >= Self.widthTolerance
+        guard widthChanged || heightChanged else {
+            _ = expireIfNeeded(at: now)
+            return false
+        }
+        lastWidth = size.width
+        lastHeight = size.height
+        let alreadyActive = isStabilizing(at: now)
+        if !alreadyActive {
+            lockedTarget = capture()
+        }
+        guard lockedTarget != nil else {
+            windowDeadline = nil
+            return false
+        }
+        let nextDeadline = now + windowDuration
+        if let existing = windowDeadline, existing.isFinite {
+            windowDeadline = max(existing, nextDeadline)
+        } else {
+            windowDeadline = nextDeadline
+        }
+        return true
+    }
+
+    /// Full reset including `lastWidth` and `lastHeight`.
     public mutating func reset() {
         lockedTarget = nil
         windowDeadline = nil
         lastWidth = nil
+        lastHeight = nil
     }
 }

@@ -86,8 +86,9 @@ extension GlassChatComposer {
         compact: Bool,
         layout: HCComposerToolbarPolicy.Layout
     ) -> some View {
-        let showStop = layout.stopButtonStyle != .hidden
-        let showSend = canSend || (HCPlatform.isMac && !(streaming || stopping))
+        let effectiveStopping = effectiveStoppingState(streaming: streaming, storeStopping: stopping)
+        let showStop = layout.stopButtonStyle != .hidden || effectiveStopping
+        let showSend = canSend || (HCPlatform.isMac && !(streaming || effectiveStopping))
 
         return HCGlassEffectGroup(spacing: 6) {
             HStack(spacing: 4) {
@@ -102,7 +103,7 @@ extension GlassChatComposer {
                 // activates dictation, `ComposerVoiceStatusBar` exposes Cancel and Stop & Transcribe.
                 HStack(spacing: layout.actionButtonSpacing) {
                     if showStop {
-                        stopActionButton(stopping: stopping, style: layout.stopButtonStyle)
+                        stopActionButton(streaming: streaming, stopping: effectiveStopping, style: layout.stopButtonStyle)
                     }
                     if showSend {
                         sendActionButton(streaming: streaming, canSend: canSend, glyph: layout.sendButtonGlyph)
@@ -117,13 +118,13 @@ extension GlassChatComposer {
     }
 
     private func stopActionButton(
+        streaming: Bool,
         stopping: Bool,
         style: HCComposerToolbarPolicy.StopButtonStyle
     ) -> some View {
         let isSecondary = style == .secondaryOutlined
         return Button {
-            HCHaptics.medium()
-            Task { await scene.stopActiveSession() }
+            _ = handleStopAction(streaming: streaming, storeStopping: stopping)
         } label: {
             Group {
                 if stopping {
@@ -155,7 +156,7 @@ extension GlassChatComposer {
         glyph: HCComposerToolbarPolicy.SendButtonGlyph
     ) -> some View {
         Button {
-            triggerSendDraft()
+            handleTouchSendTap(streaming: streaming)
         } label: {
             Group {
                 if scene.isSending {

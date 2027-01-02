@@ -583,7 +583,11 @@ final class HCDuoHomeController: UIViewController {
 
     private func setBookArrangementActive(_ active: Bool) {
         guard active != isUsingBookArrangement, let foldHost else { return }
+        let wasOpening = activeDrawerDragOpening == true
         activeDrawerDragOpening = nil
+        if active || wasOpening {
+            onDrawerInteractiveRevealChange?(false)
+        }
 
         if active {
             scrimView.isHidden = true

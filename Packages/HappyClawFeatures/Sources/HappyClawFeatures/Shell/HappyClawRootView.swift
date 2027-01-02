@@ -3,6 +3,7 @@ import HappyClawChatUI
 import HappyClawCore
 import HappyClawDesignSystem
 import HappyClawDesignTokens
+import HappyClawDiagnostics
 import HappyClawKit
 import HappyClawFeatureSupport
 
@@ -120,6 +121,7 @@ private struct RootContentContainer: View {
         .background { RootModalPresentationDriver() }
         .background { RootSystemEffectsDriver() }
         .background { SceneSelectionSeedObserver() }
+        .background { LaunchSafeModeAlertDriver() }
         // RFC-0003 P0-1: `systemSnapshot` / `pendingInboxCount` read every reducer, so they change at
         // the 20Hz streaming flush rate. Observe them in a zero-size leaf so only that leaf re-runs,
         // not this root body (and everything it rebuilds).
@@ -154,6 +156,51 @@ private struct HCSystemSnapshotObserver: View {
                 // then re-render only when the count changes, not on every reducer flush.
                 if store.pendingInboxBadgeCount != count { store.pendingInboxBadgeCount = count }
                 store.updateLocalBadge(count: count)
+            }
+    }
+}
+
+/// Zero-size leaf presenting a gentle one-time notice when `HCLaunchGuard` enters safe mode after
+/// consecutive unsettled launches, keeping the user on the conversation list without blocking manual taps.
+private struct LaunchSafeModeAlertDriver: View {
+    @Environment(SceneSession.self) private var scene
+    @State private var showSafeModeAlert = false
+
+    private var shouldPresent: Bool {
+        if case .connected = scene.store.connectionState {
+            return HCLaunchGuard.shared.isAlertPending
+        }
+        return false
+    }
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: shouldPresent, initial: true) { _, pending in
+                if pending && !showSafeModeAlert {
+                    showSafeModeAlert = true
+                } else if !pending && showSafeModeAlert {
+                    showSafeModeAlert = false
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: HCLaunchGuard.didChangeNotification)) { _ in
+                let pending = shouldPresent
+                if showSafeModeAlert != pending {
+                    showSafeModeAlert = pending
+                }
+            }
+            .alert("已进入安全模式", isPresented: $showSafeModeAlert) {
+                Button("留在会话列表", role: .cancel) {
+                    HCLaunchGuard.shared.dismissAlert()
+                }
+                Button("恢复正常模式") {
+                    HCLaunchGuard.shared.openNormally()
+                    scene.seedSelectionSynchronouslyIfPossible()
+                }
+            } message: {
+                Text("检测到连续启动异常，本次已跳过自动恢复上次会话。你仍可在会话列表中直接点击进入任意会话。")
             }
     }
 }

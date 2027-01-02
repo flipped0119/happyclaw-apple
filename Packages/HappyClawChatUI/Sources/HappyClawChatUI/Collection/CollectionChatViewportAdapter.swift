@@ -23,10 +23,13 @@ public protocol ChatCollectionSurface: AnyObject {
     /// While set, layout passes do not pin the bottom and snapshot applies do not compensate:
     /// the adapter is landing on a target and owns the offset.
     var suppressesLayoutCorrections: Bool { get set }
+    /// Cancels any active resize stabilization anchor when a programmatic scroll takes ownership.
+    func cancelResizeAnchor()
 }
 
 extension ChatCollectionSurface {
     public func frame(ofMessage id: String, part: Int) -> CGRect? { frame(ofMessage: id) }
+    public func cancelResizeAnchor() {}
 }
 
 /// Drives the `UICollectionView` chat list for `ChatScrollController`.
@@ -109,6 +112,7 @@ public final class CollectionChatViewportAdapter: ChatListViewportAdapter {
         cancelDirectGapRetry()
         pendingCommand = nil
         focusedPart = nil
+        surface?.cancelResizeAnchor()
         surface?.reloadAll()
         return false
     }
@@ -189,6 +193,7 @@ public final class CollectionChatViewportAdapter: ChatListViewportAdapter {
     // MARK: Commands
 
     private func run(_ command: Command) {
+        surface?.cancelResizeAnchor()
         guard let surface, surface.geometry.isMeasured else {
             pendingCommand = command
             return

@@ -41,6 +41,17 @@ struct GlassChatComposerCapsulePlusMenu: View {
 
     var body: some View {
         let intelligence = HCOnDeviceIntelligenceService.shared
+        #if canImport(UIKit)
+        HCComposerLazyAttachMenuButton(
+            accessibilityLabel: "添加文件、切换模型或浏览工作目录",
+            items: {
+                buildLazyCapsuleMenuItems(intelligence: intelligence)
+            }
+        ) {
+            iconLabel(isBusy: isUploadingFile || intelligence.isPolishingDraft)
+        }
+        .frame(minWidth: HCComposerHitTarget.minimum, minHeight: HCComposerHitTarget.minimum)
+        #else
         Menu {
             if intelligence.isPolishingDraft {
                 Button(role: .destructive) {
@@ -115,29 +126,10 @@ struct GlassChatComposerCapsulePlusMenu: View {
             }
             .disabled(scene.composerAttachments.count >= 10)
 
-            #if canImport(UIKit)
-            if CameraImagePickerSheet.isCameraAvailable {
-                Button {
-                    isComposerModalPresented.wrappedValue = true
-                    showCameraPicker = true
-                } label: {
-                    Label("拍照添加图片", systemImage: "camera")
-                }
-                .disabled(scene.composerAttachments.count >= 10)
-            }
-
-            if pasteboardHasImages {
-                Button(action: onPasteImages) {
-                    Label("粘贴图片", systemImage: "doc.on.clipboard")
-                }
-                .disabled(scene.composerAttachments.count >= 10)
-            }
-            #else
             Button(action: onPasteImages) {
                 Label("粘贴图片", systemImage: "doc.on.clipboard")
             }
             .disabled(scene.composerAttachments.count >= 10)
-            #endif
 
             Divider()
 
@@ -171,21 +163,140 @@ struct GlassChatComposerCapsulePlusMenu: View {
                 Label("语音识别引擎", systemImage: "waveform")
             }
         } label: {
-            Group {
-                if isUploadingFile || intelligence.isPolishingDraft {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                    Image(systemName: "plus")
-                        .hcScaledFont(size: 18, weight: .medium)
-                        .foregroundStyle(palette.textPrimary)
-                }
-            }
-            .frame(width: 22, height: 22)
+            iconLabel(isBusy: isUploadingFile || intelligence.isPolishingDraft)
         }
         .menuIndicator(.hidden)
         .hcNativeGlassButtonStyle(prominent: false, shape: .circle)
         .frame(minWidth: HCComposerHitTarget.minimum, minHeight: HCComposerHitTarget.minimum)
         .accessibilityLabel("添加文件、切换模型或浏览工作目录")
+        #endif
     }
+
+    private func iconLabel(isBusy: Bool) -> some View {
+        Group {
+            if isBusy {
+                ProgressView()
+                    .controlSize(.small)
+            } else {
+                Image(systemName: "plus")
+                    .hcScaledFont(size: 18, weight: .medium)
+                    .foregroundStyle(palette.textPrimary)
+            }
+        }
+        .frame(width: 22, height: 22)
+    }
+
+    #if canImport(UIKit)
+    private func buildLazyCapsuleMenuItems(
+        intelligence: HCOnDeviceIntelligenceService
+    ) -> [HCComposerLazyMenuItem] {
+        var items: [HCComposerLazyMenuItem] = []
+        if intelligence.isPolishingDraft {
+            items.append(HCComposerLazyMenuItem(
+                title: "取消端侧润色",
+                systemImage: "xmark.circle",
+                destructive: true,
+                action: {
+                    HCHaptics.light()
+                    intelligence.cancelInlinePolish()
+                }
+            ))
+        }
+
+        items.append(HCComposerLazyMenuItem(
+            title: "切换模型：\(activeModelLabel)",
+            systemImage: "cpu",
+            startsGroup: !items.isEmpty,
+            action: {
+                HCHaptics.light()
+                isComposerModalPresented.wrappedValue = true
+                showModelPicker = true
+                isComposerFocused.wrappedValue = false
+            }
+        ))
+
+        if let selection = scene.activeModelSelection,
+           selection.effortSwitchTargets.count > 1 {
+            let targets = selection.effortSwitchTargets
+            let currentEffort = targets.first(where: \.isCurrent)?.effort
+                ?? selection.effectiveEffort
+                ?? targets.first?.effort
+                ?? "medium"
+            let effortChildren = targets.map { target in
+                HCComposerLazyMenuItem(
+                    title: ModelEffortLabels.display(for: target.effort),
+                    systemImage: target.isCurrent ? "checkmark" : nil,
+                    checked: target.isCurrent,
+                    action: {
+                        HCHaptics.selection()
+                        Task { await scene.applyEffortTarget(target, in: selection) }
+                    }
+                )
+            }
+            items.append(HCComposerLazyMenuItem(
+                title: "推理强度：\(ModelEffortLabels.display(for: currentEffort))",
+                systemImage: "dial.medium",
+                children: effortChildren
+            ))
+        }
+
+        if scene.selectedWorkspace != nil {
+            items.append(HCComposerLazyMenuItem(
+                title: "浏览工作区文件",
+                systemImage: "folder",
+                startsGroup: true,
+                action: {
+                    HCHaptics.light()
+                    isComposerFocused.wrappedValue = false
+                    scene.showWorkspaceFilesSheet = true
+                }
+            ))
+        }
+
+        items.append(HCComposerLazyMenuItem(
+            title: "上传文件",
+            systemImage: "doc.badge.plus",
+            startsGroup: scene.selectedWorkspace == nil,
+            action: {
+                isComposerModalPresented.wrappedValue = true
+                showFileImporter = true
+            }
+        ))
+
+        let attachmentLimitReached = scene.composerAttachments.count >= 10
+        items.append(HCComposerLazyMenuItem(
+            title: "从相册选择",
+            systemImage: "photo.on.rectangle.angled",
+            disabled: attachmentLimitReached,
+            startsGroup: true,
+            action: {
+                isComposerModalPresented.wrappedValue = true
+                showPhotoPicker = true
+            }
+        ))
+        if CameraImagePickerSheet.isCameraAvailable {
+            items.append(HCComposerLazyMenuItem(
+                title: "拍照添加图片",
+                systemImage: "camera",
+                disabled: attachmentLimitReached,
+                action: {
+                    isComposerModalPresented.wrappedValue = true
+                    showCameraPicker = true
+                }
+            ))
+        }
+        // Lazy pasteboard check: evaluated only when the user actually taps `+` to open the menu.
+        if HCClipboard.hasImages {
+            items.append(HCComposerLazyMenuItem(
+                title: "粘贴图片",
+                systemImage: "doc.on.clipboard",
+                disabled: attachmentLimitReached,
+                action: { onPasteImages() }
+            ))
+        }
+
+        items.append(GlassChatComposer.makeVoiceEngineLazyMenuItem(scene: scene, onShowToast: { onShowToast($0) }))
+        return items
+    }
+    #endif
 }

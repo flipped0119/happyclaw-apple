@@ -33,6 +33,41 @@ public enum ChatCollectionItemID: Hashable, Sendable {
     public static func row(ofMessage id: String, part: Int) -> ChatCollectionItemID {
         part > 0 ? .messagePart(id, part) : .message(id)
     }
+
+    /// Lossless string identifier used by `HCResizeAnchor.Target.row(id:offsetFromTop:)`.
+    public var resizeAnchorKey: String {
+        switch self {
+        case .loading: return "s:loading"
+        case .emptyState: return "s:empty"
+        case .loadOlder: return "s:loadOlder"
+        case let .message(id): return "m:\(id)"
+        case let .messagePart(id, part): return "p:\(part):\(id)"
+        case .liveNotice: return "s:liveNotice"
+        case .liveTurn: return "s:liveTurn"
+        case .errorBanner: return "s:errorBanner"
+        }
+    }
+
+    public init?(resizeAnchorKey: String) {
+        if resizeAnchorKey.hasPrefix("m:") {
+            self = .message(String(resizeAnchorKey.dropFirst(2)))
+        } else if resizeAnchorKey.hasPrefix("p:") {
+            let body = resizeAnchorKey.dropFirst(2)
+            guard let colon = body.firstIndex(of: ":"),
+                  let part = Int(body[..<colon]) else { return nil }
+            self = .messagePart(String(body[body.index(after: colon)...]), part)
+        } else {
+            switch resizeAnchorKey {
+            case "s:loading": self = .loading
+            case "s:empty": self = .emptyState
+            case "s:loadOlder": self = .loadOlder
+            case "s:liveNotice": self = .liveNotice
+            case "s:liveTurn": self = .liveTurn
+            case "s:errorBanner": self = .errorBanner
+            default: return nil
+            }
+        }
+    }
 }
 
 /// A split reply is several rows but one message to the scroll engine: its tracked frame is the

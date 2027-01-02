@@ -201,16 +201,15 @@ extension GlassChatComposer {
             }
             return true
         case .stopStreaming:
+            let effectiveStopping = effectiveStoppingState(streaming: streaming, storeStopping: stopping)
             guard HCEscapeStopPolicy.shouldStop(
                 isRunning: streaming,
-                isStopping: stopping,
+                isStopping: effectiveStopping,
                 modal: modal
             ) else {
                 return false
             }
-            HCHaptics.medium()
-            Task { await scene.stopActiveSession() }
-            return true
+            return handleStopAction(streaming: streaming, storeStopping: effectiveStopping)
         }
     }
 }

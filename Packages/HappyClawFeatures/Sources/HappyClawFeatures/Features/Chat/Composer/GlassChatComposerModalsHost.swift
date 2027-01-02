@@ -284,7 +284,7 @@ private struct GlassChatComposerLifecycleDriver: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             .background { ComposerRunStateObserver(runState: $runState) }
-            .task { await onTrackPasteboardImages() }
+            .background { ComposerStopSendGuardObserver(scene: scene) }
             .onChange(of: pendingCompactAttachAction.wrappedValue, initial: true) { _, action in
                 guard let action else { return }
                 isComposerModalPresented.wrappedValue = true
@@ -315,6 +315,56 @@ private struct GlassChatComposerLifecycleDriver: View {
             }
             .onDisappear {
                 onDeactivateOrDisappear(true)
+            }
+    }
+}
+
+/// Zero-size leaf that samples `(scene.activeSessionKey, scene.isActiveSessionRunning)` together
+/// from the same render snapshot so session switches never pair a newly-selected session key with
+/// a stale previous-session `runState.running` value.
+struct ComposerStopSendGuardObserver: View {
+    struct Snapshot: Equatable {
+        let sessionKey: String?
+        let isRunning: Bool
+    }
+
+    let scene: SceneSession
+
+    static func apply(
+        from previous: Snapshot?,
+        to current: Snapshot,
+        on guardController: HCStopSendGuardController
+    ) {
+        if previous?.sessionKey != current.sessionKey {
+            guardController.activateSession(
+                current.sessionKey,
+                isGenerating: current.isRunning
+            )
+            // When switching onto a session whose live running state already matches `isRunning`,
+            // do not synthesize a fake transition from another session's prior state.
+            return
+        }
+        guardController.handleGenerationChanged(
+            isGenerating: current.isRunning,
+            sessionKey: current.sessionKey
+        )
+    }
+
+    var body: some View {
+        let current = Snapshot(
+            sessionKey: scene.activeSessionKey,
+            isRunning: scene.isActiveSessionRunning
+        )
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: current, initial: true) { oldValue, newValue in
+                Self.apply(
+                    from: oldValue == newValue ? nil : oldValue,
+                    to: newValue,
+                    on: scene.stopSendGuard
+                )
             }
     }
 }
