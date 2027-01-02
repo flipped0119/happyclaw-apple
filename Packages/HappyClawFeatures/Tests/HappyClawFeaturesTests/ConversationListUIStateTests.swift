@@ -323,12 +323,12 @@ struct WorkspaceDirectoryStateAndActionIsolationTests {
             try? FileManager.default.removeItem(at: cacheDir)
         }
 
-        // Initial state: Home expanded, Ops and Empty collapsed.
+        // Initial state: Home expanded (pinned `s-idle` precedes unpinned `main` per FLP-516), Ops and Empty collapsed.
         let initial = buildRows(store: store, scene: scene)
         #expect(initial.map(\.id) == [
             "ws-header#\(Self.homeJid)",
-            "\(Self.homeJid)#main",
             "\(Self.homeJid)#s-idle",
+            "\(Self.homeJid)#main",
             "ws-header#\(Self.opsJid)",
             "ws-header#\(Self.emptyJid)",
         ])

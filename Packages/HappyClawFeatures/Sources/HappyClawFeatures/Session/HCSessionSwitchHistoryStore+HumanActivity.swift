@@ -76,7 +76,7 @@ extension HCSessionSwitchHistoryStore {
         if persists, let data = snapshot.encoded() {
             defaults.set(data, forKey: Self.humanInteractionStorageKey(for: normalizedAccount))
         }
-        humanInteractionRevision &+= 1
+        bumpHumanInteractionRevision(for: cacheKey)
     }
 
     public func recordHumanInteraction(
@@ -99,14 +99,32 @@ extension HCSessionSwitchHistoryStore {
         )
     }
 
+    /// Account- and defaults-scoped observable revision so observers (such as `SessionFeedModel`)
+    /// only react to human interactions in their own account/defaults scope, never sibling accounts
+    /// or parallel test suites.
+    public func humanInteractionRevision(
+        for store: AppStore,
+        account: AccountSession? = nil
+    ) -> UInt64 {
+        guard let accountId = Self.persistentAccountKey(for: store, account: account) else { return 0 }
+        let cacheKey = HumanInteractionCacheKey(
+            defaultsID: ObjectIdentifier(store.userDefaults),
+            accountId: accountId
+        )
+        return revisionBox(for: cacheKey).value
+    }
+
     public func lastHumanInteractionMsByWorkspace(
         accountId: String,
         userDefaults overrideDefaults: UserDefaults? = nil,
         isPersistent overridePersistent: Bool? = nil
     ) -> [String: Int64] {
-        _ = humanInteractionRevision
+        let normalizedAccount = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedAccount.isEmpty else { return [:] }
+        let defaults = overrideDefaults ?? userDefaults
+        _ = revisionBox(for: HumanInteractionCacheKey(defaultsID: ObjectIdentifier(defaults), accountId: normalizedAccount)).value
         return loadHumanInteractions(
-            accountId: accountId, overrideDefaults: overrideDefaults, overridePersistent: overridePersistent
+            accountId: normalizedAccount, overrideDefaults: overrideDefaults, overridePersistent: overridePersistent
         ).workspaces
     }
 
@@ -115,9 +133,12 @@ extension HCSessionSwitchHistoryStore {
         userDefaults overrideDefaults: UserDefaults? = nil,
         isPersistent overridePersistent: Bool? = nil
     ) -> [String: Int64] {
-        _ = humanInteractionRevision
+        let normalizedAccount = accountId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedAccount.isEmpty else { return [:] }
+        let defaults = overrideDefaults ?? userDefaults
+        _ = revisionBox(for: HumanInteractionCacheKey(defaultsID: ObjectIdentifier(defaults), accountId: normalizedAccount)).value
         return loadHumanInteractions(
-            accountId: accountId, overrideDefaults: overrideDefaults, overridePersistent: overridePersistent
+            accountId: normalizedAccount, overrideDefaults: overrideDefaults, overridePersistent: overridePersistent
         ).sessions
     }
 
@@ -125,10 +146,14 @@ extension HCSessionSwitchHistoryStore {
         for store: AppStore,
         account: AccountSession? = nil
     ) -> (workspaces: [String: Int64], sessions: [String: Int64]) {
-        _ = humanInteractionRevision
         guard let accountId = Self.persistentAccountKey(for: store, account: account) else {
             return ([:], [:])
         }
+        let cacheKey = HumanInteractionCacheKey(
+            defaultsID: ObjectIdentifier(store.userDefaults),
+            accountId: accountId
+        )
+        _ = revisionBox(for: cacheKey).value
         let persists = account?.transports.persistsState ?? store.persistsSessionState
         let snapshot = loadHumanInteractions(
             accountId: accountId,
@@ -155,8 +180,25 @@ extension HCSessionSwitchHistoryStore {
             defaults.removeObject(forKey: storageKey)
         }
         if hadInMemory || hadPersisted {
-            humanInteractionRevision &+= 1
+            bumpHumanInteractionRevision(for: cacheKey)
         }
+        if removePersisted {
+            humanInteractionRevisionBoxes.removeValue(forKey: cacheKey)
+        }
+    }
+
+    private func revisionBox(for cacheKey: HumanInteractionCacheKey) -> HumanInteractionRevisionBox {
+        if let existing = humanInteractionRevisionBoxes[cacheKey] {
+            return existing
+        }
+        let box = HumanInteractionRevisionBox()
+        humanInteractionRevisionBoxes[cacheKey] = box
+        return box
+    }
+
+    private func bumpHumanInteractionRevision(for cacheKey: HumanInteractionCacheKey) {
+        humanInteractionRevisionBoxes[cacheKey]?.value &+= 1
+        humanInteractionRevision &+= 1
     }
 
     private func loadHumanInteractions(

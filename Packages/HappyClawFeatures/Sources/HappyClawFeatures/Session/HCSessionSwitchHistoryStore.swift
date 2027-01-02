@@ -26,6 +26,12 @@ public final class HCSessionSwitchHistoryStore {
     public static let defaultMaxScopes = 16
     public static let humanInteractionDefaultsKeyPrefix = "happyclaw.human_interaction_ts.v1"
 
+    @MainActor
+    @Observable
+    final class HumanInteractionRevisionBox {
+        var value: UInt64 = 0
+    }
+
     struct HumanInteractionCacheKey: Hashable {
         let defaultsID: ObjectIdentifier
         let accountId: String
@@ -44,6 +50,7 @@ public final class HCSessionSwitchHistoryStore {
     private var historiesByScope: [ScopeKey: HCSessionMRUHistory] = [:]
     public internal(set) var humanInteractionRevision: UInt64 = 0
     @ObservationIgnored var humanInteractionsByKey: [HumanInteractionCacheKey: HCHumanInteractionTimestamps] = [:]
+    @ObservationIgnored var humanInteractionRevisionBoxes: [HumanInteractionCacheKey: HumanInteractionRevisionBox] = [:]
     @ObservationIgnored private var scopeAccessOrder: [ScopeKey] = []
     @ObservationIgnored private var lastAccountByScene: [String: String] = [:]
     @ObservationIgnored private var observedEnvironmentIDs: Set<ObjectIdentifier> = []
@@ -382,9 +389,14 @@ public final class HCSessionSwitchHistoryStore {
         scopeAccessOrder.removeAll()
         lastAccountByScene.removeAll()
         if !humanInteractionsByKey.isEmpty {
+            let affectedKeys = Array(humanInteractionsByKey.keys)
             humanInteractionsByKey.removeAll()
+            for key in affectedKeys {
+                humanInteractionRevisionBoxes[key]?.value &+= 1
+            }
             humanInteractionRevision &+= 1
         }
+        humanInteractionRevisionBoxes.removeAll()
     }
 
     private func currentReference(for scene: SceneSession) -> HCSessionReference? {

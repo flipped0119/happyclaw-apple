@@ -365,7 +365,10 @@ public final class SessionFeedModel {
             busyWorkItemIds: busyWorkItemIds,
             customGroupsRevision: customGroupsRevision,
             foldsWorkItemsIntoRowBadge: foldsWorkItemsIntoRowBadge,
-            humanInteractionRevision: HCSessionSwitchHistoryStore.shared.humanInteractionRevision
+            humanInteractionRevision: HCSessionSwitchHistoryStore.shared.humanInteractionRevision(
+                for: store,
+                account: sceneSession?.accountSession
+            )
         )
         let minuteBucket = Int(now.timeIntervalSince1970 / 60)
         let timeBucketChanged = minuteBucket != cachedMinuteBucket || calendar != cachedCalendar || cachedBoundaries == nil
