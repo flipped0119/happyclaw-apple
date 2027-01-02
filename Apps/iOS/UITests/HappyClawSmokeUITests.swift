@@ -9,6 +9,9 @@ import UIKit
 ///   open workspace files browser, toggle inspector on/off, switch all 4 tabs, open Theme Gallery
 ///   and switch Dark + Neutral + palettes without crash or UIKit assert.
 final class HappyClawSmokeUITests: XCTestCase {
+    /// Normal demo session without a blocking approval banner (`wi-1` lives on `web:ios-redesign::sess-design`).
+    private static let primaryDemoSessionRowID = "feed-session-web:home::main"
+
     override func setUpWithError() throws {
         continueAfterFailure = false
     }
@@ -31,12 +34,37 @@ final class HappyClawSmokeUITests: XCTestCase {
         XCTAssertTrue(workspaceFiles.exists, "Workspace files must stay reachable from the list's more menu")
         app.dismissConversationListMenu(showing: workspaceFiles)
 
-        // 2. Tap directly into a session row from the list and verify compact floating corner chrome
-        //    (top-left capsule + bottom-right attach/compose capsule, zero standalone New Session clutter).
+        // 2. Tap directly into the primary non-approval demo session (`web:home::main`) from the list
+        //    and verify compact floating corner chrome (top-left capsule + bottom-right attach/compose
+        //    capsule, zero standalone New Session clutter). Avoid `sessionRows.firstMatch` because
+        //    `web:ios-redesign::sess-design` carries a pending approval work item (`wi-1`) that
+        //    intentionally keeps the composer expanded via `HCCompactFloatingChromePolicy.mustStayExpanded`.
         let sessionRows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'feed-session-'"))
-        let targetSession = sessionRows.firstMatch
-        XCTAssertTrue(targetSession.waitForExistence(timeout: 6), "Conversation list must render session rows")
+        XCTAssertTrue(sessionRows.firstMatch.waitForExistence(timeout: 6), "Conversation list must render session rows")
         XCTAssertGreaterThanOrEqual(sessionRows.count, 2, "Demo mode must provide multiple session rows")
+
+        let targetSession = app.buttons[Self.primaryDemoSessionRowID].firstMatch
+        if !UITestWaits.until(timeout: 4, { targetSession.exists && targetSession.isHittable }) {
+            let sidebar = app.collectionViews["sidebar-list"]
+            for _ in 0..<3 {
+                if sidebar.exists {
+                    sidebar.swipeUp()
+                } else {
+                    app.swipeUp()
+                }
+                if UITestWaits.until(timeout: 2, { targetSession.exists && targetSession.isHittable }) {
+                    break
+                }
+            }
+        }
+        XCTAssertTrue(
+            targetSession.waitForExistence(timeout: 6),
+            "Primary demo session '\(Self.primaryDemoSessionRowID)' must exist in conversation list"
+        )
+        XCTAssertTrue(
+            targetSession.isHittable,
+            "Primary demo session '\(Self.primaryDemoSessionRowID)' must be hittable"
+        )
         targetSession.tap()
 
         XCTAssertTrue(app.chatChromeAnchor.waitForExistence(timeout: 8), "ChatFeatureView must render after tapping a session row")
