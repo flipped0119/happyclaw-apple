@@ -54,6 +54,7 @@ final class HCSidebarTransientState {
     var workItemGroupLimitByWorkspace: [String: Int] = [:]
     var directoryFilterBarManualOpen = false
     var archivedSectionExpanded = false
+    var showWorkspaceScopeManager = false
     var workspaceForIconPicker: WorkspaceGroup?
     var sessionPendingDelete: (workspaceJid: String, session: SessionInfo)?
     var sessionProtectedFromDelete: (workspaceJid: String, session: SessionInfo, groupName: String)?

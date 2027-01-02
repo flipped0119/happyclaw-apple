@@ -4,11 +4,58 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
 
-/// Nonisolated popover sizing metrics for `WorkspaceScopeTrigger` (FLP-533): fits comfortably
-/// below the top `对话 ▾` button across iPhone Duo unfolded landscape (`669pt`) and outer (`678pt`).
-enum HCWorkspaceScopePopoverMetrics {
-    static let width: CGFloat = 336
-    static let height: CGFloat = 430
+enum HCWorkspaceScopeManagerPresentation: Equatable, Sendable {
+    /// Pushes into the sidebar column's `NavigationStack` so workspace search/reorder/archive
+    /// stays flush inside the 300pt floating glass drawer with zero protruding popover chrome.
+    case navigationPush
+    /// Presents as a native sheet when no sidebar `NavigationStack` wraps the trigger
+    /// (compact iPhone toolbar principal item or macOS standalone `NavigationSplitView`).
+    case sheet
+}
+
+/// Nonisolated presentation & menu-item rules for `WorkspaceScopeTrigger` (FLP-533).
+enum HCWorkspaceScopeMenuPolicy {
+    static func managerPresentation(
+        isSidebarColumn: Bool,
+        supportsSidebarNavigationPush: Bool
+    ) -> HCWorkspaceScopeManagerPresentation {
+        (isSidebarColumn && supportsSidebarNavigationPush) ? .navigationPush : .sheet
+    }
+
+    static func visibleActiveWorkspaces(
+        orderedWorkspaces: [WorkspaceGroup],
+        candidates: [String: HCWorkspaceAttentionCandidate],
+        selectedWorkspaceJid: String?
+    ) -> [WorkspaceGroup] {
+        orderedWorkspaces.filter { workspace in
+            if workspace.jid == selectedWorkspaceJid { return true }
+            return candidates[workspace.jid]?.isArchived != true
+        }
+    }
+
+    static func menuSubtitle(count: Int, signal: HCWorkspaceAttentionSignal?) -> String {
+        let base = "\(count) 个对话"
+        guard let signal else { return base }
+        return "\(base) · \(signal.label)"
+    }
+
+    static func menuSymbolName(
+        workspace: WorkspaceGroup,
+        selected: Bool,
+        signal: HCWorkspaceAttentionSignal?
+    ) -> String {
+        if selected { return "checkmark" }
+        switch signal {
+        case .waiting: return "exclamationmark.circle"
+        case .unread: return "smallcircle.filled.circle"
+        case .running: return "bolt.circle"
+        case nil:
+            if workspace.isHome == true || workspace.isMyHome == true {
+                return "sparkles"
+            }
+            return HCWorkspaceAutoIconKind.classify(workspace).symbolName
+        }
+    }
 }
 
 enum WorkspaceScopeAction {
@@ -18,83 +65,213 @@ enum WorkspaceScopeAction {
     case toolbar(HCConversationListToolbarLayout.Action)
 }
 
-struct WorkspaceScopeTrigger<Label: View>: View {
-    @Environment(\.hcPalette) private var palette
-    @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
-    #if canImport(UIKit)
-    @Environment(\.horizontalSizeClass) private var sizeClass
-    @Environment(\.verticalSizeClass) private var verticalSizeClass
-    #endif
-    @State private var showWorkspaceScopeSwitcher = false
-    @State private var pending: WorkspaceScopeAction?
-
+struct WorkspaceScopeTrigger<TriggerLabel: View>: View {
     let store: AppStore
     let scene: SceneSession
     let feed: SessionFeedModel
     let scope: SessionFeed.Scope?
     let sidebar: Bool
     let extraActions: [HCConversationListToolbarLayout.Action]
+    let onOpenManager: () -> Void
     let perform: (WorkspaceScopeAction) -> Void
-    @ViewBuilder let label: (Bool) -> Label
+    @ViewBuilder let label: (Bool) -> TriggerLabel
 
-    private var usePopover: Bool {
-        #if canImport(UIKit)
-        HCAdaptivePresentationLock.effectivePrefersPopover(
-            prefersPopover: true,
-            isCompactHeight: verticalSizeClass == .compact,
-            hasVerticalToolbar: toolbarVerticalEdge != nil
-        )
-        #else
-        true
-        #endif
+    private var selectedJid: String? {
+        if case let .workspace(jid) = scope { return jid }
+        return nil
     }
 
-    private var hasAttention: Bool {
+    private func hasAttention(candidates: Dictionary<String, HCWorkspaceAttentionCandidate>.Values) -> Bool {
         guard let scope, case .workspace = scope else { return false }
-        let projection = WorkspaceSidebarProjection(
-            store: store, account: scene.accountSession, mode: .all, query: "", manualOpen: false
-        )
         return HCWorkspaceAttentionProjection.hasOtherWorkspaceAttention(
-            scope: scope, candidates: projection.candidates.values
+            scope: scope, candidates: candidates
         )
     }
 
     var body: some View {
-        let attention = hasAttention
+        let projection = WorkspaceSidebarProjection(
+            store: store, account: scene.accountSession, mode: .all, query: "", manualOpen: false
+        )
+        let savedCustomOrder = HCSessionSwitchHistoryStore.savedCustomWorkspaceOrder(
+            for: store, account: scene.accountSession
+        )
+        let orderedWorkspaces = projection.orderedWorkspaces(customOrder: savedCustomOrder)
+        let activeWorkspaces = HCWorkspaceScopeMenuPolicy.visibleActiveWorkspaces(
+            orderedWorkspaces: orderedWorkspaces,
+            candidates: projection.candidates,
+            selectedWorkspaceJid: selectedJid
+        )
+        let attention = hasAttention(candidates: projection.candidates.values)
         let title = scope == nil ? "工作区" : feed.scopeTitle
-        Button {
-            HCHaptics.selection()
-            showWorkspaceScopeSwitcher = true
+        let totalCount = projection.candidates.keys.reduce(0) { $0 + feed.conversationCount(in: $1) }
+        let directory = (scope == nil)
+
+        Menu {
+            Section {
+                Button {
+                    HCHaptics.selection()
+                    perform(.select(.all))
+                } label: {
+                    Text("全部工作区")
+                    Text("\(totalCount) 个对话")
+                    Image(systemName: scope == .all ? "checkmark" : "tray.full")
+                }
+                .accessibilityIdentifier("chat-list-scope-all")
+            }
+
+            if !activeWorkspaces.isEmpty {
+                Section("工作区") {
+                    ForEach(activeWorkspaces) { ws in
+                        let selected = selectedJid == ws.jid
+                        let signal = projection.candidates[ws.jid]?.primarySignal
+                        let count = feed.conversationCount(in: ws.jid)
+                        Button {
+                            HCHaptics.selection()
+                            HCSessionSwitchHistoryStore.shared.recordHumanInteraction(
+                                for: store,
+                                account: scene.accountSession,
+                                workspaceJid: ws.jid,
+                                sessionId: nil,
+                                at: store.now()
+                            )
+                            perform(.select(.workspace(ws.jid)))
+                        } label: {
+                            Text(ws.name)
+                            Text(HCWorkspaceScopeMenuPolicy.menuSubtitle(count: count, signal: signal))
+                            Image(
+                                systemName: HCWorkspaceScopeMenuPolicy.menuSymbolName(
+                                    workspace: ws,
+                                    selected: selected,
+                                    signal: signal
+                                )
+                            )
+                        }
+                        .accessibilityIdentifier("chat-list-scope-\(ws.jid)")
+                    }
+                }
+            }
+
+            Section {
+                if !sidebar {
+                    Button {
+                        HCHaptics.selection()
+                        perform(.toolbar(.layoutToggle))
+                    } label: {
+                        Label(
+                            directory ? "平铺显示对话" : "按工作区分组",
+                            systemImage: directory ? "list.bullet" : "list.bullet.indent"
+                        )
+                    }
+                    .accessibilityIdentifier("chat-list-scope-layout-toggle")
+                }
+
+                if extraActions.contains(.inbox) {
+                    Button {
+                        HCHaptics.selection()
+                        perform(.toolbar(.inbox))
+                    } label: {
+                        Label("收件箱", systemImage: "tray")
+                    }
+                }
+                if extraActions.contains(.commandPalette) {
+                    Button {
+                        HCHaptics.selection()
+                        perform(.toolbar(.commandPalette))
+                    } label: {
+                        Label("命令面板", systemImage: "command")
+                    }
+                }
+                if extraActions.contains(.workspaceFiles) {
+                    Button {
+                        HCHaptics.selection()
+                        perform(.toolbar(.workspaceFiles))
+                    } label: {
+                        Label("浏览工作区文件", systemImage: "folder")
+                    }
+                }
+                Button {
+                    HCHaptics.selection()
+                    perform(.toolbar(.newWorkspace))
+                } label: {
+                    Label("新建工作区…", systemImage: "folder.badge.plus")
+                }
+                .accessibilityIdentifier("chat-list-scope-new-workspace")
+
+                Button {
+                    HCHaptics.selection()
+                    onOpenManager()
+                } label: {
+                    Label("管理与排序工作区…", systemImage: "slider.horizontal.3")
+                }
+                .accessibilityIdentifier("chat-list-scope-manage")
+            }
         } label: {
             label(attention)
         }
+        .menuIndicator(.hidden)
+        .menuOrder(.fixed)
         .accessibilityLabel("切换工作区，当前\(title)\(attention ? "，其他工作区有待处理、未读或运行中的会话" : "")")
         .accessibilityIdentifier("chat-list-scope-menu")
-        .hcLockedPopoverOrSheet(
-            isPresented: $showWorkspaceScopeSwitcher,
-            prefersPopover: usePopover,
-            popoverWidth: HCWorkspaceScopePopoverMetrics.width,
-            popoverHeight: HCWorkspaceScopePopoverMetrics.height,
-            popoverBackground: palette.groupedBackground
-        ) {
-            switcher
+    }
+}
+
+/// Hosts the full search / drag-to-reorder / archive workspace manager either pushed inside the
+/// sidebar column's `NavigationStack` (100% flush inside the 300pt floating glass drawer) or as a
+/// clean native sheet when no sidebar navigation stack wraps the trigger.
+struct WorkspaceScopeManagerModifier: ViewModifier {
+    @Binding var isPresented: Bool
+    let presentation: HCWorkspaceScopeManagerPresentation
+    let store: AppStore
+    let scene: SceneSession
+    let feed: SessionFeedModel
+    let scope: SessionFeed.Scope?
+    let extraActions: [HCConversationListToolbarLayout.Action]
+    let perform: (WorkspaceScopeAction) -> Void
+    @State private var pending: WorkspaceScopeAction?
+
+    func body(content: Content) -> some View {
+        switch presentation {
+        case .navigationPush:
+            content.navigationDestination(isPresented: $isPresented) {
+                managerView(embeddedInNavigationStack: true)
+            }
+        case .sheet:
+            content.background {
+                Color.clear
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .sheet(isPresented: $isPresented) {
+                        managerView(embeddedInNavigationStack: false)
+                            #if canImport(UIKit)
+                            .hcMediumOrLargeSheetDetents()
+                            .presentationDragIndicator(.visible)
+                            #else
+                            .hcAdaptiveSheetFrame(minWidth: 360, idealWidth: 400, minHeight: 460, idealHeight: 560)
+                            #endif
+                    }
+            }
         }
     }
 
-    private var switcher: some View {
+    @ViewBuilder
+    private func managerView(embeddedInNavigationStack: Bool) -> some View {
         WorkspaceScopeSwitcherView(
-            store: store, account: scene.accountSession, feed: feed, scope: scope, extraActions: extraActions,
+            store: store,
+            account: scene.accountSession,
+            feed: feed,
+            scope: scope,
+            extraActions: extraActions,
             sidebar: WorkspaceSidebarProjection(
                 store: store, account: scene.accountSession, mode: .all, query: "", manualOpen: false
-            )
+            ),
+            embeddedInNavigationStack: embeddedInNavigationStack
         ) { action in
             HCHaptics.selection()
             pending = action
-            showWorkspaceScopeSwitcher = false
+            isPresented = false
         }
         .onDisappear {
-            // Let UIKit finish dismissing this presenter before asking for another sheet.
-            guard let action = pending else { return }
+            guard !isPresented, let action = pending else { return }
             pending = nil
             perform(action)
         }
@@ -116,16 +293,43 @@ struct WorkspaceScopeSwitcherView: View {
     let extraActions: [HCConversationListToolbarLayout.Action]
     // Keep the live session scan outside the local search field's invalidation scope.
     let sidebar: WorkspaceSidebarProjection
+    var embeddedInNavigationStack: Bool = false
     let choose: (WorkspaceScopeAction) -> Void
 
     var body: some View {
-        NavigationStack {
-            scopeContent
-                .navigationTitle("切换工作区")
-                #if canImport(UIKit)
-                .navigationBarTitleDisplayMode(.inline)
-                #endif
-                .toolbar {
+        Group {
+            if embeddedInNavigationStack {
+                configuredScopeContent
+                    #if canImport(UIKit)
+                    .toolbarVisibility(.visible, for: .navigationBar)
+                    .containerBackground(Color.clear, for: .navigation)
+                    #endif
+            } else {
+                NavigationStack {
+                    configuredScopeContent
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat-list-scope-switcher")
+    }
+
+    private var configuredScopeContent: some View {
+        scopeContent
+            .navigationTitle(embeddedInNavigationStack ? "管理工作区" : "切换工作区")
+            #if canImport(UIKit)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                if embeddedInNavigationStack {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("新建工作区", systemImage: "folder.badge.plus") {
+                            choose(.toolbar(.newWorkspace))
+                        }
+                        .labelStyle(.iconOnly)
+                        .accessibilityIdentifier("chat-list-scope-new-workspace")
+                    }
+                } else {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("新建工作区", systemImage: "folder.badge.plus") {
                             choose(.toolbar(.newWorkspace))
@@ -141,8 +345,7 @@ struct WorkspaceScopeSwitcherView: View {
                         dismiss()
                     }
                 }
-        }
-        .accessibilityIdentifier("chat-list-scope-switcher")
+            }
     }
 
     @ViewBuilder
@@ -321,7 +524,7 @@ struct WorkspaceScopeSwitcherView: View {
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.interactively)
         .hcSoftScrollEdge()
-        .background(palette.groupedBackground)
+        .background(embeddedInNavigationStack ? Color.clear : palette.groupedBackground)
         .onChange(of: customOrderAccountKey, initial: true) { _, newKey in
             savedOrder = customOrderStore.loadOrder()
             loadedOrderAccountKey = newKey

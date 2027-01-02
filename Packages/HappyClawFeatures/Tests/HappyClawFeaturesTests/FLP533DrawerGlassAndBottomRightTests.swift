@@ -411,13 +411,60 @@ struct FLP533DrawerGlassAndBottomRightTests {
         #expect(HCDuoOuterLayoutPolicy.usesFullHeightSheet(hasVerticalToolbar: false, isCompactHeight: false) == false)
         #expect(HCDuoOuterLayoutPolicy.usesFullHeightSheet(hasVerticalToolbar: false, isCompactHeight: true) == true)
 
-        // Top-anchored WorkspaceScopeTrigger stays a downward `.popover(arrowEdge: .top)` on Duo
-        // unfolded landscape (`669pt`), Duo outer (`678pt`), and iPhone portrait, falling back to
-        // a sheet only on compact-height landscape phones.
+        // WorkspaceScopeTrigger uses a native downward SwiftUI `Menu` (zero protruding popover)
+        // and pushes the full search/reorder/archive manager inside the sidebar's NavigationStack
+        // on UIKit regular columns, falling back to a native sheet when no sidebar stack exists.
+        #expect(
+            HCWorkspaceScopeMenuPolicy.managerPresentation(
+                isSidebarColumn: true,
+                supportsSidebarNavigationPush: true
+            ) == .navigationPush
+        )
+        #expect(
+            HCWorkspaceScopeMenuPolicy.managerPresentation(
+                isSidebarColumn: false,
+                supportsSidebarNavigationPush: true
+            ) == .sheet
+        )
+        #expect(
+            HCWorkspaceScopeMenuPolicy.managerPresentation(
+                isSidebarColumn: true,
+                supportsSidebarNavigationPush: false
+            ) == .sheet
+        )
+        let activeWs = WorkspaceGroup(jid: "web:active", name: "Active", folder: "active", isHome: true)
+        let archivedWs = WorkspaceGroup(jid: "web:archived", name: "Archived", folder: "archived")
+        let candidates: [String: HCWorkspaceAttentionCandidate] = [
+            activeWs.jid: HCWorkspaceAttentionCandidate(workspace: activeWs, waitingCount: 1, isArchived: false),
+            archivedWs.jid: HCWorkspaceAttentionCandidate(workspace: archivedWs, isArchived: true),
+        ]
+        #expect(
+            HCWorkspaceScopeMenuPolicy.visibleActiveWorkspaces(
+                orderedWorkspaces: [activeWs, archivedWs],
+                candidates: candidates,
+                selectedWorkspaceJid: nil
+            ).map(\.jid) == ["web:active"]
+        )
+        #expect(
+            HCWorkspaceScopeMenuPolicy.visibleActiveWorkspaces(
+                orderedWorkspaces: [activeWs, archivedWs],
+                candidates: candidates,
+                selectedWorkspaceJid: archivedWs.jid
+            ).map(\.jid) == ["web:active", "web:archived"]
+        )
+        #expect(HCWorkspaceScopeMenuPolicy.menuSubtitle(count: 3, signal: nil) == "3 个对话")
+        #expect(HCWorkspaceScopeMenuPolicy.menuSubtitle(count: 2, signal: .waiting) == "2 个对话 · 待处理")
+        #expect(
+            HCWorkspaceScopeMenuPolicy.menuSymbolName(workspace: activeWs, selected: true, signal: .waiting) == "checkmark"
+        )
+        #expect(
+            HCWorkspaceScopeMenuPolicy.menuSymbolName(workspace: activeWs, selected: false, signal: .waiting) == "exclamationmark.circle"
+        )
+        #expect(
+            HCWorkspaceScopeMenuPolicy.menuSymbolName(workspace: activeWs, selected: false, signal: nil) == "sparkles"
+        )
         #expect(HCAdaptivePresentationLock.effectivePrefersPopover(prefersPopover: true, isCompactHeight: false, hasVerticalToolbar: true) == true)
-        #expect(HCAdaptivePresentationLock.effectivePrefersPopover(prefersPopover: true, isCompactHeight: false, hasVerticalToolbar: false) == true)
         #expect(HCAdaptivePresentationLock.effectivePrefersPopover(prefersPopover: true, isCompactHeight: true, hasVerticalToolbar: false) == false)
-        #expect(HCWorkspaceScopePopoverMetrics.height <= 440)
 
         // Sidebar section header Gestalt proximity & semantic differentiation (FLP-533).
         #expect(HCSidebarSectionHeaderStylePolicy.topSpacing(isFirst: true) == 6)

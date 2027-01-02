@@ -42,21 +42,75 @@ extension SessionsListContentView {
     /// `ToolbarContentBuilder.buildLimitedAvailability` link failures (see `ChatTraceStyle.swift`).
     @ViewBuilder
     func applyingConversationListToolbar<V: View>(to view: V) -> some View {
+        let managed = applyingWorkspaceScopeManager(to: view)
         #if compiler(>=6.4)
         if #available(iOS 27.0, macOS 27.0, *) {
-            view.toolbar { conversationListToolbar27 }
+            managed.toolbar { conversationListToolbar27 }
         } else if #available(iOS 26.0, macOS 26.0, *) {
-            view.toolbar { conversationListToolbar26 }
+            managed.toolbar { conversationListToolbar26 }
         } else {
-            view.toolbar { conversationListToolbar }
+            managed.toolbar { conversationListToolbar }
         }
         #else
         if #available(iOS 26.0, macOS 26.0, *) {
-            view.toolbar { conversationListToolbar26 }
+            managed.toolbar { conversationListToolbar26 }
         } else {
-            view.toolbar { conversationListToolbar }
+            managed.toolbar { conversationListToolbar }
         }
         #endif
+    }
+
+    private var workspaceScopeExtraActions: [HCConversationListToolbarLayout.Action] {
+        showsTopBarAvatarAndMoreMenu ? [] : toolbarLayout.overflowActions.filter {
+            $0 != .layoutToggle && $0 != .inbox && ($0 != .workspaceFiles || activeTargetWorkspaceForNewSession != nil)
+        }
+    }
+
+    private func performWorkspaceScopeAction(_ action: WorkspaceScopeAction) {
+        switch action {
+        case .select(let selection):
+            showWorkspaceDirectoryMode = false
+            feedModel.setScope(selection)
+        case .icon(let workspace): workspaceForIconPicker = workspace
+        case .session(let jid): scene.newSessionWorkspaceJid = jid
+        case .toolbar(let item):
+            switch item {
+            case .layoutToggle: setWorkspaceDirectoryMode(!showWorkspaceDirectoryMode)
+            case .newWorkspace: scene.showCreateWorkspace = true
+            case .workspaceFiles: workspaceForFiles = activeTargetWorkspaceForNewSession
+            case .commandPalette:
+                scene.commandPaletteSearchOnly = false
+                scene.commandPalettePresented = true
+            case .inbox: scene.openInbox()
+            case .newSession: scene.newSessionWorkspaceJid = activeTargetWorkspaceForNewSession?.jid
+            }
+        }
+    }
+
+    private func applyingWorkspaceScopeManager<V: View>(to view: V) -> some View {
+        @Bindable var bindableUIState = uiState
+        let scope: SessionFeed.Scope? = showWorkspaceDirectoryMode ? nil : feedModel.scope
+        #if canImport(UIKit)
+        let supportsPush = true
+        #else
+        let supportsPush = false
+        #endif
+        let presentation = HCWorkspaceScopeMenuPolicy.managerPresentation(
+            isSidebarColumn: isSidebarColumn,
+            supportsSidebarNavigationPush: supportsPush
+        )
+        return view.modifier(
+            WorkspaceScopeManagerModifier(
+                isPresented: $bindableUIState.showWorkspaceScopeManager,
+                presentation: presentation,
+                store: store,
+                scene: scene,
+                feed: feedModel,
+                scope: scope,
+                extraActions: workspaceScopeExtraActions,
+                perform: performWorkspaceScopeAction
+            )
+        )
     }
 
     #if compiler(>=6.4)
@@ -265,26 +319,8 @@ extension SessionsListContentView {
             extraActions: showsTopBarAvatarAndMoreMenu ? [] : layout.overflowActions.filter {
                 $0 != .layoutToggle && $0 != .inbox && ($0 != .workspaceFiles || activeTargetWorkspaceForNewSession != nil)
             },
-            perform: { action in
-                switch action {
-                case .select(let selection):
-                    showWorkspaceDirectoryMode = false
-                    feedModel.setScope(selection)
-                case .icon(let workspace): workspaceForIconPicker = workspace
-                case .session(let jid): scene.newSessionWorkspaceJid = jid
-                case .toolbar(let item):
-                    switch item {
-                    case .layoutToggle: setWorkspaceDirectoryMode(!showWorkspaceDirectoryMode)
-                    case .newWorkspace: scene.showCreateWorkspace = true
-                    case .workspaceFiles: workspaceForFiles = activeTargetWorkspaceForNewSession
-                    case .commandPalette:
-                        scene.commandPaletteSearchOnly = false
-                        scene.commandPalettePresented = true
-                    case .inbox: scene.openInbox()
-                    case .newSession: scene.newSessionWorkspaceJid = activeTargetWorkspaceForNewSession?.jid
-                    }
-                }
-            }
+            onOpenManager: { uiState.showWorkspaceScopeManager = true },
+            perform: performWorkspaceScopeAction
         ) { hasAttention in
             switch style {
             case .bar:
