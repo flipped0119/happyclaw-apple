@@ -420,14 +420,20 @@ struct FLP533DrawerGlassAndBottomRightTests {
         #expect(HCDuoOuterLayoutPolicy.usesFullHeightSheet(hasVerticalToolbar: false, isCompactHeight: false) == false)
         #expect(HCDuoOuterLayoutPolicy.usesFullHeightSheet(hasVerticalToolbar: false, isCompactHeight: true) == true)
 
-        // WorkspaceScopeTrigger uses a native downward SwiftUI `Menu` (zero protruding popover)
-        // and pushes the full search/reorder/archive manager inside the sidebar's NavigationStack
-        // on UIKit regular columns, falling back to a native sheet when no sidebar stack exists.
+        // FLP-533 / FLP-544: UIKit regular floating sidebar pushes the single-layer translucent
+        // workspace switcher directly inside the drawer's NavigationStack (zero stacked Menu glass),
+        // while compact top bar and macOS standalone sidebar retain native Menu + sheet manager.
         #expect(
             HCWorkspaceScopeMenuPolicy.managerPresentation(
                 isSidebarColumn: true,
                 supportsSidebarNavigationPush: true
             ) == .navigationPush
+        )
+        #expect(
+            HCWorkspaceScopeMenuPolicy.triggerInteraction(
+                isSidebarColumn: true,
+                supportsSidebarNavigationPush: true
+            ) == .directNavigationPush
         )
         #expect(
             HCWorkspaceScopeMenuPolicy.managerPresentation(
@@ -436,10 +442,22 @@ struct FLP533DrawerGlassAndBottomRightTests {
             ) == .sheet
         )
         #expect(
+            HCWorkspaceScopeMenuPolicy.triggerInteraction(
+                isSidebarColumn: false,
+                supportsSidebarNavigationPush: true
+            ) == .menu
+        )
+        #expect(
             HCWorkspaceScopeMenuPolicy.managerPresentation(
                 isSidebarColumn: true,
                 supportsSidebarNavigationPush: false
             ) == .sheet
+        )
+        #expect(
+            HCWorkspaceScopeMenuPolicy.triggerInteraction(
+                isSidebarColumn: true,
+                supportsSidebarNavigationPush: false
+            ) == .menu
         )
         let activeWs = WorkspaceGroup(jid: "web:active", name: "Active", folder: "active", isHome: true)
         let archivedWs = WorkspaceGroup(jid: "web:archived", name: "Archived", folder: "archived")

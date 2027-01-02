@@ -87,17 +87,20 @@ extension SessionsListContentView {
         }
     }
 
+    private var supportsSidebarNavigationPush: Bool {
+        #if canImport(UIKit)
+        true
+        #else
+        false
+        #endif
+    }
+
     private func applyingWorkspaceScopeManager<V: View>(to view: V) -> some View {
         @Bindable var bindableUIState = uiState
         let scope: SessionFeed.Scope? = showWorkspaceDirectoryMode ? nil : feedModel.scope
-        #if canImport(UIKit)
-        let supportsPush = true
-        #else
-        let supportsPush = false
-        #endif
         let presentation = HCWorkspaceScopeMenuPolicy.managerPresentation(
             isSidebarColumn: isSidebarColumn,
-            supportsSidebarNavigationPush: supportsPush
+            supportsSidebarNavigationPush: supportsSidebarNavigationPush
         )
         return view.modifier(
             WorkspaceScopeManagerModifier(
@@ -314,8 +317,14 @@ extension SessionsListContentView {
     func scopeTitleMenu(_ layout: HCConversationListToolbarLayout, style: ScopeTitleStyle) -> some View {
         let title = showWorkspaceDirectoryMode ? "工作区" : feedModel.scopeTitle
         let scope: SessionFeed.Scope? = showWorkspaceDirectoryMode ? nil : feedModel.scope
+        let interaction = HCWorkspaceScopeMenuPolicy.triggerInteraction(
+            isSidebarColumn: isSidebarColumn,
+            supportsSidebarNavigationPush: supportsSidebarNavigationPush
+        )
+        let disclosureSymbol = HCWorkspaceScopeMenuPolicy.triggerDisclosureSymbolName(interaction: interaction)
         return WorkspaceScopeTrigger(
             store: store, scene: scene, feed: feedModel, scope: scope, sidebar: isSidebarColumn,
+            supportsSidebarNavigationPush: supportsSidebarNavigationPush,
             extraActions: showsTopBarAvatarAndMoreMenu ? [] : layout.overflowActions.filter {
                 $0 != .layoutToggle && $0 != .inbox && ($0 != .workspaceFiles || activeTargetWorkspaceForNewSession != nil)
             },
@@ -342,7 +351,7 @@ extension SessionsListContentView {
                     if hasAttention {
                         Circle().fill(palette.accent).frame(width: 6, height: 6).fixedSize()
                     }
-                    Image(systemName: "chevron.down")
+                    Image(systemName: disclosureSymbol)
                         .hcFont(.caption, weight: .semibold)
                         .foregroundStyle(palette.textSecondary)
                 }
@@ -358,7 +367,7 @@ extension SessionsListContentView {
                     if hasAttention {
                         Circle().fill(palette.accent).frame(width: 6, height: 6).fixedSize()
                     }
-                    Image(systemName: "chevron.down")
+                    Image(systemName: disclosureSymbol)
                         .hcFont(.micro, weight: .semibold)
                         .foregroundStyle(palette.textMuted)
                         .fixedSize()
@@ -376,7 +385,7 @@ extension SessionsListContentView {
                     if hasAttention {
                         Circle().fill(palette.warning.opacity(0.85)).frame(width: 5.5, height: 5.5).fixedSize()
                     }
-                    Image(systemName: "chevron.down")
+                    Image(systemName: disclosureSymbol)
                         .hcFont(.micro, weight: .semibold)
                         .foregroundStyle(palette.textMuted)
                         .fixedSize()
