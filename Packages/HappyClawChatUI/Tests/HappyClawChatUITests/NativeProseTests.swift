@@ -498,5 +498,24 @@ struct HCNativeProseTextTests {
         #expect(deleteAction.attributes.contains(.destructive))
         #expect(deleteAction.attributes.contains(.disabled))
     }
+
+    @Test func inlineCodeUnifiedLayoutAlignsPillsAcrossMultilineCJKIdentifiersWithoutLineSpacingBloat() {
+        let md = """
+        - 收据月报导出页 `ReceiptMonthlyPDFExportSheet` 按需分页生成并同步补齐 `#469`。
+        - 账单解析 `UtilityStructuredExtractor` 与 `PicksSyncDestinationPolicy` 修复 `#475` 与 `#477` 在多行中英混排下底块漂移。
+        """
+        let blocks = MarkdownReader.parse(md, cacheResult: false)
+        let depths = MarkdownReader.listDepths(md)
+        let text = HCNativeProseText.build(blocks, listDepths: depths, style: style, cacheResult: false)
+        let width: CGFloat = 340
+        let layout = HCNativeInlineCodeLayout(text: text, width: width)
+        #expect(HCNativeProseLayout.measure(text, width: width) == layout.height)
+        #expect(layout.spanMetrics.count >= 5)
+        for metric in layout.spanMetrics {
+            #expect(abs(metric.pillRect.midY - metric.glyphBounds.midY) <= 1.0)
+            #expect(metric.pillRect.height <= metric.fontLineHeight + 4.0)
+            #expect(metric.pillRect.maxY <= layout.height)
+        }
+    }
 }
 #endif

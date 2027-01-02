@@ -238,6 +238,7 @@ public struct HCNativeTableLayout {
 
     public let identity = UUID()
     public let cells: [[NSAttributedString]] // row 0 is the header when `hasHeader` is true
+    public let cellInlineCodeLayouts: [[HCNativeInlineCodeLayout?]]
     public let hasHeader: Bool
     public let alignments: [MarkdownTableAlignment]
     public let cellHasLinks: [[Bool]]
@@ -307,11 +308,17 @@ public struct HCNativeTableLayout {
         var naturalWidths = Array(repeating: Self.minimumColumnWidth, count: columns)
         for row in cells {
             for (column, text) in row.enumerated() where column < columns {
-                let natural = text.boundingRect(
-                    with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
-                    options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil
-                ).size
-                let ideal = ceil(natural.width) + Self.padding * 2
+                let naturalWidth: CGFloat
+                if HCNativeInlineCodeBackgroundRenderer.containsInlineCode(in: text) {
+                    naturalWidth = HCNativeInlineCodeLayout.measureNaturalSize(of: text).width
+                } else {
+                    let natural = text.boundingRect(
+                        with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
+                        options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil
+                    ).size
+                    naturalWidth = ceil(natural.width)
+                }
+                let ideal = naturalWidth + Self.padding * 2
                 naturalWidths[column] = max(naturalWidths[column], ideal)
             }
         }
@@ -323,19 +330,31 @@ public struct HCNativeTableLayout {
             fallbackMaximumWidth: Self.maximumColumnWidth
         )
         var heights: [CGFloat] = []
+        var cellInlineCodeLayouts: [[HCNativeInlineCodeLayout?]] = []
         for row in cells {
             var height: CGFloat = ceil(font.lineHeight)
+            var rowLayouts: [HCNativeInlineCodeLayout?] = []
+            rowLayouts.reserveCapacity(row.count)
             for (column, text) in row.enumerated() where column < columns {
                 let textWidth = max(20, widths[column] - Self.padding * 2)
-                let wrapped = text.boundingRect(
-                    with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
-                    options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil
-                ).size
-                height = max(height, ceil(wrapped.height))
+                if HCNativeInlineCodeBackgroundRenderer.containsInlineCode(in: text) {
+                    let inlineLayout = HCNativeInlineCodeLayout(text: text, width: textWidth)
+                    height = max(height, inlineLayout.height)
+                    rowLayouts.append(inlineLayout)
+                } else {
+                    let wrapped = text.boundingRect(
+                        with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
+                        options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil
+                    ).size
+                    height = max(height, ceil(wrapped.height))
+                    rowLayouts.append(nil)
+                }
             }
             heights.append(height + Self.padding * 2)
+            cellInlineCodeLayouts.append(rowLayouts)
         }
         self.cells = cells
+        self.cellInlineCodeLayouts = cellInlineCodeLayouts
         self.hasHeader = hasHeader
         self.alignments = resolvedAlignments
         self.cellHasLinks = cellHasLinks
@@ -574,14 +593,14 @@ public final class HCNativeTableUIView: UIView, UIGestureRecognizerDelegate, UIC
                     let cellText = row[column]
                     let frame = CGRect(x: x + HCNativeTableLayout.padding, y: y + HCNativeTableLayout.padding,
                                        width: columnWidth - HCNativeTableLayout.padding * 2, height: height - HCNativeTableLayout.padding * 2)
-                    if let ctx, HCNativeInlineCodeBackgroundRenderer.containsInlineCode(in: cellText) {
-                        let pills = HCNativeInlineCodeBackgroundRenderer.pillRects(in: cellText, width: frame.width)
-                        ctx.saveGState()
-                        ctx.translateBy(x: frame.minX, y: frame.minY)
-                        HCNativeInlineCodeBackgroundRenderer.draw(pills, in: ctx)
-                        ctx.restoreGState()
+                    if let ctx,
+                       index < layout.cellInlineCodeLayouts.count,
+                       column < layout.cellInlineCodeLayouts[index].count,
+                       let inlineLayout = layout.cellInlineCodeLayouts[index][column] {
+                        inlineLayout.draw(in: ctx, at: frame.origin)
+                    } else {
+                        cellText.draw(with: frame, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
                     }
-                    cellText.draw(with: frame, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
                 }
                 x += columnWidth
             }

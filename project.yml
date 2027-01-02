@@ -114,6 +114,7 @@ targets:
       - package: HappyClawDesignSystem
         products:
           - HappyClawDesignTokens
+          - HappyClawDesignSystem
       - package: HappyClawSession
       - package: HappyClawFeatureSupport
       - package: HappyClawChatUI
