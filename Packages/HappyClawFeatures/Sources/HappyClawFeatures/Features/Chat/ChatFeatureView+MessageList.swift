@@ -23,20 +23,44 @@ extension ChatFeatureView {
         ChatOpeningPhase.resolve(isLoading: isActiveSessionLoading, hasMessages: !scene.activeMessages.isEmpty)
     }
 
-    var chatContentVStack: some View {
+    private func updateTabletopGeometry(windowSize: CGSize? = nil, containerSize: CGSize? = nil) {
+        if let containerSize, containerSize.width > 0, containerSize.height > 0 {
+            lastMeasuredContainerSize = containerSize
+        }
+        #if canImport(UIKit)
+        let resolvedWindowSize = windowSize ?? (windowBox.window ?? (scene.hostWindow as? UIWindow))?.bounds.size
+        #else
+        let resolvedWindowSize = windowSize
+        #endif
+        let next = ChatTabletopGeometrySnapshot.resolve(
+            windowSize: resolvedWindowSize,
+            fallbackContainerSize: lastMeasuredContainerSize,
+            previous: tabletopGeometry
+        )
+        if tabletopGeometry != next {
+            tabletopGeometry = next
+        }
+    }
+
+    @ViewBuilder
+    private var chatTopBanners: some View {
+        // Leaf banners isolate global `usageLimitWaits` and `runnerStates` dictionaries so
+        // background session start/finish never invalidates the active chat list or composer.
+        ChatUsageLimitWaitBanner()
+        ChatActiveRunnerBanner(showsLiveTurn: showsLiveTurn)
+        // Reads the live reducer (todos); a leaf of its own keeps that per-token dependency
+        // out of this page's body, and `.id` isolates manual collapse state per session.
+        ChatActiveTodosStrip(isKeyboardActive: isKeyboardActive)
+            .id(scene.activeSessionKey)
+        if isSearchBarVisible {
+            inChatSearchBar()
+                .transition(.move(edge: .top).combined(with: .opacity))
+        }
+    }
+
+    private var standardChatContentVStack: some View {
         VStack(spacing: 0) {
-            // Leaf banners isolate global `usageLimitWaits` and `runnerStates` dictionaries so
-            // background session start/finish never invalidates the active chat list or composer.
-            ChatUsageLimitWaitBanner()
-            ChatActiveRunnerBanner(showsLiveTurn: showsLiveTurn)
-            // Reads the live reducer (todos); a leaf of its own keeps that per-token dependency
-            // out of this page's body, and `.id` isolates manual collapse state per session.
-            ChatActiveTodosStrip(isKeyboardActive: isKeyboardActive)
-                .id(scene.activeSessionKey)
-            if isSearchBarVisible {
-                inChatSearchBar()
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            }
+            chatTopBanners
 
             // One scroll surface per session, opening phase and engine; the SwiftUI adapter's
             // token remounts it to recover a stranded LazyVStack (#44/#58/#136).
@@ -107,9 +131,137 @@ extension ChatFeatureView {
                 }
                 #endif
         }
+    }
+
+    private var tabletopPrimaryPane: some View {
+        VStack(spacing: 0) {
+            chatTopBanners
+
+            messageScrollSurface
+                .environment(\.hcWorkspaceLinkRoot, scene.selectedWorkspace?.customCwd)
+                .id(ChatOpeningPhase.surfaceIdentity(
+                    sessionKey: scene.activeSessionKey,
+                    surfaceToken: viewport.surfaceToken,
+                    phase: openingPhase,
+                    engine: surfaceEngine
+                ))
+                .overlay(alignment: .bottom) {
+                    ChatScrollBottomOverlays(
+                        scroll: scroll,
+                        showsLiveTurn: showsLiveTurn,
+                        horizontalPadding: horizontalPadding,
+                        hideJumpButton: false
+                    )
+                }
+                .coordinateSpace(.named(Self.surfaceChromeSpace))
+        }
         .background(palette.canvas.ignoresSafeArea())
-        .onGeometryChange(for: CGFloat.self) { Self.macOnlyHeight($0) } action: { chatColumnHeight = $0 }
+        .accessibilityIdentifier("chat-tabletop-primary-pane")
+    }
+
+    private var tabletopSecondaryDeck: some View {
+        #if canImport(UIKit)
+        ChatTabletopDeckView(
+            scene: scene,
+            scroll: scroll,
+            compactFloating: compactFloating,
+            showsLiveTurn: showsLiveTurn,
+            horizontalPadding: horizontalPadding,
+            composerHorizontalPadding: composerHorizontalPadding,
+            isKeyboardActive: isKeyboardActive,
+            isSoftwareKeyboardCoveringComposer: isSoftwareKeyboardCoveringComposer,
+            reduceMotion: reduceMotion,
+            dockInsetBridge: dockInsetBridge,
+            isComposerFocused: $isComposerFocused,
+            composerHeight: $composerHeight
+        )
+        #else
+        ChatTabletopDeckView(
+            scene: scene,
+            scroll: scroll,
+            compactFloating: compactFloating,
+            showsLiveTurn: showsLiveTurn,
+            horizontalPadding: horizontalPadding,
+            composerHorizontalPadding: composerHorizontalPadding,
+            isKeyboardActive: isKeyboardActive,
+            isSoftwareKeyboardCoveringComposer: isSoftwareKeyboardCoveringComposer,
+            reduceMotion: reduceMotion,
+            isComposerFocused: $isComposerFocused,
+            composerHeight: $composerHeight
+        )
+        #endif
+    }
+
+    var chatContentVStack: some View {
+        ChatTabletopAdaptiveSurface(
+            isTabletopActive: isTabletopPostureActive,
+            creaseInsets: tabletopGeometry.creaseInsets,
+            outerTopSafeAreaInset: tabletopOuterTopSafeArea,
+            outerBottomSafeAreaInset: tabletopOuterBottomSafeArea,
+            store: store,
+            scene: scene,
+            primaryTopPane: { AnyView(tabletopPrimaryPane) },
+            secondaryBottomDeck: { AnyView(tabletopSecondaryDeck) },
+            standardContent: { AnyView(standardChatContentVStack) }
+        )
+        .background(palette.canvas.ignoresSafeArea())
+        .onGeometryChange(for: ChatTabletopOuterGeometryMetrics.self) { proxy in
+            ChatTabletopOuterGeometryMetrics(
+                macHeight: Self.macOnlyHeight(proxy),
+                containerSize: proxy.size,
+                safeTop: proxy.safeAreaInsets.top,
+                safeBottom: proxy.safeAreaInsets.bottom
+            )
+        } action: { metrics in
+            if chatColumnHeight != metrics.macHeight {
+                chatColumnHeight = metrics.macHeight
+            }
+            updateTabletopGeometry(containerSize: metrics.containerSize)
+            if abs(tabletopOuterTopSafeArea - metrics.safeTop) > 0.5 {
+                tabletopOuterTopSafeArea = metrics.safeTop
+            }
+            if !isSoftwareKeyboardCoveringComposer,
+               abs(tabletopOuterBottomSafeArea - metrics.safeBottom) > 0.5 {
+                tabletopOuterBottomSafeArea = metrics.safeBottom
+            }
+        }
         .background { chatPageObserversHost }
+        .background { chatTabletopPostureObserver }
+    }
+
+    private var chatTabletopPostureObserver: some View {
+        #if canImport(UIKit)
+        ChatTabletopPostureObserver(
+            scene: scene,
+            compactFloating: compactFloating,
+            isRegularWidth: isRegularWidth,
+            hingeState: duoHingeState,
+            hasRowAction: rowAction != nil,
+            hasSidebarModal: shellTransientState?.hasActiveModal == true,
+            isComposerFocused: isComposerFocused,
+            isKeyboardActive: isKeyboardActive,
+            windowBox: windowBox,
+            dockInsetBridge: dockInsetBridge,
+            onWindowBoundsChanged: { size in
+                updateTabletopGeometry(windowSize: size)
+            },
+            geometrySnapshot: $tabletopGeometry,
+            committedTabletopPosture: $isTabletopPostureActive
+        )
+        #else
+        ChatTabletopPostureObserver(
+            scene: scene,
+            compactFloating: compactFloating,
+            isRegularWidth: isRegularWidth,
+            hingeState: duoHingeState,
+            hasRowAction: rowAction != nil,
+            hasSidebarModal: shellTransientState?.hasActiveModal == true,
+            isComposerFocused: isComposerFocused,
+            isKeyboardActive: isKeyboardActive,
+            geometrySnapshot: $tabletopGeometry,
+            committedTabletopPosture: $isTabletopPostureActive
+        )
+        #endif
     }
 
     private var chatPageObserversHost: some View {

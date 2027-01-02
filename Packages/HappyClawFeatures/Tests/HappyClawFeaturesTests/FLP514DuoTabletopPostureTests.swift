@@ -1,0 +1,520 @@
+import CoreGraphics
+import SwiftUI
+import Testing
+import HappyClawChatUI
+import HappyClawCore
+import HappyClawDesignSystem
+@testable import HappyClawFeatures
+#if canImport(UIKit)
+import UIKit
+#endif
+
+@Suite("FLP-514 Duo Tabletop Posture Host & Integration")
+struct FLP514DuoTabletopPostureTests {
+    @Test("Window geometry snapshot prefers window bounds over narrow detail columns to avoid landscape Book Posture conflict")
+    func geometrySnapshotPrefersWindowBoundsOverDetailColumn() {
+        // Inside landscape Book Posture / wide split view (951x669 window), the chat detail column
+        // itself can be portrait-shaped (475x669). Resolving against windowSize must stay landscape.
+        let landscapeDetailInBook = ChatTabletopGeometrySnapshot.resolve(
+            windowSize: CGSize(width: 951, height: 669),
+            fallbackContainerSize: CGSize(width: 475, height: 669)
+        )
+        #expect(landscapeDetailInBook.isMeasured)
+        #expect(!landscapeDetailInBook.isPortraitWindow)
+        #expect(
+            !ChatTabletopPostureSupport.resolveActivePosture(
+                supportsNativeSplit: true,
+                isRegularWidth: true,
+                geometry: landscapeDetailInBook,
+                hingeState: HCDuoHingeState(status: .partiallyOpen, angleRadians: .pi / 2),
+                hasActiveModal: false,
+                currentTabletopPosture: false,
+                forcedTabletopOverride: true
+            )
+        )
+
+        // Unfolded portrait Duo (669x951) activates standard 12pt crease insets.
+        let portraitDuo = ChatTabletopGeometrySnapshot.resolve(
+            windowSize: CGSize(width: 669, height: 951),
+            fallbackContainerSize: CGSize(width: 669, height: 951)
+        )
+        #expect(portraitDuo.isMeasured)
+        #expect(portraitDuo.isPortraitWindow)
+        #expect(!portraitDuo.usesCompactCreaseInset)
+        #expect(portraitDuo.creaseInsets == HCDuoTabletopCreaseInsets(primaryBottom: 12, secondaryTop: 12))
+
+        // Shorter portrait container (< 720pt) uses compact 8pt crease insets when falling back without window.
+        let compactPortrait = ChatTabletopGeometrySnapshot.resolve(
+            windowSize: nil,
+            fallbackContainerSize: CGSize(width: 600, height: 680)
+        )
+        #expect(compactPortrait.isMeasured)
+        #expect(compactPortrait.isPortraitWindow)
+        #expect(compactPortrait.usesCompactCreaseInset)
+        #expect(compactPortrait.creaseInsets == HCDuoTabletopCreaseInsets(primaryBottom: 8, secondaryTop: 8))
+
+        // Unmeasured / invalid dimensions fail closed.
+        let invalid = ChatTabletopGeometrySnapshot.resolve(
+            windowSize: CGSize(width: CGFloat.nan, height: 951),
+            fallbackContainerSize: .zero
+        )
+        #expect(invalid == .unmeasured)
+        #expect(invalid.creaseInsets == .zero)
+    }
+
+    @Test("Posture resolution gates on native iOS 27.1+ split support, modal protection, and regular portrait geometry")
+    func postureSupportGatesNativeCapabilityAndModals() {
+        let portrait = ChatTabletopGeometrySnapshot.resolve(
+            windowSize: CGSize(width: 669, height: 951),
+            fallbackContainerSize: CGSize(width: 669, height: 951)
+        )
+        let halfOpen = HCDuoHingeState(status: .partiallyOpen, angleRadians: .pi / 2)
+        let flat = HCDuoHingeState(status: .fullyOpen, angleRadians: .pi)
+
+        // iOS 26 / macOS (`supportsNativeSplit == false`) never activates Tabletop split.
+        #expect(
+            !ChatTabletopPostureSupport.resolveActivePosture(
+                supportsNativeSplit: false,
+                isRegularWidth: true,
+                geometry: portrait,
+                hingeState: halfOpen,
+                hasActiveModal: false,
+                currentTabletopPosture: false,
+                forcedTabletopOverride: true
+            )
+        )
+
+        // Native iOS 27.1+ activates on portrait unfolded half-open.
+        #expect(
+            ChatTabletopPostureSupport.resolveActivePosture(
+                supportsNativeSplit: true,
+                isRegularWidth: true,
+                geometry: portrait,
+                hingeState: halfOpen,
+                hasActiveModal: false,
+                currentTabletopPosture: false,
+                forcedTabletopOverride: false
+            )
+        )
+
+        // Active modal freezes transition both entering and exiting Tabletop Posture.
+        #expect(
+            !ChatTabletopPostureSupport.resolveActivePosture(
+                supportsNativeSplit: true,
+                isRegularWidth: true,
+                geometry: portrait,
+                hingeState: halfOpen,
+                hasActiveModal: true,
+                currentTabletopPosture: false,
+                forcedTabletopOverride: false
+            )
+        )
+        #expect(
+            ChatTabletopPostureSupport.resolveActivePosture(
+                supportsNativeSplit: true,
+                isRegularWidth: true,
+                geometry: portrait,
+                hingeState: flat,
+                hasActiveModal: true,
+                currentTabletopPosture: true,
+                forcedTabletopOverride: false
+            )
+        )
+    }
+
+    @Test("Safe area compensation prevents double-insetting and preserves crease clearance")
+    func safeAreaCompensationAvoidsDoubleInsetting() {
+        #expect(ChatTabletopSafeAreaCompensation.resolvedAdditionalInset(outerExpected: 98, uiKitActual: 0) == 98)
+        #expect(ChatTabletopSafeAreaCompensation.resolvedAdditionalInset(outerExpected: 98, uiKitActual: 98) == 0)
+        #expect(ChatTabletopSafeAreaCompensation.resolvedAdditionalInset(outerExpected: 98, uiKitActual: 54) == 44)
+        #expect(ChatTabletopSafeAreaCompensation.resolvedAdditionalInset(outerExpected: 21, uiKitActual: 34) == 0)
+        #expect(ChatTabletopSafeAreaCompensation.resolvedAdditionalInset(outerExpected: .nan, uiKitActual: 10) == 0)
+    }
+
+    @Test("Modal guard aggregates all chat, composer, scene, sidebar, and UIKit modal signals")
+    func modalGuardCoversAllSources() {
+        #expect(
+            !ChatTabletopModalGuard.hasActiveModal(
+                hasRowAction: false,
+                isComposerModalPresented: false,
+                hasSceneModal: false,
+                hasSidebarModal: false,
+                hasPresentedUIKitModal: false
+            )
+        )
+        #expect(
+            ChatTabletopModalGuard.hasActiveModal(
+                hasRowAction: true,
+                isComposerModalPresented: false,
+                hasSceneModal: false,
+                hasSidebarModal: false,
+                hasPresentedUIKitModal: false
+            )
+        )
+        #expect(
+            ChatTabletopModalGuard.hasActiveModal(
+                hasRowAction: false,
+                isComposerModalPresented: true,
+                hasSceneModal: false,
+                hasSidebarModal: false,
+                hasPresentedUIKitModal: false
+            )
+        )
+        #expect(
+            ChatTabletopModalGuard.hasActiveModal(
+                hasRowAction: false,
+                isComposerModalPresented: false,
+                hasSceneModal: true,
+                hasSidebarModal: false,
+                hasPresentedUIKitModal: false
+            )
+        )
+        #expect(
+            ChatTabletopModalGuard.hasActiveModal(
+                hasRowAction: false,
+                isComposerModalPresented: false,
+                hasSceneModal: false,
+                hasSidebarModal: true,
+                hasPresentedUIKitModal: false
+            )
+        )
+        #expect(
+            ChatTabletopModalGuard.hasActiveModal(
+                hasRowAction: false,
+                isComposerModalPresented: false,
+                hasSceneModal: false,
+                hasSidebarModal: false,
+                hasPresentedUIKitModal: true
+            )
+        )
+    }
+
+    @Test("Tabletop deck expands GlassChatComposer to card at rest while non-tabletop mobile keeps 48pt capsule")
+    @MainActor
+    func tabletopDeckExpandsComposerWhileStandardMobileStaysCapsule() {
+        let normalComposer = GlassChatComposer(
+            isComposerFocused: .constant(false),
+            isKeyboardActive: false,
+            isTabletopDeck: false
+        )
+        let tabletopComposer = GlassChatComposer(
+            isComposerFocused: .constant(false),
+            isKeyboardActive: false,
+            isTabletopDeck: true
+        )
+
+        #expect(tabletopComposer.keepsCardPresentationAtRest == true)
+        #expect(
+            HCComposerPresentation.resolve(
+                isDesktop: tabletopComposer.keepsCardPresentationAtRest,
+                focused: false,
+                hasDraft: false,
+                hasAttachments: false,
+                hasQueuedItems: false,
+                holdingCardAfterSend: false
+            ) == .card
+        )
+
+        let expectedNormalCardAtRest = HCComposerPresentation.keepsCardAtRest(isMac: HCPlatform.isMac)
+        #expect(normalComposer.keepsCardPresentationAtRest == expectedNormalCardAtRest)
+        #expect(
+            HCComposerPresentation.resolve(
+                isDesktop: normalComposer.keepsCardPresentationAtRest,
+                focused: false,
+                hasDraft: false,
+                hasAttachments: false,
+                hasQueuedItems: false,
+                holdingCardAfterSend: false
+            ) == (expectedNormalCardAtRest ? .card : .capsule)
+        )
+    }
+
+    @Test("Deferral probe preserves active text composition, IME, dictation, live modal state, and Book Posture mutual exclusion")
+    @MainActor
+    func deferralProbeHoldsSwapDuringTextInputIMEDictationAndLiveModalDismissal() {
+        let probe = ChatTabletopDeferralProbeBox()
+        let portrait = ChatTabletopGeometrySnapshot.resolve(
+            windowSize: CGSize(width: 669, height: 951),
+            fallbackContainerSize: CGSize(width: 669, height: 951)
+        )
+        let halfOpen = HCDuoHingeState(status: .partiallyOpen, angleRadians: .pi / 2)
+        let flat = HCDuoHingeState(status: .fullyOpen, angleRadians: .pi)
+
+        var uiKitModalPresented = false
+        var textInputOrIMEActive = false
+        var shellBookActive = false
+        var textProbeInvocations = 0
+        probe.supportsNativeSplit = true
+        probe.isRegularWidth = true
+        probe.geometry = portrait
+        probe.forcedTabletopOverride = false
+        probe.modalPresentationOverride = { uiKitModalPresented }
+        probe.textInputActiveOverride = {
+            textProbeInvocations += 1
+            return textInputOrIMEActive
+        }
+        probe.bookPostureActiveOverride = { shellBookActive }
+
+        // Steady state (desired == current) short-circuits without running window text-input traversal.
+        probe.hingeState = flat
+        #expect(!probe.resolvedNextPosture(currentTabletopPosture: false))
+        #expect(textProbeInvocations == 0)
+
+        // Active IME composition / text input defers entering Tabletop Posture.
+        probe.hingeState = halfOpen
+        textInputOrIMEActive = true
+        #expect(!probe.resolvedNextPosture(currentTabletopPosture: false))
+        #expect(textProbeInvocations == 1)
+
+        // Reconciles immediately once IME composition & text input end.
+        textInputOrIMEActive = false
+        #expect(probe.resolvedNextPosture(currentTabletopPosture: false))
+
+        // Active voice dictation defers exiting Tabletop Posture so dictation is never cancelled mid-turn.
+        probe.hingeState = flat
+        probe.isVoiceDictationActive = true
+        #expect(probe.resolvedNextPosture(currentTabletopPosture: true))
+        probe.isVoiceDictationActive = false
+        #expect(!probe.resolvedNextPosture(currentTabletopPosture: true))
+
+        // Focused composer defers swap until dismissed.
+        probe.hingeState = halfOpen
+        probe.isComposerFocused = true
+        #expect(!probe.resolvedNextPosture(currentTabletopPosture: false))
+        probe.isComposerFocused = false
+        #expect(probe.resolvedNextPosture(currentTabletopPosture: false))
+
+        // Live probe state: SwiftUI modal clears while UIKit sheet animation finishes, then UIKit dismisses.
+        probe.hingeState = flat
+        probe.hasRowAction = true
+        uiKitModalPresented = true
+        #expect(probe.resolvedNextPosture(currentTabletopPosture: true))
+        probe.hasRowAction = false
+        #expect(probe.resolvedNextPosture(currentTabletopPosture: true))
+        uiKitModalPresented = false
+        #expect(!probe.resolvedNextPosture(currentTabletopPosture: true))
+
+        // Active ancestor Book Posture strictly blocks Tabletop and marks pending reconciliation until Book exits.
+        probe.hingeState = halfOpen
+        shellBookActive = true
+        #expect(!probe.wantsTabletop)
+        #expect(probe.hasPendingBookExclusionReconcile)
+        #expect(!probe.resolvedNextPosture(currentTabletopPosture: false))
+        shellBookActive = false
+        #expect(probe.wantsTabletop)
+        #expect(!probe.hasPendingBookExclusionReconcile)
+        #expect(probe.resolvedNextPosture(currentTabletopPosture: false))
+
+        // Non-native platform (iOS 26 / macOS) never activates via production probe.
+        probe.supportsNativeSplit = false
+        #expect(!probe.wantsTabletop)
+        #expect(!probe.resolvedNextPosture(currentTabletopPosture: false))
+    }
+
+    @Test("Near-square hysteresis matches shell Book Posture and tracks window bounds changes even with portrait detail columns")
+    @MainActor
+    func nearSquareHysteresisAndWindowBoundsTrackingPreventConcurrentBookAndTabletop() {
+        let halfOpen = HCDuoHingeState(status: .partiallyOpen, angleRadians: .pi / 2)
+
+        // Start in square/landscape regular window (800x800) with narrow portrait detail column (475x800).
+        let square = ChatTabletopGeometrySnapshot.resolve(
+            windowSize: CGSize(width: 800, height: 800),
+            fallbackContainerSize: CGSize(width: 475, height: 800),
+            previous: nil
+        )
+        #expect(square.posture == .wideRegular)
+        #expect(!square.isPortraitWindow)
+
+        // Resize window to 800x801 (within 16pt near-square hysteresis where shell stays in Book Posture):
+        // Tabletop MUST stay wideRegular (matching shell) and NEVER activate alongside Book Posture.
+        let nearSquarePortrait = ChatTabletopGeometrySnapshot.resolve(
+            windowSize: CGSize(width: 800, height: 801),
+            fallbackContainerSize: CGSize(width: 475, height: 801),
+            previous: square
+        )
+        #expect(nearSquarePortrait.posture == .wideRegular)
+        #expect(!nearSquarePortrait.isPortraitWindow)
+
+        let probe = ChatTabletopDeferralProbeBox()
+        probe.supportsNativeSplit = true
+        probe.isRegularWidth = true
+        probe.hingeState = halfOpen
+        probe.geometry = nearSquarePortrait
+        #expect(!probe.wantsTabletop)
+        #expect(!probe.resolvedNextPosture(currentTabletopPosture: false))
+
+        // Once the window moves cleanly past the 16pt near-square deadband (800x830), even though the
+        // sidebar detail column stayed portrait throughout, window-bounds resolution flips to tallRegular.
+        let clearPortrait = ChatTabletopGeometrySnapshot.resolve(
+            windowSize: CGSize(width: 800, height: 830),
+            fallbackContainerSize: CGSize(width: 475, height: 830),
+            previous: nearSquarePortrait
+        )
+        #expect(clearPortrait.posture == .tallRegular)
+        #expect(clearPortrait.isPortraitWindow)
+        probe.geometry = clearPortrait
+        #expect(probe.wantsTabletop)
+        #expect(probe.resolvedNextPosture(currentTabletopPosture: false))
+    }
+
+    @Test("Tabletop deck policy compacts line limit under software keyboard and expands text height at rest")
+    func tabletopDeckPolicyCompactsLineLimitUnderKeyboardAndExpandsAtRest() {
+        #expect(
+            ChatTabletopDeckPolicy.composerLineLimit(
+                isTabletopDeck: true,
+                isKeyboardActive: true,
+                isSoftwareKeyboardVisible: true,
+                hasQueuedItems: false
+            ) == 1 ... 4
+        )
+        #expect(
+            ChatTabletopDeckPolicy.composerLineLimit(
+                isTabletopDeck: true,
+                isKeyboardActive: true,
+                isSoftwareKeyboardVisible: true,
+                hasQueuedItems: true
+            ) == 1 ... 3
+        )
+        #expect(
+            ChatTabletopDeckPolicy.composerLineLimit(
+                isTabletopDeck: true,
+                isKeyboardActive: false,
+                isSoftwareKeyboardVisible: false,
+                hasQueuedItems: false
+            ) == 1 ... 8
+        )
+        // Non-tabletop keeps existing HCComposerLayoutPolicy bounds untouched.
+        #expect(
+            ChatTabletopDeckPolicy.composerLineLimit(
+                isTabletopDeck: false,
+                isKeyboardActive: true,
+                isSoftwareKeyboardVisible: true,
+                hasQueuedItems: false
+            ) == HCComposerLayoutPolicy.composerLineLimit(isKeyboardActive: true, hasQueuedItems: false)
+        )
+        // Resting Tabletop deck gets spacious 64pt text area; keyboard-visible deck stays compact.
+        #expect(
+            ChatTabletopDeckPolicy.composerTextMinHeight(
+                isTabletopDeck: true,
+                isSoftwareKeyboardVisible: false,
+                baseMinHeight: 40
+            ) == ChatTabletopDeckPolicy.restingTextMinHeight
+        )
+        #expect(
+            ChatTabletopDeckPolicy.composerTextMinHeight(
+                isTabletopDeck: true,
+                isSoftwareKeyboardVisible: true,
+                baseMinHeight: 44
+            ) == 44
+        )
+        #expect(
+            ChatTabletopDeckPolicy.composerTextMinHeight(
+                isTabletopDeck: false,
+                isSoftwareKeyboardVisible: false,
+                baseMinHeight: 40
+            ) == 40
+        )
+    }
+
+    @Test("Outer geometry metrics detect exact 1pt portrait and 720pt crease boundary crossings")
+    func outerGeometryMetricsDetectsExactPortraitAndCreaseBoundaries() {
+        // Crossing from 670x671 (portrait) to 671x670 (landscape) inside the same 64pt bucket MUST differ.
+        let justPortrait = ChatTabletopOuterGeometryMetrics(
+            macHeight: 0,
+            containerSize: CGSize(width: 670, height: 671),
+            safeTop: 54,
+            safeBottom: 21
+        )
+        let justLandscape = ChatTabletopOuterGeometryMetrics(
+            macHeight: 0,
+            containerSize: CGSize(width: 671, height: 670),
+            safeTop: 54,
+            safeBottom: 21
+        )
+        #expect(justPortrait != justLandscape)
+        #expect(justPortrait.isContainerPortrait && !justLandscape.isContainerPortrait)
+
+        // Crossing 719pt -> 720pt crease height threshold inside the same 64pt bucket MUST differ.
+        let belowCreaseThreshold = ChatTabletopOuterGeometryMetrics(
+            macHeight: 0,
+            containerSize: CGSize(width: 600, height: 719),
+            safeTop: 54,
+            safeBottom: 21
+        )
+        let atCreaseThreshold = ChatTabletopOuterGeometryMetrics(
+            macHeight: 0,
+            containerSize: CGSize(width: 600, height: 720),
+            safeTop: 54,
+            safeBottom: 21
+        )
+        #expect(belowCreaseThreshold != atCreaseThreshold)
+        #expect(belowCreaseThreshold.isCompactCreaseHeight && !atCreaseThreshold.isCompactCreaseHeight)
+
+        // Sub-bucket jitter within the same posture and crease band stays equal to avoid redraw churn.
+        let steadyA = ChatTabletopOuterGeometryMetrics(
+            macHeight: 0,
+            containerSize: CGSize(width: 669, height: 951),
+            safeTop: 54,
+            safeBottom: 21
+        )
+        let steadyB = ChatTabletopOuterGeometryMetrics(
+            macHeight: 0,
+            containerSize: CGSize(width: 670, height: 950),
+            safeTop: 54,
+            safeBottom: 21
+        )
+        #expect(steadyA == steadyB)
+    }
+
+    #if canImport(UIKit)
+    @Test("Detaching floating dock bridge for Tabletop zeroes bottom overlap and restores it upon exit")
+    @MainActor
+    func floatingDockBridgeZeroesOverlapInTabletopAndRestoresOnExit() {
+        let bridge = ChatFeatureView.ChatFloatingDockInsetBridge()
+        var reportedOverlaps: [CGFloat] = []
+        bridge.onOverlapChangedForSwiftUI = { reportedOverlaps.append($0) }
+
+        bridge.updateListMaxY(951)
+        bridge.updateDockMinY(879)
+        #expect(bridge.currentOverlap == 72)
+
+        bridge.setDetachedForTabletop(true)
+        #expect(bridge.currentOverlap == 0)
+        #expect(reportedOverlaps.last == 0)
+
+        bridge.setDetachedForTabletop(false)
+        #expect(bridge.currentOverlap == 72)
+        #expect(reportedOverlaps.last == 72)
+    }
+
+    #if compiler(>=6.4)
+    @Test("ChatTabletopArrangementController configures vertical split axis, keyboard isolation, and crease insets")
+    @MainActor
+    func tabletopArrangementControllerConfiguresVerticalSplitAndInsets() {
+        guard #available(iOS 27.1, *) else { return }
+        let controller = ChatTabletopArrangementController(
+            primary: AnyView(Text("Messages")),
+            secondary: AnyView(Text("Composer"))
+        )
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 669, height: 951)
+        controller.applyInsets(
+            crease: HCDuoTabletopCreaseInsets(primaryBottom: 12, secondaryTop: 12),
+            outerTopSafeArea: 60,
+            outerBottomSafeArea: 21
+        )
+        controller.view.layoutIfNeeded()
+
+        #expect(controller.viewController(for: .primary) === controller.primaryHost)
+        #expect(controller.viewController(for: .secondary) === controller.secondaryHost)
+        #expect(controller.state(for: .primary)?.splitAxis == .vertical)
+        #expect(controller.primaryHost.safeAreaRegions == [.container])
+        #expect(controller.secondaryHost.safeAreaRegions == .all)
+        #expect(controller.primaryHost.additionalSafeAreaInsets.bottom == 12)
+        #expect(controller.secondaryHost.additionalSafeAreaInsets.top == 12)
+        #expect(controller.primaryHost.additionalSafeAreaInsets.top == 60)
+        #expect(controller.secondaryHost.additionalSafeAreaInsets.bottom == 21)
+    }
+    #endif
+    #endif
+}
