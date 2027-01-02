@@ -391,6 +391,7 @@ struct ChatTabletopPostureObserver: View {
     let dockInsetBridge: ChatFeatureView.ChatFloatingDockInsetBridge
     let onWindowBoundsChanged: (CGSize?) -> Void
     #endif
+    let onWillCommitPostureChange: () -> Void
     @Binding var geometrySnapshot: ChatTabletopGeometrySnapshot
     @Binding var committedTabletopPosture: Bool
     @State private var deferralProbe = ChatTabletopDeferralProbeBox()
@@ -487,6 +488,7 @@ struct ChatTabletopPostureObserver: View {
 
         let next = deferralProbe.resolvedNextPosture(currentTabletopPosture: committedTabletopPosture)
         if committedTabletopPosture != next {
+            onWillCommitPostureChange()
             committedTabletopPosture = next
         }
         if deferralProbe.wantsTabletop != committedTabletopPosture || deferralProbe.hasPendingBookExclusionReconcile {
@@ -507,6 +509,7 @@ struct ChatTabletopPostureObserver: View {
                 guard !Task.isCancelled else { return }
                 let resolved = probe.resolvedNextPosture(currentTabletopPosture: committedTabletopPosture)
                 if committedTabletopPosture != resolved {
+                    onWillCommitPostureChange()
                     committedTabletopPosture = resolved
                 }
                 if probe.wantsTabletop == committedTabletopPosture && !probe.hasPendingBookExclusionReconcile {

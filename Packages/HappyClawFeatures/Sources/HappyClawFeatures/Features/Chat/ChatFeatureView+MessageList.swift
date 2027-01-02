@@ -241,6 +241,12 @@ extension ChatFeatureView {
             onWindowBoundsChanged: { size in
                 updateTabletopGeometry(windowSize: size)
             },
+            onWillCommitPostureChange: {
+                ChatTabletopScrollPreserver.prepareForPostureSwap(
+                    scroll: scroll,
+                    activeSessionKey: scene.activeSessionKey
+                )
+            },
             geometrySnapshot: $tabletopGeometry,
             committedTabletopPosture: $isTabletopPostureActive
         )
@@ -254,6 +260,12 @@ extension ChatFeatureView {
             hasSidebarModal: shellTransientState?.hasActiveModal == true,
             isComposerFocused: isComposerFocused,
             isKeyboardActive: isKeyboardActive,
+            onWillCommitPostureChange: {
+                ChatTabletopScrollPreserver.prepareForPostureSwap(
+                    scroll: scroll,
+                    activeSessionKey: scene.activeSessionKey
+                )
+            },
             geometrySnapshot: $tabletopGeometry,
             committedTabletopPosture: $isTabletopPostureActive
         )
@@ -619,5 +631,19 @@ struct ChatHoistedTopBannersStrip: View {
             }
         }
         .background(palette.canvas)
+    }
+}
+
+/// Preserves live reading position (including mid-history search jumps) and unseen-message
+/// counters across Duo Tabletop container switches by capturing the current visible anchor and
+/// arming `ChatScrollController.pendingRecoveryRemount` before the posture subtree swaps (FLP-514).
+@MainActor
+enum ChatTabletopScrollPreserver {
+    static func prepareForPostureSwap(scroll: ChatScrollController, activeSessionKey: String?) {
+        guard activeSessionKey != nil else { return }
+        scroll.rememberCurrentAnchor()
+        if scroll.pendingRecoveryRemount == nil {
+            scroll.pendingRecoveryRemount = scroll.followLatch.isFollowing ? .bottom : .anchor
+        }
     }
 }

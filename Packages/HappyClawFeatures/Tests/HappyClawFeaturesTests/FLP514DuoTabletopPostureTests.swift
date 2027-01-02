@@ -641,6 +641,101 @@ struct FLP514DuoTabletopPostureTests {
         #expect(harnessState.lastTodoExpandedState == false)
     }
 
+    @Test("Scroll preserver retains live search-jump anchor and unseen count across Tabletop surface remount")
+    @MainActor
+    func scrollPreserverRetainsSearchJumpAnchorAndUnseenCountAcrossTabletopRemount() {
+        @MainActor
+        final class StubViewportAdapter: ChatListViewportAdapter {
+            var topVisibleMessageId: String?
+            var scrolledToMessageIds: [String] = []
+            var scrollToBottomCalls = 0
+            var distanceFromBottom: CGFloat? = 320
+            var measuredContentHeight: Int? = 2400
+            var viewportOverlapsContent: Bool? = true
+            var hasVisibleRows = true
+
+            func scrollToBottom(animated: Bool) { scrollToBottomCalls += 1 }
+            func scrollTo(_ messageId: String, anchor: ChatScrollAnchor, animated: Bool) {
+                scrolledToMessageIds.append(messageId)
+            }
+            func rebuildSurface() -> Bool { false }
+            func isOnScreen(_ messageId: String) -> Bool { topVisibleMessageId == messageId }
+            func isAnchorAligned(_ messageId: String) -> Bool { topVisibleMessageId == messageId }
+            func topVisibleId(in messages: [ChatMessage]) -> String? { topVisibleMessageId }
+            func resetMeasurements() {}
+        }
+
+        let sessionKey = "web:home#main"
+        let messages: [ChatMessage] = (1 ... 20).map { idx in
+            ChatMessage(
+                id: "msg-\(idx)",
+                chatJid: "web:home",
+                sender: "assistant",
+                senderName: "Assistant",
+                content: "Message \(idx)",
+                timestamp: "2027-01-01T00:00:\(String(format: "%02d", idx))Z",
+                isFromMe: true
+            )
+        }
+        var rememberedAnchors: [String: String] = [:]
+        let adapter = StubViewportAdapter()
+        let scroll = ChatScrollController()
+        scroll.attach(adapter)
+        scroll.environment = ChatScrollEnvironment(
+            messages: { messages },
+            activeSessionKey: { sessionKey },
+            hasTrailingNonMessageContent: { false },
+            isStreaming: { false },
+            initialPlacement: { key in
+                if let id = rememberedAnchors[key] {
+                    return .anchor(messageId: id)
+                }
+                return .bottom
+            },
+            rememberAnchor: { id, key in
+                if let id { rememberedAnchors[key] = id } else { rememberedAnchors.removeValue(forKey: key) }
+            },
+            messagesForSession: { _ in messages },
+            reduceMotion: { true }
+        )
+
+        // Initial mount lands on bottom; then user jumps to older search hit msg-12 and receives 3 new messages.
+        scroll.mount(sessionKey: sessionKey)
+        adapter.topVisibleMessageId = "msg-12"
+        scroll.perform(.searchJump(messageId: "msg-12"))
+        scroll.noteUnseenMessages(3)
+        #expect(!scroll.followLatch.isFollowing)
+        #expect(scroll.unseenCount == 3)
+        #expect(scroll.hasUnseenBottomContent)
+
+        // Nil session guard is a clean no-op.
+        ChatTabletopScrollPreserver.prepareForPostureSwap(scroll: scroll, activeSessionKey: nil)
+        #expect(scroll.pendingRecoveryRemount == nil)
+
+        // Prepare for Tabletop posture swap and simulate the remounted message surface calling mount.
+        adapter.scrolledToMessageIds.removeAll()
+        ChatTabletopScrollPreserver.prepareForPostureSwap(scroll: scroll, activeSessionKey: sessionKey)
+        #expect(rememberedAnchors[sessionKey] == "msg-12")
+        #expect(scroll.pendingRecoveryRemount == .anchor)
+
+        scroll.mount(sessionKey: sessionKey)
+        #expect(scroll.unseenCount == 3)
+        #expect(scroll.hasUnseenBottomContent)
+        #expect(!scroll.followLatch.isFollowing)
+        #expect(adapter.scrolledToMessageIds.contains("msg-12"))
+
+        // When following bottom, posture swap preserves bottom-follow intent and clears stale anchor.
+        scroll.perform(.followBottom)
+        adapter.scrollToBottomCalls = 0
+        ChatTabletopScrollPreserver.prepareForPostureSwap(scroll: scroll, activeSessionKey: sessionKey)
+        #expect(rememberedAnchors[sessionKey] == nil)
+        #expect(scroll.pendingRecoveryRemount == .bottom)
+
+        scroll.mount(sessionKey: sessionKey)
+        #expect(scroll.followLatch.isFollowing)
+        #expect(adapter.scrollToBottomCalls > 0)
+    }
+
     #if canImport(UIKit)
     @Test("Detaching floating dock bridge for Tabletop zeroes bottom overlap and restores it upon exit")
     @MainActor
