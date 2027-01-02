@@ -40,52 +40,6 @@ extension SessionFeedModel {
         return drawnIds
     }
 
-    /// Checks whether every newly appended automated row lands in an existing human-containing bucket
-    /// so incremental append stays 100% identical to full rebuild with `demoteAutomationOnlySections`.
-    func canAppendRowsIncrementally(
-        _ newRows: [SessionFeed.Row],
-        boundaries: SessionTimeDisplay.Boundaries
-    ) -> Bool {
-        guard !cachedHasAutomationOnlySection else { return false }
-        let existingHumanBuckets = Set(renderedSections.compactMap { section -> SessionFeedGrouping.Bucket? in
-            let hasHuman = section.entries.contains { entry in
-                if case let .row(state) = entry {
-                    return !state.isAutomationRun && !state.isSpawn && state.worker == nil
-                }
-                return false
-            }
-            return hasHuman ? section.bucket : nil
-        })
-        let pinnedSection = showsPinnedSection
-        var appendedHumanBuckets = Set<SessionFeedGrouping.Bucket>()
-        for row in newRows where !HCWorkspaceHumanActivityPolicy.isAutomatedOrPipeline(row.session) {
-            appendedHumanBuckets.insert(bucketForRow(row, pinnedSection: pinnedSection, boundaries: boundaries))
-        }
-        for row in newRows where HCWorkspaceHumanActivityPolicy.isAutomatedOrPipeline(row.session) {
-            let bucket = bucketForRow(row, pinnedSection: pinnedSection, boundaries: boundaries)
-            if !existingHumanBuckets.contains(bucket) && !appendedHumanBuckets.contains(bucket) {
-                return false
-            }
-        }
-        return true
-    }
-
-    static func containsAutomationOnlyTimeSection(_ sections: [SessionFeedGrouping.Section]) -> Bool {
-        sections.contains { section in
-            switch section.bucket {
-            case .today, .yesterday, .lastSevenDays, .earlier:
-                return !section.entries.contains { entry in
-                    if case let .row(row) = entry {
-                        return !HCWorkspaceHumanActivityPolicy.isAutomatedOrPipeline(row.session)
-                    }
-                    return false
-                }
-            case .needsYou, .pinned, .customGroup, .archived:
-                return false
-            }
-        }
-    }
-
     /// Appends newly revealed tail rows into the existing `renderedSections` without touching
     /// earlier sections or rebuilding earlier `SessionRowViewState` values.
     func appendRowsIncrementally(
@@ -95,13 +49,19 @@ extension SessionFeedModel {
         calendar: Calendar
     ) {
         let pinnedSection = showsPinnedSection
+        let demoteAutomated = statusFilter == .all && !isSearching
         let showTag = showsWorkspaceTag
         var sections = renderedSections
         var newAutomationByBucket: [SessionFeedGrouping.Bucket: [SessionFeed.Row]] = [:]
 
         for row in newRows {
             cachedRowById[row.id] = row
-            let bucket = bucketForRow(row, pinnedSection: pinnedSection, boundaries: boundaries)
+            let bucket = bucketForRow(
+                row,
+                pinnedSection: pinnedSection,
+                boundaries: boundaries,
+                demoteAutomatedAfterHumans: demoteAutomated
+            )
             if !row.takesOwnLine {
                 newAutomationByBucket[bucket, default: []].append(row)
                 continue
@@ -143,7 +103,12 @@ extension SessionFeedModel {
                 }) {
                     // Rebuild just this bucket's trailing automation group accurately from cachedPrefixRows + newRows.
                     let allBucketRuns = (cachedPrefixRows + newRows).filter {
-                        !$0.takesOwnLine && bucketForRow($0, pinnedSection: pinnedSection, boundaries: boundaries) == bucket
+                        !$0.takesOwnLine && bucketForRow(
+                            $0,
+                            pinnedSection: pinnedSection,
+                            boundaries: boundaries,
+                            demoteAutomatedAfterHumans: demoteAutomated
+                        ) == bucket
                     }
                     let group = SessionFeedGrouping.AutomationGroup(bucket: bucket, rows: allBucketRuns)
                     sections[idx].entries.removeSubrange(groupIdx...)
@@ -185,8 +150,12 @@ extension SessionFeedModel {
     func bucketForRow(
         _ row: SessionFeed.Row,
         pinnedSection: Bool,
-        boundaries: SessionTimeDisplay.Boundaries
+        boundaries: SessionTimeDisplay.Boundaries,
+        demoteAutomatedAfterHumans: Bool = false
     ) -> SessionFeedGrouping.Bucket {
+        if demoteAutomatedAfterHumans, HCWorkspaceHumanActivityPolicy.isAutomatedOrPipeline(row.session) {
+            return .automated
+        }
         if pinnedSection, row.session.isPinned, row.session.kind != "spawn" {
             return .pinned
         }
@@ -231,6 +200,7 @@ extension SessionFeedModel {
     ) {
         let showTag = showsWorkspaceTag
         let pinnedSection = showsPinnedSection
+        let demoteAutomated = statusFilter == .all && !isSearching
         let groupPrefs = activeCustomGroupPrefs
         let projectsCustomOrArchive = groupPrefs != nil
             && (!(groupPrefs?.customGroups.isEmpty ?? true) || !(groupPrefs?.archivedSessionKeys.isEmpty ?? true))
@@ -251,7 +221,14 @@ extension SessionFeedModel {
         for row in cachedPrefixRows where !row.takesOwnLine && !isExcludedFromAutomationFold(row) {
             let key = SessionAddress.runtimeJid(workspaceJid: row.workspaceJid, sessionId: row.session.id)
             if changedRuntimeKeys.contains(key) {
-                dirtyAutomationBuckets.insert(bucketForRow(row, pinnedSection: pinnedSection, boundaries: boundaries))
+                dirtyAutomationBuckets.insert(
+                    bucketForRow(
+                        row,
+                        pinnedSection: pinnedSection,
+                        boundaries: boundaries,
+                        demoteAutomatedAfterHumans: demoteAutomated
+                    )
+                )
             }
         }
 
@@ -283,7 +260,12 @@ extension SessionFeedModel {
                         let bucketRuns = cachedPrefixRows.filter {
                             !$0.takesOwnLine
                                 && !isExcludedFromAutomationFold($0)
-                                && bucketForRow($0, pinnedSection: pinnedSection, boundaries: boundaries) == existing.bucket
+                                && bucketForRow(
+                                    $0,
+                                    pinnedSection: pinnedSection,
+                                    boundaries: boundaries,
+                                    demoteAutomatedAfterHumans: demoteAutomated
+                                ) == existing.bucket
                         }
                         let group = SessionFeedGrouping.AutomationGroup(bucket: existing.bucket, rows: bucketRuns)
                         let updated = makeAutomationGroupViewState(group: group, isExpanded: existing.isExpanded, liveInput: liveInput)

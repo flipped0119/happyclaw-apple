@@ -17,6 +17,9 @@ public enum SessionFeedGrouping {
         case customGroup
         /// Locally archived conversations; projected after time buckets so archiving is visible and reversible.
         case archived
+        /// Non-waiting automated pipelines, background work-item workers, and `/sw` spawns;
+        /// projected after all human conversation time buckets so automation never precedes humans (FLP-516).
+        case automated
 
         public var title: String {
             switch self {
@@ -28,6 +31,7 @@ public enum SessionFeedGrouping {
             case .needsYou: return "等你回复"
             case .customGroup: return "自定义分组"
             case .archived: return "已归档"
+            case .automated: return "自动与后台"
             }
         }
 
@@ -41,7 +45,8 @@ public enum SessionFeedGrouping {
                 case .yesterday: return 3
                 case .lastSevenDays: return 4
                 case .earlier: return 5
-                case .archived: return 6
+                case .automated: return 6
+                case .archived: return 7
                 }
             }
             return order(lhs) < order(rhs)
@@ -127,7 +132,9 @@ public enum SessionFeedGrouping {
         var rowsByBucket: [Bucket: [SessionFeed.Row]] = [:]
         for row in rows {
             let bucket: Bucket
-            if pinnedSection, row.session.isPinned, row.session.kind != "spawn" {
+            if demoteAutomationOnlySections, HCWorkspaceHumanActivityPolicy.isAutomatedOrPipeline(row.session) {
+                bucket = .automated
+            } else if pinnedSection, row.session.isPinned, row.session.kind != "spawn" {
                 bucket = .pinned
             } else {
                 let ts = row.activityTimestamp > 0 ? row.activityTimestamp : SessionTimestampCache.shared.time(of: row.session)
@@ -135,16 +142,13 @@ public enum SessionFeedGrouping {
             }
             rowsByBucket[bucket, default: []].append(row)
         }
-        let built = Bucket.allCases.compactMap { bucket -> Section? in
+        return Bucket.allCases.sorted().compactMap { bucket -> Section? in
             guard let bucketRows = rowsByBucket[bucket], !bucketRows.isEmpty else { return nil }
             return Section(
                 bucket: bucket,
                 entries: entries(bucketRows, bucket: bucket, expanded: expandedGroupIds, isUnfoldedRow: isUnfoldedRow)
             )
         }
-        return demoteAutomationOnlySections
-            ? HCWorkspaceHumanActivityPolicy.demoteAutomationOnlySections(built)
-            : built
     }
 
     private static func entries(

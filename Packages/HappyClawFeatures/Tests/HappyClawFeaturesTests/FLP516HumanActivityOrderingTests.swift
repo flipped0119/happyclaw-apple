@@ -189,12 +189,15 @@ struct FLP516HumanActivityOrderingTests {
                 autoRunningWs.jid, waitingAutoWs.jid, autoWs.jid,
             ])
 
-            // TopN slice (limit=5): waitingAutoWs IS kept (needs approval!), autoRunningWs is NOT kept (pure automation),
-            // and human-active workspaces fill the remaining slots instead of autoRunningWs!
-            let primaryGroup = try #require(projection.groups.first)
-            let topSlice = projection.slice(primaryGroup, selected: home.jid, showAll: false)
+            // TopN slice (limit=5): waitingAutoWs IS kept (needs approval!), autoRunningWs and failed autoWs are NOT kept,
+            // and human-active workspaces fill the remaining slots instead of automated pipelines!
+            store.sharedData.systemRunFailures["web:auto#agent:cron-1"] = true
+            let projectionWithAutoFail = WorkspaceSidebarProjection(store: store, account: account, mode: .all, query: "", manualOpen: false)
+            let primaryGroup = try #require(projectionWithAutoFail.groups.first)
+            let topSlice = projectionWithAutoFail.slice(primaryGroup, selected: home.jid, showAll: false)
             #expect(topSlice.visible.contains(where: { $0.jid == waitingAutoWs.jid }))
             #expect(!topSlice.visible.contains(where: { $0.jid == autoRunningWs.jid }))
+            #expect(!topSlice.visible.contains(where: { $0.jid == autoWs.jid }))
             #expect(topSlice.visible.contains(where: { $0.jid == humanWs.jid }))
 
             // Directory session ordering inside humanWs places human chats before automation and honors local interaction.
@@ -263,6 +266,19 @@ struct FLP516HumanActivityOrderingTests {
             #expect(nonWaitingRowIds.first == "human-1")
             #expect(!nonWaitingRowIds.contains("auto-quiet"))
 
+            // Paging past screenful (needMore: 25 -> 50) with an out-of-cut waiting automation
+            // MUST include human-26 and never duplicate `auto-waiting`!
+            model.needMore()
+            model.sync(now: Self.fixedNow, calendar: Self.utc)
+            let pagedLifted = SessionFeedRenderedSection.liftingWaiting(model.renderedSections)
+            let allPagedRowIds = pagedLifted.flatMap(\.entries).compactMap { entry -> String? in
+                if case let .row(state) = entry { return state.sessionId }
+                return nil
+            }
+            #expect(allPagedRowIds.contains("human-26"), "Human conversation #26 must never be skipped when paging past an out-of-cut waiting exception")
+            #expect(allPagedRowIds.count(where: { $0 == "auto-waiting" }) == 1, "Waiting automation must appear exactly once after paging")
+            #expect(Set(allPagedRowIds).count == allPagedRowIds.count)
+
             // Recording local human interaction on `human-10` immediately lifts it to the front of `.today`!
             HCSessionSwitchHistoryStore.shared.recordHumanInteraction(
                 for: store, account: account, workspaceJid: ws.jid, sessionId: "human-10", at: Self.fixedNow
@@ -276,6 +292,39 @@ struct FLP516HumanActivityOrderingTests {
                 return nil
             }()
             #expect(todayFirstId == "human-10")
+        }
+    }
+
+    @Test("Keyboard previous-session shortcut records human interaction timestamps")
+    func keyboardPreviousSessionRecordsHumanInteraction() async throws {
+        try await withEnvironment { env, account, scene in
+            let store = account.store
+            let wsA = WorkspaceGroup(jid: "web:a", name: "Alpha", folder: "a")
+            let wsB = WorkspaceGroup(jid: "web:b", name: "Beta", folder: "b")
+            store.workspaces = [wsA, wsB]
+            store.sessionsByWorkspace = [
+                wsA.jid: [SessionInfo(id: "s-a", name: "A Chat", createdAt: iso(-3_600))],
+                wsB.jid: [SessionInfo(id: "s-b", name: "B Chat", createdAt: iso(-7_200))],
+            ]
+            let history = HCSessionSwitchHistoryStore(userDefaults: store.userDefaults)
+            let accountKey = try #require(HCSessionSwitchHistoryStore.persistentAccountKey(for: store, account: account))
+            defer { history.clearHumanInteractions(forAccount: accountKey, removePersisted: true, userDefaults: store.userDefaults) }
+
+            scene.selectedWorkspaceJid = wsA.jid
+            scene.selectedSessionId = "s-a"
+            history.recordTransition(in: scene, toWorkspaceJid: wsB.jid, sessionId: "s-b")
+            scene.selectedWorkspaceJid = wsB.jid
+            scene.selectedSessionId = "s-b"
+
+            let target = await HappyClawWindowCommands.performSwitchToPreviousSession(
+                scene: scene,
+                store: store,
+                historyStore: history
+            )
+            #expect(target == HCSessionReference(workspaceJid: wsA.jid, sessionId: "s-a"))
+            let maps = history.humanInteractionMaps(for: store, account: account)
+            #expect(maps.workspaces[wsA.jid] == ms(0))
+            #expect(maps.sessions["web:a#agent:s-a"] == ms(0))
         }
     }
 

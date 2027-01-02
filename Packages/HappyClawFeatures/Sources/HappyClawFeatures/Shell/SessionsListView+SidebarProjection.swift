@@ -39,14 +39,16 @@ struct WorkspaceSidebarProjection {
         localSessionInteractionMs = humanMaps.sessions
         let savedCustomOrder = HCSessionSwitchHistoryStore.savedCustomWorkspaceOrder(for: store, account: account)
         let shared = store.sharedData
-        var waiting = shared.waitingQuestionSessionKeys.union(shared.workItemsStore.waitingAnswerKeys)
-        waiting.formUnion(shared.usageLimitWaits.keys)
-        for (key, failed) in shared.systemRunFailures where failed { waiting.insert(key) }
+        var needsPerson = shared.waitingQuestionSessionKeys.union(shared.workItemsStore.waitingAnswerKeys)
+        needsPerson.formUnion(shared.usageLimitWaits.keys)
         for item in shared.workItemsStore.needsMeItems where WorkItemPolicy.needsPerson(item) {
             guard let jid = item.workspaceJid else { continue }
             let key = item.agentId.map { SessionAddress.runtimeJid(workspaceJid: jid, sessionId: $0) }
-            waiting.insert(key ?? jid)
+            needsPerson.insert(key ?? jid)
         }
+        var failureKeys = Set<String>()
+        for (key, failed) in shared.systemRunFailures where failed { failureKeys.insert(key) }
+        var waiting = needsPerson.union(failureKeys)
         var running = shared.streamingSessionKeys
         for (key, state) in shared.runnerStates where state == "running" { running.insert(key) }
         running.subtract(shared.interruptedSessionKeys)
@@ -59,6 +61,7 @@ struct WorkspaceSidebarProjection {
                 let key = SessionAddress.runtimeJid(workspaceJid: jid, sessionId: row.id)
                 loadedSessionsByKey[key] = row
                 if row.status == "error" {
+                    failureKeys.insert(key)
                     waiting.insert(key)
                 } else if row.isRunning && !shared.hasSyncedActiveRunSnapshot {
                     if !shared.interruptedSessionKeys.contains(key), shared.runnerStates[key] != "idle" {
@@ -98,7 +101,12 @@ struct WorkspaceSidebarProjection {
         for key in running where !isKnownAutomated(key) {
             humanRunning.insert(SessionAddress.split(key).workspaceJid)
         }
-        var humanAttention = Set(waits.keys)
+        // Only genuine waiting/approval requests (including automated pipelines needing human action)
+        // plus non-automated human failures/unread claim TopN keep-alive slots (FLP-516).
+        var humanAttention = Set(needsPerson.map { SessionAddress.split($0).workspaceJid })
+        for key in failureKeys where !isKnownAutomated(key) {
+            humanAttention.insert(SessionAddress.split(key).workspaceJid)
+        }
         for key in shared.systemUnreadCompletedAt.keys where !isKnownAutomated(key) {
             humanAttention.insert(SessionAddress.split(key).workspaceJid)
         }

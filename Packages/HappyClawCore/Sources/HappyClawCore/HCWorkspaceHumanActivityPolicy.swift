@@ -471,7 +471,7 @@ public enum HCWorkspaceHumanActivityPolicy {
             switch section.bucket {
             case .needsYou, .pinned, .customGroup:
                 leading.append(section)
-            case .archived:
+            case .automated, .archived:
                 trailing.append(section)
             case .today, .yesterday, .lastSevenDays, .earlier:
                 let hasHumanRow = section.entries.contains { entry in

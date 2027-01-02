@@ -346,6 +346,13 @@ public struct HappyClawWindowCommands: Commands {
             toWorkspaceJid: target.workspaceJid,
             sessionId: target.sessionId
         )
+        historyStore.recordHumanInteraction(
+            for: store,
+            account: scene.accountSession,
+            workspaceJid: target.workspaceJid,
+            sessionId: target.sessionId,
+            at: scene.environment.now()
+        )
         await scene.selectSession(
             workspaceJid: target.workspaceJid,
             sessionId: target.sessionId,
@@ -366,15 +373,31 @@ public struct HappyClawWindowCommands: Commands {
         _ = await Self.performSwitchToPreviousSession(scene: scene, store: store)
     }
 
-    /// ⌘[ / ⌘]: previous / next session of the current workspace, in sidebar order (#189).
+    /// ⌘[ / ⌘]: previous / next session of the current workspace, in display order (#189, FLP-516).
     private func cycleSession(_ offset: Int) async {
         guard let scene, let store, let jid = scene.selectedWorkspaceJid,
-              let ids = store.sessionsByWorkspace[jid]?.map(\.id),
-              let next = HCSessionCycle.adjacent(in: ids, current: scene.selectedSessionId, offset: offset) else { return }
+              let loadedSessions = store.sessionsByWorkspace[jid] else { return }
+        let localSessionMs = HCSessionSwitchHistoryStore.shared.humanInteractionMaps(
+            for: store,
+            account: scene.accountSession
+        ).sessions
+        let ids = HCWorkspaceHumanActivityPolicy.sortSessionsHumanFirst(
+            loadedSessions,
+            localHumanInteractionMs: localSessionMs,
+            workspaceJid: jid
+        ).map(\.id)
+        guard let next = HCSessionCycle.adjacent(in: ids, current: scene.selectedSessionId, offset: offset) else { return }
         HCSessionSwitchHistoryStore.shared.recordTransition(
             in: scene,
             toWorkspaceJid: jid,
             sessionId: next
+        )
+        HCSessionSwitchHistoryStore.shared.recordHumanInteraction(
+            for: store,
+            account: scene.accountSession,
+            workspaceJid: jid,
+            sessionId: next,
+            at: scene.environment.now()
         )
         await scene.selectSession(workspaceJid: jid, sessionId: next, switchToChat: true)
         if HCWindowCommandPolicy.shouldRestoreComposerFocusAfterSessionCycle(

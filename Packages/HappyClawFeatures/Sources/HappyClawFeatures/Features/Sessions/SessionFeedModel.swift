@@ -124,7 +124,7 @@ public final class SessionFeedModel {
     // Incremental build caches (kept outside Observation to avoid spurious invalidations)
     @ObservationIgnored var cachedSnapshot: SessionFeed.Snapshot?
     @ObservationIgnored var cachedOrderedRows: [SessionFeed.Row] = []
-    @ObservationIgnored var cachedHasAutomationOnlySection = false
+    @ObservationIgnored var cachedHasOutOfCutExceptions = false
     @ObservationIgnored var cachedPrefixRows: [SessionFeed.Row] = []
     @ObservationIgnored var cachedRowById: [String: SessionFeed.Row] = [:]
     @ObservationIgnored private var cachedSourceKey: SourceKey?
@@ -398,21 +398,20 @@ public final class SessionFeedModel {
            !isSearching,
            statusFilter == .all,
            !cachedHasWorkerRows,
+           !cachedHasOutOfCutExceptions,
            !hasCustomGroupsOrArchived,
            cachedSnapshot != nil {
             let newPrefix = SessionFeed.prefix(cachedOrderedRows, lines: limit)
             if newPrefix.count > cachedPrefixRows.count {
                 let appendedRows = Array(newPrefix[cachedPrefixRows.count...])
-                if canAppendRowsIncrementally(appendedRows, boundaries: boundaries) {
-                    appendRowsIncrementally(appendedRows, liveInput: liveInput, boundaries: boundaries, calendar: calendar)
-                    cachedPrefixRows = newPrefix
-                    cachedLimit = limit
-                    updatePrefetchTrigger()
-                    #if DEBUG
-                    incrementalAppendCount += 1
-                    #endif
-                    return
-                }
+                appendRowsIncrementally(appendedRows, liveInput: liveInput, boundaries: boundaries, calendar: calendar)
+                cachedPrefixRows = newPrefix
+                cachedLimit = limit
+                updatePrefetchTrigger()
+                #if DEBUG
+                incrementalAppendCount += 1
+                #endif
+                return
             } else {
                 cachedLimit = limit
                 updatePrefetchTrigger()
@@ -471,6 +470,7 @@ public final class SessionFeedModel {
         let filter = statusFilter
         // Search and status filters stay flat; the plain list folds workers under their parent.
         var fold = WorkItemSessionFolding.Result()
+        var hasOutOfCutExceptions = false
         let prefixRows: [SessionFeed.Row]
         if filter != .all {
             prefixRows = orderedRows.filter { liveInput.statusCategory(for: $0) == filter }
@@ -483,6 +483,7 @@ public final class SessionFeedModel {
                 cut: cut, orderedRows: orderedRows, workItemIndex: workItemIndex,
                 liveInput: liveInput, keepsSelected: keepsSelected
             )
+            hasOutOfCutExceptions = drawnIds.count > cut.count
             fold = WorkItemSessionFolding.fold(
                 orderedRows, index: workItemIndex, drawn: drawnIds,
                 heldBackParentIDs: snap.heldBackParentIDs, hidingUnknownWorkers: true,
@@ -563,7 +564,7 @@ public final class SessionFeedModel {
 
         cachedSnapshot = snap
         cachedOrderedRows = orderedRows
-        cachedHasAutomationOnlySection = Self.containsAutomationOnlyTimeSection(grouped)
+        cachedHasOutOfCutExceptions = hasOutOfCutExceptions
         cachedPrefixRows = prefixRows
         cachedRowById = nextRowById
         cachedSourceKey = sourceKey
@@ -685,7 +686,7 @@ public final class SessionFeedModel {
         expandedGroupIds = []
         cachedSnapshot = nil
         cachedOrderedRows = []
-        cachedHasAutomationOnlySection = false
+        cachedHasOutOfCutExceptions = false
         cachedSourceKey = nil
         cachedPrefixRows = []
         fill()

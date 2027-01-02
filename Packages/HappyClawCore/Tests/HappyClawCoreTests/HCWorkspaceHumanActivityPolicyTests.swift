@@ -301,9 +301,9 @@ struct HCWorkspaceHumanActivityPolicyTests {
             pinnedSection: false,
             demoteAutomationOnlySections: true
         )
-        #expect(sections.map(\.bucket) == [.yesterday, .lastSevenDays, .today])
+        #expect(sections.map(\.bucket) == [.yesterday, .lastSevenDays, .automated])
 
-        // With local human interaction on humanOldBoosted at -10s, it rises into `.today` above auto/worker!
+        // With local human interaction on humanOldBoosted at -10s, it rises into `.today` above yesterday & `.automated`!
         let boostedKey = SessionAddress.runtimeJid(workspaceJid: wsB.jid, sessionId: "h-boosted")
         let boostedOrdered = HCWorkspaceHumanActivityPolicy.sortFeedRowsHumanFirst(
             [workerToday, autoToday, humanYesterday, humanOldBoosted],
@@ -318,8 +318,39 @@ struct HCWorkspaceHumanActivityPolicyTests {
             pinnedSection: false,
             demoteAutomationOnlySections: true
         )
-        #expect(boostedSections.map(\.bucket) == [.today, .yesterday])
+        #expect(boostedSections.map(\.bucket) == [.today, .yesterday, .automated])
         #expect(boostedSections[0].entries.first?.id == humanOldBoosted.id)
+
+        // Mixed today bucket (human + standalone worker/spawn + pinned automation) + yesterday human:
+        // EVERY human conversation (today & yesterday) precedes EVERY automated/pipeline item, and
+        // a pinned automation never hijacks the leading `.pinned` section.
+        let pinnedAuto = SessionFeed.Row(
+            workspace: wsA,
+            session: session("pinned-auto", createdAt: iso(-20), pinnedAt: iso(-20), sourceKind: "automation")
+        )
+        let spawnToday = SessionFeed.Row(
+            workspace: wsA,
+            session: session("spawn-today", kind: "spawn", createdAt: iso(-15))
+        )
+        let humanToday = SessionFeed.Row(
+            workspace: wsA,
+            session: session("h-today", createdAt: iso(-300))
+        )
+        let mixedOrdered = HCWorkspaceHumanActivityPolicy.sortFeedRowsHumanFirst(
+            [pinnedAuto, spawnToday, workerToday, humanToday, humanYesterday],
+            promotePinned: true
+        )
+        let mixedSections = SessionFeedGrouping.sections(
+            mixedOrdered,
+            now: Self.fixedNow,
+            calendar: Self.utc,
+            pinnedSection: true,
+            demoteAutomationOnlySections: true
+        )
+        #expect(mixedSections.map(\.bucket) == [.today, .yesterday, .automated])
+        #expect(mixedSections[0].entries.map(\.id) == [humanToday.id])
+        #expect(mixedSections[1].entries.map(\.id) == [humanYesterday.id])
+        #expect(mixedSections[2].entries.map(\.id) == [pinnedAuto.id, spawnToday.id, workerToday.id])
     }
 
     @Test("HCHumanInteractionTimestamps enforces monotonic updates, bounded cap eviction, and corrupt JSON recovery")
