@@ -45,6 +45,8 @@ public final class AccountSession: Identifiable {
     @ObservationIgnored var fileCacheBaseDirectory = URL.cachesDirectory
     @ObservationIgnored var transportChatJid: String?
     @ObservationIgnored let markdownImageStore = MarkdownImageStore()
+    /// Account-scoped Stop ↔ Send anti-mistap & 10s stop-patience controller shared across all open windows.
+    @ObservationIgnored public internal(set) var stopSendGuard = HCStopSendGuardController()
     /// Touch-down session prefetch coordinator scoped to this account's taskScope (PM-487).
     @ObservationIgnored let sessionPressPrefetcher = SessionPressPrefetchCoordinator()
 
@@ -264,6 +266,7 @@ public final class AccountSession: Identifiable {
         workspaceSidebarPrefs.rebindNamespace(
             namespace, userId: userId ?? store.sharedData.cachedAccountUserId ?? store.currentUser?.id
         )
+        syncMarkdownRemoteDiskCache(userId: userId ?? store.sharedData.cachedAccountUserId ?? store.currentUser?.id)
     }
 
     public func markLocked() {
@@ -299,6 +302,7 @@ public final class AccountSession: Identifiable {
         }
         state = .closing
         sessionPressPrefetcher.reset()
+        stopSendGuard.reset()
         voiceTranscriptionStatus = AudioTranscribeStatus(configured: false)
         backgroundTasksStore.reset()
         workspaceSidebarPrefs.clearInMemory()
@@ -343,6 +347,12 @@ public final class AccountSession: Identifiable {
         let resolvedUser = username ?? store.currentUser?.username
         let userDefaults = store.userDefaults
         let fileCache = fileETagCache
+        let remoteImageDiskCache = markdownImageStore.boundRemoteDiskCache
+        let shouldClearRemoteImageDisk: Bool = switch reason {
+        case .signOut, .switchAccount: true
+        case .enterDemo, .expired, .cancelled: false
+        }
+        markdownImageStore.resetAll()
         let teardown = store.prepareForSessionClose(reason: reason)
         scope.cancelAll()
 
@@ -352,6 +362,11 @@ public final class AccountSession: Identifiable {
             await teardown.disconnectSocket()
             await scope.cancelAllAndWait()
             await teardown.clearFileCacheIfNeeded(fileCache)
+            if shouldClearRemoteImageDisk, let remoteImageDiskCache {
+                await OffMainWork.run(priority: .utility) {
+                    remoteImageDiskCache.removeAll()
+                }
+            }
             await mountedSync?.stop()
             await routerHook?.stop()
             await mountedAuth?.stop()

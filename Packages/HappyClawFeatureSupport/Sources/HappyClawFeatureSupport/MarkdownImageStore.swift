@@ -15,17 +15,21 @@ public final class MarkdownImageStore {
     public nonisolated static let byteLimit = 25 * 1024 * 1024
 
     public typealias RemoteFetcher = @Sendable (URL) async -> Data?
+    public typealias RemoteOutcomeFetcher = @Sendable (URL) async -> RemoteFetchOutcome
     public typealias WorkspaceFetcher = @Sendable (WorkspaceContext, String) async -> Data?
-    private let remoteFetcher: RemoteFetcher
+    internal let remoteOutcomeFetcher: RemoteOutcomeFetcher
     private let workspaceFetcher: WorkspaceFetcher
     private let now: @MainActor () -> Date
+    internal var remoteDiskCache: HCRemoteImageDiskCache?
+    internal let remoteRetryDelays: [Duration]
+    internal let retryClock: any Clock<Duration>
     #if canImport(UIKit)
     private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
     #endif
 
     /// Fetchers are injectable so sharing, cancellation and caching are testable without a network.
     public init(
-        remoteFetcher: @escaping RemoteFetcher = { await MarkdownImageStore.fetchRemote($0) },
+        remoteFetcher: RemoteFetcher? = nil,
         workspaceFetcher: @escaping WorkspaceFetcher = { workspace, path in
             await MarkdownImageStore.boundedWorkspaceFetch(
                 size: {
@@ -40,11 +44,29 @@ public final class MarkdownImageStore {
                         workspaceJid: workspace.workspaceJid, sessionId: workspace.sessionId, path: path)
                 })
         },
-        now: @escaping @MainActor () -> Date = { Date() }
+        now: @escaping @MainActor () -> Date = { Date() },
+        remoteDiskCache: HCRemoteImageDiskCache? = nil,
+        remoteRetryDelays: [Duration] = MarkdownImageStore.defaultRemoteRetryDelays,
+        retryClock: any Clock<Duration> = ContinuousClock(),
+        remoteOutcomeFetcher: RemoteOutcomeFetcher? = nil
     ) {
-        self.remoteFetcher = remoteFetcher
+        if let remoteOutcomeFetcher {
+            self.remoteOutcomeFetcher = remoteOutcomeFetcher
+        } else if let remoteFetcher {
+            self.remoteOutcomeFetcher = { url in
+                if let data = await remoteFetcher(url) {
+                    return .data(data)
+                }
+                return .transientFailure
+            }
+        } else {
+            self.remoteOutcomeFetcher = { await MarkdownImageStore.fetchRemoteWithClassification($0) }
+        }
         self.workspaceFetcher = workspaceFetcher
         self.now = now
+        self.remoteDiskCache = remoteDiskCache
+        self.remoteRetryDelays = remoteRetryDelays
+        self.retryClock = retryClock
         #if canImport(UIKit)
         memoryWarningObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
@@ -98,7 +120,7 @@ public final class MarkdownImageStore {
         }
     }
 
-    private let cache: NSCache<NSString, NSData> = {
+    internal let cache: NSCache<NSString, NSData> = {
         let cache = NSCache<NSString, NSData>()
         cache.countLimit = 60
         cache.totalCostLimit = 64 * 1024 * 1024
@@ -324,7 +346,7 @@ public final class MarkdownImageStore {
         if let hit = decoded(forKey: slot) { return .restored(hit) }
         let cachedBytes: Bool
         if case .remote(let url) = source {
-            cachedBytes = cachedData(forKey: Self.remoteCacheKey(url)) != nil
+            cachedBytes = hasCachedBytes(forRemote: url)
         } else { cachedBytes = false }
         switch Self.loadGate(source, remoteApproved: remoteApproved, hasDecoded: false, hasCachedBytes: cachedBytes) {
         case .askConsent(let host): return .askConsent(host: host)
@@ -371,6 +393,9 @@ public final class MarkdownImageStore {
         private var finished = false
         private var result: Data?
         private var redirects = 0
+        private var retryableFailure = true
+
+        public var isRetryableFailure: Bool { lock.withLock { retryableFailure } }
 
         public override init() {
             super.init()
@@ -408,10 +433,13 @@ public final class MarkdownImageStore {
         public var outcome: Data?? { lock.withLock { finished ? .some(result) : nil } }
         #endif
 
-        private func finish(_ result: Data?) {
+        private func finish(_ result: Data?, retryable: Bool? = nil) {
             let continuation: CheckedContinuation<Data?, Never>? = lock.withLock {
                 guard !finished else { return nil }
                 finished = true
+                if let retryable {
+                    retryableFailure = retryable
+                }
                 self.result = result
                 defer { self.continuation = nil }
                 return self.continuation
@@ -422,7 +450,10 @@ public final class MarkdownImageStore {
         public func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                                completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
             guard MarkdownImageStore.acceptsRemoteResponse(response) else {
-                completionHandler(.cancel); finish(nil); return
+                let retryable = MarkdownImageStore.isRetryableRejectedResponse(response)
+                finish(nil, retryable: retryable)
+                completionHandler(.cancel)
+                return
             }
             completionHandler(.allow)
         }
@@ -433,18 +464,30 @@ public final class MarkdownImageStore {
                 data.append(chunk)
                 return data.count > MarkdownImageStore.byteLimit
             }
-            if tooLarge { dataTask.cancel(); finish(nil); lock.withLock { data = Data() } }
+            if tooLarge {
+                finish(nil, retryable: false)
+                dataTask.cancel()
+                lock.withLock { data = Data() }
+            }
         }
 
         public func urlSession(_ session: URLSession, task: URLSessionTask,
                                willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
                                completionHandler: @escaping (URLRequest?) -> Void) {
             let count = lock.withLock { redirects += 1; return redirects }
-            completionHandler(MarkdownImageStore.allowsRemoteRedirect(to: request.url, count: count) ? request : nil)
+            let allowed = MarkdownImageStore.allowsRemoteRedirect(to: request.url, count: count)
+            if !allowed {
+                finish(nil, retryable: false)
+            }
+            completionHandler(allowed ? request : nil)
         }
 
         public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-            finish(error == nil ? lock.withLock { data } : nil)
+            if let error {
+                finish(nil, retryable: MarkdownImageStore.isRetryableTransportError(error))
+            } else {
+                finish(lock.withLock { data }, retryable: false)
+            }
         }
     }
 
@@ -623,13 +666,7 @@ public final class MarkdownImageStore {
             // Keyed by URL alone: once the user has loaded a URL, other copies of it show without
             // asking again (nothing new is disclosed to that host by reusing the cached bytes).
             let key = Self.remoteCacheKey(url)
-            if let hit = cachedData(forKey: key) { return CachedDownloadResult(data: hit, cacheable: true) }
-            guard Self.allowsRemoteURL(url),
-                  let data = await remoteFetcher(url),
-                  !Task.isCancelled, resetGeneration == startGen,
-                  scope.isActive else { return nil }
-            cache.setObject(data as NSData, forKey: key as NSString, cost: data.count)
-            return CachedDownloadResult(data: data, cacheable: true)
+            return await fetchRemoteImageWithDiskAndRetry(url, key: key, startGen: startGen, scope: scope)
         case .workspace(let path):
             guard let workspace, Self.isImagePath(path) else { return nil }
             let key = Self.workspaceCacheKey(path, workspace)

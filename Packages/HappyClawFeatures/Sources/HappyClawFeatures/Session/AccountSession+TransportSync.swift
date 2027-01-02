@@ -16,10 +16,46 @@ extension AccountSession {
             : "\(baseHash)-\(FileETagDiskCache.digest(Data(userPart.utf8)).prefix(16))"
     }
 
+    func syncMarkdownRemoteDiskCache(userId: String?) {
+        guard let hash = fileCacheAccountHash(forUserId: userId) else {
+            markdownImageStore.bindRemoteDiskCache(nil)
+            return
+        }
+        let expectedSafeHash = hash.count == 64 && hash.allSatisfy(\.isHexDigit)
+            ? hash
+            : FileETagDiskCache.digest(Data(hash.utf8))
+        if let existing = markdownImageStore.boundRemoteDiskCache,
+           existing.accountHash == expectedSafeHash,
+           existing.baseDirectory == fileCacheBaseDirectory {
+            return
+        }
+        let diskCache = HCRemoteImageDiskCache(accountHash: hash, baseDirectory: fileCacheBaseDirectory)
+        markdownImageStore.bindRemoteDiskCache(diskCache)
+    }
+
     func resetUserScopedTransportAndIconState(previousUserId: String? = nil) {
         iconEditEpoch &+= 1
         iconEdits.removeAll()
+        let oldRemoteDiskCache = markdownImageStore.boundRemoteDiskCache
         markdownImageStore.resetAll()
+        markdownImageStore.bindRemoteDiskCache(nil)
+        var remoteCachesToClear: [HCRemoteImageDiskCache] = []
+        if let oldRemoteDiskCache { remoteCachesToClear.append(oldRemoteDiskCache) }
+        if let priorHash = fileCacheAccountHash(forUserId: previousUserId) {
+            let priorCache = HCRemoteImageDiskCache(accountHash: priorHash, baseDirectory: fileCacheBaseDirectory)
+            if priorCache.accountHash != oldRemoteDiskCache?.accountHash {
+                remoteCachesToClear.append(priorCache)
+            }
+        }
+        if !remoteCachesToClear.isEmpty {
+            for cache in remoteCachesToClear {
+                taskScope.spawnKeyed("remote-image-disk-clear:\(cache.accountHash)") {
+                    await OffMainWork.run(priority: .utility) {
+                        cache.removeAll()
+                    }
+                }
+            }
+        }
         transportChatJid = nil
         store.sharedData.pendingStreamSnapshotSessionKeys.removeAll()
         store.sharedData.streamSnapshotFencesBySessionKey.removeAll()

@@ -44,9 +44,26 @@ public final class ChatMessageCollectionView: UICollectionView, ChatCollectionSu
     /// Temporarily reserves collapsed streaming-header height at the bottom so ending a live turn
     /// does not drop the trailing text in a single frame (Alma `10525936` / PM-514).
     var tailRoom = ChatStreamTailRoom()
+    /// Cross-platform 1.5s resize stabilization window locking the pre-resize anchor across
+    /// rotation / Duo fold / split-screen size changes and suppressing transient off-bottom reports.
+    public var resizeAnchor = HCResizeAnchor()
+    /// Monotonic timestamp source for `resizeAnchor`; injectable in deterministic tests.
+    public var now: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    /// Notifies coordinator when a resize stabilization window opens or extends.
+    public var didUpdateResizeAnchorWindow: (() -> Void)?
+    /// Notifies coordinator when `resizeAnchor` is cancelled so any pending expiry task cancels.
+    public var didCancelResizeAnchor: (() -> Void)?
     var targetExtraTopInset: CGFloat = 0
     var targetMinimumTopSafeAreaInset: CGFloat = 0
     var targetBottomDockOverlap: CGFloat = 0
+
+    public func cancelResizeAnchor() {
+        let hadTarget = resizeAnchor.lockedTarget != nil
+        resizeAnchor.cancel()
+        if hadTarget {
+            didCancelResizeAnchor?()
+        }
+    }
 
     public override func safeAreaInsetsDidChange() {
         super.safeAreaInsetsDidChange()
@@ -201,15 +218,41 @@ public final class ChatMessageCollectionView: UICollectionView, ChatCollectionSu
     public override func layoutSubviews() {
         isInLayout = true
         startAtFreshBottomIfPending()
+        let timestamp = now()
+        _ = resizeAnchor.expireIfNeeded(at: timestamp)
         let following = isFollowingBottom() && !isTracking && !isDecelerating && !isAnimatingProgrammaticScroll
         let geometryBefore = geometry
         let widthChanged = lastLayoutWidth != bounds.width
         let selfSizingBefore = selfSizingGeneration
-        let hold = following ? nil : readerHold(geometryBefore: geometryBefore, widthChanged: widthChanged)
+        let canStabilizeResize = !suppressesLayoutCorrections
+            && !isTracking
+            && !isDecelerating
+            && !isAnimatingProgrammaticScroll
+        let openedOrExtendedResizeWindow = resizeAnchor.noteSize(bounds.size, at: timestamp) {
+            guard canStabilizeResize, geometryBefore.isMeasured else { return nil }
+            return captureResizeAnchorTarget(
+                following: following,
+                geometryBefore: geometryBefore,
+                widthChanged: widthChanged
+            )
+        }
+        if openedOrExtendedResizeWindow {
+            didUpdateResizeAnchorWindow?()
+        }
+        let activeResizeTarget = canStabilizeResize ? resizeAnchor.activeTarget(at: timestamp) : nil
+        let hold = (following || activeResizeTarget != nil)
+            ? nil
+            : readerHold(geometryBefore: geometryBefore, widthChanged: widthChanged)
         // A streamed word or step grows the live row (self-sizing invalidation). Lay out the new
         // height and move the bottom pin in the exact same non-animated transaction & pass so cells
         // never slide down for one frame and snap back up on the next.
-        if following {
+        let useBottomPinBranch: Bool
+        if case .row = activeResizeTarget {
+            useBottomPinBranch = false
+        } else {
+            useBottomPinBranch = following
+        }
+        if useBottomPinBranch {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             UIView.performWithoutAnimation {
@@ -231,14 +274,9 @@ public final class ChatMessageCollectionView: UICollectionView, ChatCollectionSu
         } else {
             super.layoutSubviews()
             let geometryAfter = geometry
-            let needsReaderHoldCheck = ChatCollectionReaderHold.shouldInspectAfterLayout(
-                before: geometryBefore,
-                after: geometryAfter,
-                widthChanged: widthChanged,
-                selfSizingChanged: selfSizingGeneration != selfSizingBefore
-            )
             var didKeepReaderRow = false
-            if needsReaderHoldCheck, keepReaderRow(hold) {
+            var needsReaderHoldCheck = false
+            if let activeResizeTarget, restoreResizeAnchor(activeResizeTarget) {
                 didKeepReaderRow = true
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
@@ -246,9 +284,26 @@ public final class ChatMessageCollectionView: UICollectionView, ChatCollectionSu
                     super.layoutSubviews()
                 }
                 CATransaction.commit()
+            } else {
+                needsReaderHoldCheck = ChatCollectionReaderHold.shouldInspectAfterLayout(
+                    before: geometryBefore,
+                    after: geometryAfter,
+                    widthChanged: widthChanged,
+                    selfSizingChanged: selfSizingGeneration != selfSizingBefore
+                )
+                if needsReaderHoldCheck, keepReaderRow(hold) {
+                    didKeepReaderRow = true
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    UIView.performWithoutAnimation {
+                        super.layoutSubviews()
+                    }
+                    CATransaction.commit()
+                }
             }
             cellFramesSettledWithLayout = !needsReaderHoldCheck
                 && !didKeepReaderRow
+                && activeResizeTarget == nil
                 && selfSizingGeneration == selfSizingBefore
                 && !layer.needsLayout()
         }
@@ -257,6 +312,50 @@ public final class ChatMessageCollectionView: UICollectionView, ChatCollectionSu
         lastLayoutSelfSizingGeneration = selfSizingGeneration
         didLayout(self)
         isInLayout = false
+    }
+
+    private func captureResizeAnchorTarget(
+        following: Bool,
+        geometryBefore: ChatCollectionGeometry,
+        widthChanged: Bool
+    ) -> HCResizeAnchor.Target? {
+        if following {
+            return .bottom(distance: 0)
+        }
+        let readCellFrames = ChatCollectionReaderHold.canReadCellFramesDirectly(
+            previous: lastGeometry,
+            current: geometryBefore,
+            widthChanged: widthChanged,
+            selfSizingChanged: selfSizingGeneration != lastLayoutSelfSizingGeneration,
+            previousPassSettled: cellFramesSettledWithLayout
+        )
+        guard let anchor = currentAnchor(
+            geometry: geometryBefore,
+            readsLayout: !readCellFrames
+        ) else { return nil }
+        let offsetFromTop = anchor.minY - geometryBefore.visibleBand.top
+        return .row(id: anchor.id.resizeAnchorKey, offsetFromTop: offsetFromTop)
+    }
+
+    @discardableResult
+    private func restoreResizeAnchor(_ target: HCResizeAnchor.Target) -> Bool {
+        let current = geometry
+        guard current.isMeasured else { return false }
+        let desiredOffsetY: CGFloat
+        switch target {
+        case let .bottom(distance):
+            desiredOffsetY = current.clamped(current.maxOffsetY - distance)
+        case let .row(key, offsetFromTop):
+            guard let itemID = ChatCollectionItemID(resizeAnchorKey: key),
+                  let anchorFrame = frame(of: itemID) else {
+                return false
+            }
+            let raw = anchorFrame.minY - offsetFromTop - current.insetTop
+            desiredOffsetY = current.clamped(raw)
+        }
+        guard abs(contentOffset.y - desiredOffsetY) > 0.5 else { return false }
+        contentOffset.y = desiredOffsetY
+        return true
     }
 
     /// Rows of a fresh snapshot a following reader opens at the bottom, until the list has a size

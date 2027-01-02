@@ -22,8 +22,14 @@ final class HappyClawAppDelegate: NSObject, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         // A push or background-fetch launch: no scene phase transition will pause the watchdog.
-        HCCrashDiagnosticsCenter.shared.install(launchedInBackground: application.applicationState == .background)
+        let launchedInBackground = application.applicationState == .background
+        HCCrashDiagnosticsCenter.shared.install(launchedInBackground: launchedInBackground)
         MainActor.assumeIsolated {
+            if launchedInBackground {
+                HCLaunchGuard.shared.noteBackgroundLaunch()
+            } else {
+                _ = HCLaunchGuard.shared
+            }
             APNsPushCenter.shared.configureNotificationCenterDelegate()
         }
         return true
@@ -84,7 +90,8 @@ struct HappyClawApp: App {
             UITestAuthReset.resetForUITesting()
         }
         #endif
-        // Wire HappyClawKit diagnostics before AppEnvironment starts its first restoreSavedSession() request.
+        // Wire launch crash-loop guard & HappyClawKit diagnostics before AppEnvironment starts its first restoreSavedSession() request.
+        _ = HCLaunchGuard.shared
         HCDiagnosticsLog.installSharedKitSink()
         HCControlIntentBridge.registerDispatcher { route, trigger in
             try await HappyClawIntentRouter.run(route, send: false, trigger: trigger)

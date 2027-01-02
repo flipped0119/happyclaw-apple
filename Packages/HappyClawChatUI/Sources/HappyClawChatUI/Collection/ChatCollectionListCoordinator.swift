@@ -48,6 +48,19 @@ public final class ChatCollectionListCoordinator: NSObject, UICollectionViewDele
     /// Code-block folds this list has landed (`ChatCollectionFoldRequest`).
     private var foldLanding = ChatCollectionFoldLanding()
     private var lastDragOffsetY: CGFloat?
+    /// Injectable clock & monotonic time source driving the 1.5s `HCResizeAnchor` expiry task.
+    public var clock: any Clock<Duration>
+    public var now: @Sendable () -> TimeInterval
+    private var resizeAnchorExpiryTask: Task<Void, Never>?
+
+    public init(
+        clock: any Clock<Duration> = ContinuousClock(),
+        now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    ) {
+        self.clock = clock
+        self.now = now
+        super.init()
+    }
 
     public func attach(_ collectionView: ChatMessageCollectionView, adapter: CollectionChatViewportAdapter) {
         self.collectionView = collectionView
@@ -65,6 +78,9 @@ public final class ChatCollectionListCoordinator: NSObject, UICollectionViewDele
         collectionView.resolveRowKey = { [weak self] id in self?.model?.rowKeyByMessageId[id] ?? id }
         collectionView.resolveMessageId = { [weak self] key in self?.model?.messageIdByRowKey[key] ?? key }
         collectionView.isFollowingBottom = { [weak self] in self?.callbacks.isFollowingBottom() ?? false }
+        collectionView.now = now
+        collectionView.didUpdateResizeAnchorWindow = { [weak self] in self?.scheduleResizeAnchorExpiry() }
+        collectionView.didCancelResizeAnchor = { [weak self] in self?.cancelResizeAnchorExpiryTask() }
         collectionView.didLayout = { [weak self] view in self?.collectionViewDidLayout(view) }
         collectionView.didEnterWindow = { [weak self] in self?.applyPendingModel() }
         tapResigner.resignIfNeeded = callbacks.resignComposerOnTap
@@ -73,11 +89,43 @@ public final class ChatCollectionListCoordinator: NSObject, UICollectionViewDele
     }
 
     public func detach() {
+        cancelResizeAnchorExpiryTask()
+        collectionView?.resizeAnchor.reset()
+        collectionView?.didUpdateResizeAnchorWindow = nil
+        collectionView?.didCancelResizeAnchor = nil
         tapResigner.install(on: nil)
         if let adapter, let collectionView, adapter.surface === collectionView { adapter.surface = nil }
         collectionView?.delegate = nil
         collectionView?.didLayout = { _ in }
         collectionView?.didEnterWindow = {}
+    }
+
+    private func scheduleResizeAnchorExpiry() {
+        resizeAnchorExpiryTask?.cancel()
+        guard let duration = collectionView?.resizeAnchor.windowDuration else { return }
+        let clock = clock
+        resizeAnchorExpiryTask = Task { @MainActor [weak self] in
+            do {
+                try await clock.sleep(for: .seconds(duration))
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.resizeAnchorExpiryTask = nil
+            if self.collectionView?.resizeAnchor.expireNow() == true {
+                self.scheduleGeometryReport()
+            }
+        }
+    }
+
+    private func cancelResizeAnchorExpiryTask() {
+        resizeAnchorExpiryTask?.cancel()
+        resizeAnchorExpiryTask = nil
+    }
+
+    public func cancelResizeAnchor() {
+        cancelResizeAnchorExpiryTask()
+        collectionView?.resizeAnchor.cancel()
     }
 
     // MARK: Updates
@@ -141,10 +189,12 @@ public final class ChatCollectionListCoordinator: NSObject, UICollectionViewDele
         )
         let liveTurnStarted = plan.applySnapshot && !oldIDs.contains(.liveTurn) && model.itemIDs.contains(.liveTurn)
         if fresh {
+            cancelResizeAnchor()
             collectionView?.tailRoom.reset()
             collectionView?.applyTailRoomInset()
         }
         if let fold {
+            cancelResizeAnchor()
             applyFold(snapshot, fold: fold)
         } else {
             apply(
@@ -362,11 +412,16 @@ public final class ChatCollectionListCoordinator: NSObject, UICollectionViewDele
                 UIAccessibility.post(notification: .layoutChanged, argument: nil)
             }
         }
+        let timestamp = now()
+        _ = collectionView.resizeAnchor.expireIfNeeded(at: timestamp)
         let underTopBar = geometry.isContentUnderTopBar
         if underTopBar != reportedUnderTopBar {
             reportedUnderTopBar = underTopBar
             callbacks.contentUnderTopBarChanged(underTopBar)
         }
+        // Suppress transient off-bottom / re-arm bucket reports while the 1.5s resize stabilization
+        // window settles (e.g. Duo fold/unfold or rotation self-sizing passes).
+        guard !collectionView.resizeAnchor.shouldSuppressBucketReport(at: timestamp) else { return }
         let beyondStreamingGlance = geometry.distanceFromBottom >= HCChatScrollRecoveryPolicy.streamingGlanceThreshold
         if beyondStreamingGlance != reportedBeyondStreamingGlance {
             reportedBeyondStreamingGlance = beyondStreamingGlance
@@ -437,6 +492,7 @@ public final class ChatCollectionListCoordinator: NSObject, UICollectionViewDele
     public func collectionView(_ collectionView: UICollectionView, shouldHighlightItemAt indexPath: IndexPath) -> Bool { false }
 
     public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        cancelResizeAnchor()
         self.collectionView?.isAnimatingProgrammaticScroll = false
         lastDragOffsetY = scrollView.contentOffset.y
         callbacks.onUserVerticalDrag?(0, true)
@@ -474,6 +530,7 @@ public final class ChatCollectionListCoordinator: NSObject, UICollectionViewDele
 
     /// A status-bar tap is the reader's own scroll to the top: it stops following the bottom.
     public func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+        cancelResizeAnchor()
         self.collectionView?.isAnimatingProgrammaticScroll = true
         setPhase(.interacting)
         return true

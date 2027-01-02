@@ -254,32 +254,43 @@ public struct HCHighlightedCodeText: View, Equatable {
             && lhs.selectable == rhs.selectable && lhs.wrapsLines == rhs.wrapsLines
     }
 
+    @ViewBuilder
     public var body: some View {
-        // A block seen before (this view or a recycled one) is highlighted on its first frame.
-        let display = HighlightedCodeCache.prepareDisplay(
-            code: code, language: language, isDark: palette.isDark,
-            deferHighlighting: deferHighlighting, local: localHighlight
-        )
-        let shown = display.shown
-        #if DEBUG
-        let _ = shown.map { _ in RenderProbe.hit(RenderProbe.highlightedCodeShown, scope: probeScope) }
-        #endif
-        codeText(shown)
-            .task(id: shown == nil ? display.key : nil) {
-                guard let cacheKey = display.key, shown == nil else { return }
-                let rawCode = code
-                let rawLang = language
-                let dark = palette.isDark
-                // Tokenizing and attributing both run off the main actor; the result is shared
-                // when it fits the cache and held by this view either way.
-                let result = await OffMainWork.run(priority: .utility) {
-                    HighlightedCodeCache.highlight(code: rawCode, key: cacheKey) {
-                        HCSyntaxHighlighter.highlight(rawCode, language: rawLang, isDark: dark)
+        if !deferHighlighting, HCLongCodeSlicePlan.shouldSlice(code) {
+            HCLongCodeSlicedView(
+                code: code,
+                language: language,
+                selectable: selectable,
+                wrapsLines: wrapsLines
+            )
+            .equatable()
+        } else {
+            // A block seen before (this view or a recycled one) is highlighted on its first frame.
+            let display = HighlightedCodeCache.prepareDisplay(
+                code: code, language: language, isDark: palette.isDark,
+                deferHighlighting: deferHighlighting, local: localHighlight
+            )
+            let shown = display.shown
+            #if DEBUG
+            let _ = shown.map { _ in RenderProbe.hit(RenderProbe.highlightedCodeShown, scope: probeScope) }
+            #endif
+            codeText(shown)
+                .task(id: shown == nil ? display.key : nil) {
+                    guard let cacheKey = display.key, shown == nil else { return }
+                    let rawCode = code
+                    let rawLang = language
+                    let dark = palette.isDark
+                    // Tokenizing and attributing both run off the main actor; the result is shared
+                    // when it fits the cache and held by this view either way.
+                    let result = await OffMainWork.run(priority: .utility) {
+                        HighlightedCodeCache.highlight(code: rawCode, key: cacheKey) {
+                            HCSyntaxHighlighter.highlight(rawCode, language: rawLang, isDark: dark)
+                        }
                     }
+                    guard !Task.isCancelled else { return }
+                    localHighlight = result
                 }
-                guard !Task.isCancelled else { return }
-                localHighlight = result
-            }
+        }
     }
 }
 

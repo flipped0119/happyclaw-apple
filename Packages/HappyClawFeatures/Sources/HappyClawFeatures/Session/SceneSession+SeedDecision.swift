@@ -32,6 +32,7 @@ extension SceneSession {
         var hasComposerAttachments: Bool
         var selectedTab: AppTab
         var chatInboxPresented: Bool
+        var isSafeMode: Bool = false
     }
 
     enum SeedSelectionDecision: Equatable, Sendable {
@@ -75,7 +76,7 @@ extension SceneSession {
 
     /// Pure decision table for initial and post-cache-hydration workspace/session seeding.
     nonisolated static func resolveSeedSelection(_ inputs: SeedSelectionInputs) -> SeedSelectionDecision {
-        guard inputs.isConnected, !inputs.workspaceJids.isEmpty, !inputs.hasBlockingPendingSystemRoute,
+        guard inputs.isConnected, !inputs.isSafeMode, !inputs.workspaceJids.isEmpty, !inputs.hasBlockingPendingSystemRoute,
               !(inputs.hasActiveWorkspaceFilesSheet
                 && inputs.sceneSelectedWorkspaceJid.map(inputs.workspaceJids.contains) == true) else {
             return .noOp

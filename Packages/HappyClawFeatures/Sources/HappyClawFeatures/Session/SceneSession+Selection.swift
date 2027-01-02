@@ -1,11 +1,16 @@
 import Foundation
 import HappyClawCore
+import HappyClawDiagnostics
 import HappyClawKit
 import HappyClawSession
 import HappyClawFeatureSupport
 
 @MainActor
 extension SceneSession {
+    public var isLaunchSafeModeActive: Bool {
+        launchSafeModeOverride ?? HCLaunchGuard.shared.isSafeMode
+    }
+
     // MARK: - Session Selection & Initial Seeding
 
     /// Synchronous half of a session switch scoped strictly to this window: updates this scene's
@@ -42,6 +47,11 @@ extension SceneSession {
         HCPerf.mark("session.select", private: sessionId)
         let backing = store
         voiceDictation.cancel()
+        let nextKey = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
+        stopSendGuard.activateSession(
+            nextKey,
+            isGenerating: backing.isSessionRunning(workspaceJid: workspaceJid, sessionId: sessionId)
+        )
         backing.tracePrefetchTask?.cancel()
         backing.tracePrefetchTask = nil
         hasProvisionalCacheSeed = isProvisionalSeed
@@ -366,6 +376,9 @@ extension SceneSession {
     ) async -> Bool {
         let canContinue = AppLockActionGate.continuationCheck(for: store)
         guard canContinue() else { return false }
+        if HCLaunchGuard.shared.isSafeMode, store.selectedSessionId == nil {
+            return canContinue()
+        }
         let list = store.workspaces
         let savedSession = store.userDefaults.string(forKey: store.scopedDefaultsKey(AppStore.lastSessionDefaultsKey))
         let workspace: String
@@ -518,6 +531,11 @@ extension SceneSession {
                 && scene.composerAttachments.isEmpty
                 && scene.composerPastedBlocks.isEmpty
             if scene.selectedWorkspaceJid == nil || scene.hasProvisionalCacheSeed || canUpgradeEmpty {
+                // In crash-loop safe mode, skip auto-restoring the last session so the user lands
+                // safely on the conversation list and chooses a conversation manually.
+                if scene.isLaunchSafeModeActive {
+                    continue
+                }
                 // Resolve `candidateWs` with the exact priority order used by `resolveSeedSelection`
                 // (`sceneSelected -> saved -> storeSelected -> first`, ignoring `sceneSelected` on
                 // provisional cache-seed upgrades) so we never seed before that workspace's page 1 loads.
@@ -675,6 +693,9 @@ extension SceneSession {
         guard case .connected = backing.connectionState, !backing.workspaces.isEmpty else {
             return nil
         }
+        guard !isLaunchSafeModeActive else {
+            return nil
+        }
         let isAwaitingInitialLiveWorkspaces = backing.needsLiveBootstrapAfterCacheHydration
             && (backing.currentUser == nil || backing.isLoadingSessions || backing.pendingLiveBootstrapTask != nil)
         let isProvisionalReconcile = hasProvisionalCacheSeed && !isAwaitingInitialLiveWorkspaces
@@ -732,7 +753,8 @@ extension SceneSession {
             hasActiveNewSessionSheet: newSessionWorkspaceJid != nil,
             hasActiveWorkspaceFilesSheet: showWorkspaceFilesSheet, hasComposerDraftText: hasComposerDraft,
             hasComposerAttachments: !composerAttachments.isEmpty || !composerPastedBlocks.isEmpty, selectedTab: selectedTab,
-            chatInboxPresented: chatInboxPresented
+            chatInboxPresented: chatInboxPresented,
+            isSafeMode: isLaunchSafeModeActive
         )
 
         switch Self.resolveSeedSelection(inputs) {

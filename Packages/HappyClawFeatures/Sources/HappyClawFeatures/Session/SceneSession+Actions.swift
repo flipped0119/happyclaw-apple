@@ -109,9 +109,143 @@ extension SceneSession {
 
     // MARK: - Session Operations (Window-Scoped Target)
 
-    public func stopActiveSession() async {
-        guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId else { return }
-        _ = await store.interruptSession(workspaceJid: wsJid, sessionId: sid)
+    /// Unified stop entry shared by all UI triggers (composer Stop button, Esc, `⌘.` command
+    /// palette, menu bar `WindowCommands`, compact chrome, and chat surface).
+    ///
+    /// Enters `stopping` immediately on frame 0 via `stopSendGuard`, suppresses duplicates within
+    /// 10 s `stopPatience`, automatically clears stale deduplication on retry after 10 s, pins the
+    /// immutable `(workspaceJid, sessionId, accountSessionID)` target at invocation time, and rolls
+    /// back local stopping immediately if the request explicitly fails while still generating.
+    @discardableResult
+    public func stopActiveSession() async -> Bool {
+        guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId else { return false }
+        let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
+        let originAccountID = accountSession?.id
+        let isRunning = store.isSessionRunning(workspaceJid: wsJid, sessionId: sid)
+        let hasStaleStoreStop = store.stoppingSessionKeys.contains(key)
+        guard isRunning || hasStaleStoreStop else { return false }
+        guard let request = stopSendGuard.beginStop(isGenerating: true, sessionKey: key) else {
+            return false
+        }
+        return await dispatchGuardedStop(
+            workspaceJid: wsJid,
+            sessionId: sid,
+            expectedAccountSessionID: originAccountID,
+            request: request
+        )
+    }
+
+    /// Synchronous entry point for UI button/shortcut taps that need 0-frame `stopping` feedback
+    /// before launching the async stop task (shares the exact same guard & patience recovery path
+    /// as `stopActiveSession()`).
+    @discardableResult
+    public func beginGuardedStopActiveSession(isGenerating: Bool) -> Bool {
+        guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId else { return false }
+        let key = SessionAddress.runtimeJid(workspaceJid: wsJid, sessionId: sid)
+        let originAccountID = accountSession?.id
+        guard let request = stopSendGuard.beginStop(isGenerating: isGenerating, sessionKey: key) else {
+            return false
+        }
+        Task { @MainActor in
+            _ = await self.dispatchGuardedStop(
+                workspaceJid: wsJid,
+                sessionId: sid,
+                expectedAccountSessionID: originAccountID,
+                request: request
+            )
+        }
+        return true
+    }
+
+    /// Explicit force-retry overload (primarily for deterministic tests exercising deduplication).
+    @discardableResult
+    public func stopActiveSession(forceRetryAfterPatience: Bool) async -> Bool {
+        guard let wsJid = selectedWorkspaceJid, let sid = selectedSessionId else { return false }
+        return await stopSession(
+            workspaceJid: wsJid,
+            sessionId: sid,
+            expectedAccountSessionID: accountSession?.id,
+            forceRetryAfterPatience: forceRetryAfterPatience
+        )
+    }
+
+    private func dispatchGuardedStop(
+        workspaceJid: String,
+        sessionId: String,
+        expectedAccountSessionID: AccountSessionID?,
+        request: HCStopSendGuardController.StopRequest
+    ) async -> Bool {
+        let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
+        let guardController = stopSendGuard
+        let delivered = await stopSession(
+            workspaceJid: workspaceJid,
+            sessionId: sessionId,
+            expectedAccountSessionID: expectedAccountSessionID,
+            forceRetryAfterPatience: request.isPatienceRetry
+        )
+        if !delivered,
+           accountSession?.id == expectedAccountSessionID,
+           store.isSessionRunning(workspaceJid: workspaceJid, sessionId: sessionId) {
+            guardController.cancelStop(token: request.token, sessionKey: key)
+        }
+        return delivered
+    }
+
+    /// Dispatches an account-scoped interrupt request for a fixed `(workspaceJid, sessionId)` target.
+    ///
+    /// Runs inside `store.taskScope.spawnKeyed("stop-request:\(key)")` with a per-session monotonic
+    /// dispatch generation fence so:
+    /// - closing the initiating window (`SceneSession.disconnect()`) never cancels an in-flight
+    ///   stop request or leaves `store.stoppingSessionKeys` stranded for sibling windows;
+    /// - ordinary duplicate stops never cancel an in-flight stop request;
+    /// - a 10 s patience retry isolates any late result from the cancelled superseded request.
+    @discardableResult
+    public func stopSession(
+        workspaceJid: String,
+        sessionId: String,
+        expectedAccountSessionID: AccountSessionID? = nil,
+        forceRetryAfterPatience: Bool = false
+    ) async -> Bool {
+        if let expectedAccountSessionID, accountSession?.id != expectedAccountSessionID {
+            return false
+        }
+        let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
+        let backing = store
+        let guardController = stopSendGuard
+        if forceRetryAfterPatience {
+            // 10s stop-patience expired while a previous interrupt request remained hung or wedged:
+            // cancel the superseded account-scoped stop task and clear store deduplication.
+            backing.taskScope.cancel(key: "stop-request:\(key)")
+            backing.cancelInterruptFallback(for: key)
+            backing.stoppingSessionKeys.remove(key)
+        } else if backing.stoppingSessionKeys.contains(key) {
+            // Ordinary duplicate stop (e.g. sibling window command palette) must not cancel the
+            // already in-flight account-scoped stop request.
+            return false
+        }
+        let dispatchGeneration = guardController.nextDispatchGeneration(for: key)
+        final class DeliveryBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = false
+            func set(_ next: Bool) { lock.withLock { value = next } }
+            func get() -> Bool { lock.withLock { value } }
+        }
+        let box = DeliveryBox()
+        let task = backing.taskScope.spawnKeyed("stop-request:\(key)") { @MainActor in
+            let delivered = await backing.interruptSession(workspaceJid: workspaceJid, sessionId: sessionId)
+            // Fence late completions from cancelled/superseded stop attempts so they never leak
+            // results or overwrite state belonging to a newer patience retry.
+            guard !Task.isCancelled,
+                  guardController.isCurrentDispatchGeneration(dispatchGeneration, for: key) else {
+                return
+            }
+            box.set(delivered)
+        }
+        await task.value
+        guard guardController.isCurrentDispatchGeneration(dispatchGeneration, for: key) else {
+            return false
+        }
+        return box.get()
     }
 
     public func clearActiveHistory(sessionKey: String? = nil) async {

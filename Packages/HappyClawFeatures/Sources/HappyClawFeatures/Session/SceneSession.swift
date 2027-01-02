@@ -62,6 +62,15 @@ public final class SceneSession: Identifiable {
     /// Per-window speech-to-text dictation controller so switching sessions or dictating in one
     /// window never cancels or collides with a sibling window sharing the same `AccountSession`.
     let voiceDictation = ComposerVoiceDictation()
+    /// Fallback Stop ↔ Send guard used only before an `AccountSession` is bound; once bound,
+    /// all windows share `accountSession.stopSendGuard` so 10 s stop-patience recovery survives
+    /// closing the initiating window.
+    @ObservationIgnored private let fallbackStopSendGuard = HCStopSendGuardController()
+    public var stopSendGuard: HCStopSendGuardController {
+        accountSession?.stopSendGuard ?? fallbackStopSendGuard
+    }
+    /// Test-injectable safe-mode override (defaults to `HCLaunchGuard.shared.isSafeMode`).
+    @ObservationIgnored public var launchSafeModeOverride: Bool?
     @ObservationIgnored var isApplyingSelectionBatch = false
 
     public var selectedWorkspaceJid: String? {
@@ -480,6 +489,9 @@ public final class SceneSession: Identifiable {
         guard !isDisconnected else { return }
         isDisconnected = true
         voiceDictation.cancel()
+        // Never reset `accountSession?.stopSendGuard` on window close: sibling windows must
+        // inherit any in-flight stop deadline for 10s patience recovery.
+        fallbackStopSendGuard.reset()
         HCInteractionTiming.removeScope(timingScope)
         environment.unregisterSceneSession(self)
     }
@@ -489,6 +501,7 @@ public final class SceneSession: Identifiable {
     /// so old account state cannot leak across windows.
     public func rebind(to nextSession: AccountSession?) {
         voiceDictation.cancel()
+        fallbackStopSendGuard.reset()
         HCInteractionTiming.cancelAll(inScope: timingScope)
         accountSession = nextSession
         isSwitchingSessionDraft = true

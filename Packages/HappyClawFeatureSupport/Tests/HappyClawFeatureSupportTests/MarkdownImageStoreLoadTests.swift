@@ -97,10 +97,25 @@ struct MarkdownImageStoreLoadTests {
         let store = MarkdownImageStore(remoteFetcher: { _ in await gate.fetch() })
         let closed = AccountTaskScope()
         closed.cancelAll()
+        // Closed accounts exit before dispatching any remote request or mutating cache.
         #expect(await store.load(.remote(url), workspace: nil, scope: closed) == nil)
+        #expect(await gate.calls == 0)
         #expect(store.cachedData(forKey: MarkdownImageStore.remoteCacheKey(url)) == nil)
+
+        // Closing an account while a remote download is already in flight must not cache its late bytes.
+        let inFlightGate = FetchGate()
+        let inFlightStore = MarkdownImageStore(remoteFetcher: { _ in await inFlightGate.fetch() })
+        let closingScope = AccountTaskScope()
+        let task = Task { await inFlightStore.load(.remote(url), workspace: nil, scope: closingScope) }
+        await inFlightGate.until { calls, _ in calls == 1 }
+        closingScope.cancelAll()
+        await inFlightGate.open()
+        #expect(await task.value == nil)
+        #expect(inFlightStore.cachedData(forKey: MarkdownImageStore.remoteCacheKey(url)) == nil)
+
+        // An active account fetches once and caches cleanly.
         #expect(await store.load(.remote(url), workspace: nil, scope: AccountTaskScope()) != nil)
-        #expect(await gate.calls == 2)
+        #expect(await gate.calls == 1)
     }
 
     @Test func plainHTTPIsNeverFetched() async {

@@ -369,33 +369,61 @@ public struct MarkdownImageView: View {
         guard let host = chatUIHost, let images = host.markdownImageStore else { phase = .failed("图片无法加载"); return }
         let slot = self.slot
         let effectiveSource = self.resolvedSource
-        // A decoded or byte-cache hit means this URL was already approved in this account
-        // session, so it shows without asking again; keep both keys URL-derived for that reason.
-        let cachedBytes: Bool
-        if case .remote(let url) = effectiveSource {
-            cachedBytes = images.cachedData(forKey: MarkdownImageStore.remoteCacheKey(url)) != nil
-        } else { cachedBytes = false }
-        switch MarkdownImageStore.loadGate(effectiveSource, remoteApproved: remoteAllowed,
-                                           hasDecoded: images.decoded(forKey: slot) != nil, hasCachedBytes: cachedBytes) {
-        case .askConsent(let host): phase = .awaitingConsent(host); return
-        case .unsupported(let reason): phase = .unsupported(reason); return
-        case .proceed: break
-        }
-        if let restored = images.decoded(forKey: slot) {
-            phase = .loaded(restored.data, restored.bitmap, isAnimated: restored.isAnimated, slot: slot)
-            // Shown from cache without a fresh tap: never contact the remote host again on our own.
-            if !MarkdownImageStore.refreshesAfterRestore(effectiveSource, remoteApproved: remoteAllowed) { return }
-        } else {
-            let alreadyShown: Bool
-            if case .loaded(_, _, _, let shown) = phase { alreadyShown = shown == slot } else { alreadyShown = false }
-            if !alreadyShown { phase = .loading }
-        }
         let resetGen = images.resetGeneration
-        var fetched = await host.loadMarkdownImageWithPolicy(effectiveSource, sessionKey: sessionKey)
-        // If a subdirectory document referenced a workspace-root path (e.g. `![a](/assets/a.png)` or
-        // a `customCwd` absolute path), fall back from `baseDirectory + path` to the unprefixed source.
-        if fetched == nil, effectiveSource != source, !Task.isCancelled {
-            fetched = await host.loadMarkdownImageWithPolicy(source, sessionKey: sessionKey)
+        let fetched: MarkdownImageStore.CachedDownloadResult?
+
+        if case .remote(let url) = effectiveSource, !remoteAllowed {
+            // Unconsented load path: allow memory/disk cache hits (previously approved by this
+            // account) without ever contacting the remote host on a cache miss or vanished file.
+            if let restored = images.decoded(forKey: slot) {
+                phase = .loaded(restored.data, restored.bitmap, isAnimated: restored.isAnimated, slot: slot)
+                return
+            }
+            guard MarkdownImageStore.allowsRemoteURL(url) else {
+                phase = .unsupported("出于安全考虑，只加载公网 https 地址的图片")
+                return
+            }
+            let shouldProbeLocalCache = images.hasCachedBytes(forRemote: url) || images.hasUnwarmedRemoteDiskCache
+            if shouldProbeLocalCache {
+                if let cachedBytes = await images.loadCachedRemoteImageOnly(url) {
+                    fetched = MarkdownImageStore.CachedDownloadResult(data: cachedBytes, cacheable: true)
+                } else {
+                    if !Task.isCancelled {
+                        phase = .awaitingConsent(url.host() ?? url.absoluteString)
+                    }
+                    return
+                }
+            } else {
+                phase = .awaitingConsent(url.host() ?? url.absoluteString)
+                return
+            }
+        } else {
+            let cachedBytes: Bool
+            if case .remote(let url) = effectiveSource {
+                cachedBytes = images.hasCachedBytes(forRemote: url)
+            } else { cachedBytes = false }
+            switch MarkdownImageStore.loadGate(effectiveSource, remoteApproved: remoteAllowed,
+                                               hasDecoded: images.decoded(forKey: slot) != nil, hasCachedBytes: cachedBytes) {
+            case .askConsent(let host): phase = .awaitingConsent(host); return
+            case .unsupported(let reason): phase = .unsupported(reason); return
+            case .proceed: break
+            }
+            if let restored = images.decoded(forKey: slot) {
+                phase = .loaded(restored.data, restored.bitmap, isAnimated: restored.isAnimated, slot: slot)
+                // Shown from cache without a fresh tap: never contact the remote host again on our own.
+                if !MarkdownImageStore.refreshesAfterRestore(effectiveSource, remoteApproved: remoteAllowed) { return }
+            } else {
+                let alreadyShown: Bool
+                if case .loaded(_, _, _, let shown) = phase { alreadyShown = shown == slot } else { alreadyShown = false }
+                if !alreadyShown { phase = .loading }
+            }
+            var loaded = await host.loadMarkdownImageWithPolicy(effectiveSource, sessionKey: sessionKey)
+            // If a subdirectory document referenced a workspace-root path (e.g. `![a](/assets/a.png)` or
+            // a `customCwd` absolute path), fall back from `baseDirectory + path` to the unprefixed source.
+            if loaded == nil, effectiveSource != source, !Task.isCancelled {
+                loaded = await host.loadMarkdownImageWithPolicy(source, sessionKey: sessionKey)
+            }
+            fetched = loaded
         }
         guard let fetched else {
             // A failed refresh keeps a still-valid image that was restored for this slot.
