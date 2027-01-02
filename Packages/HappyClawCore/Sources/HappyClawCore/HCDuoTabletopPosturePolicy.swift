@@ -70,12 +70,17 @@ public enum HCDuoTabletopPosturePolicy: Sendable {
         isBookPostureActive: Bool = false,
         forcedTabletopOverride: Bool = false
     ) -> Bool {
+        // Active Book Posture strictly overrides modal/scroll deferral so Book and Tabletop
+        // arrangement controllers can never be mounted concurrently.
+        if isBookPostureActive {
+            return false
+        }
         let wants = wantsTabletopPosture(
             isRegularWidth: isRegularWidth,
             width: width,
             height: height,
             hingeState: hingeState,
-            isBookPostureActive: isBookPostureActive,
+            isBookPostureActive: false,
             forcedTabletopOverride: forcedTabletopOverride
         )
         return resolvedTabletopPosture(

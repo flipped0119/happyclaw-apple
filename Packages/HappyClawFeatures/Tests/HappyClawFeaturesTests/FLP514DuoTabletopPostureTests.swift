@@ -759,11 +759,18 @@ struct FLP514DuoTabletopPostureTests {
             )
         }
 
-        // 1. Active user scroll drag far from bottom defers swap and reconciles when scroll returns to idle.
+        // 1. Active user scroll drag far from bottom defers entering Tabletop and reconciles when idle.
         scroll.syncBottomState(distanceFromBottom: 320, isStranded: false)
         scroll.handle(.scrollPhaseChanged(old: .idle, new: .interacting))
         #expect(ChatTabletopScrollPreserver.isScrollTransitionInFlight(scroll: scroll, searchJumpInFlightUntil: nil, now: fixedNow))
         #expect(!probe.resolvedNextPosture(currentTabletopPosture: false))
+
+        // Active shell Book Posture MUST immediately exit Tabletop even while scrolling is in flight
+        // so Book and Tabletop arrangement controllers can never be active simultaneously.
+        probe.bookPostureActiveOverride = { true }
+        #expect(!probe.resolvedNextPosture(currentTabletopPosture: true))
+        probe.bookPostureActiveOverride = nil
+
         scroll.handle(.scrollPhaseChanged(old: .interacting, new: .idle))
         #expect(!scroll.followLatch.isFollowing)
 
@@ -772,6 +779,49 @@ struct FLP514DuoTabletopPostureTests {
         #expect(ChatTabletopScrollPreserver.isScrollTransitionInFlight(scroll: scroll, searchJumpInFlightUntil: jumpDeadline, now: fixedNow))
         #expect(!probe.resolvedNextPosture(currentTabletopPosture: false))
         jumpDeadline = nil
+
+        // 3. Long multi-part message search match preserves the exact matched part (> 0) across remount.
+        let longBody = Array(repeating: String(repeating: "Alpha paragraph content. ", count: 40), count: 4).joined(separator: "\n\n")
+            + "\n\nUniqueDeepNeedleTargetInLaterPart"
+        let longMessage = ChatMessage(
+            id: "msg-long",
+            chatJid: "web:home",
+            sender: "assistant",
+            senderName: "Assistant",
+            content: longBody,
+            timestamp: "2027-01-01T00:00:21Z",
+            isFromMe: true
+        )
+        let expectedPart = ChatCollectionLayoutInput.searchHitPart(in: longMessage, query: "UniqueDeepNeedleTargetInLaterPart")
+        #expect(expectedPart > 0)
+        rememberedAnchors[sessionKey] = "msg-long"
+        adapter.topVisibleMessageId = "msg-long"
+        scroll.pendingRecoveryRemount = nil
+        let restoredPart = ChatTabletopScrollPreserver.prepareForPostureSwap(
+            scroll: scroll,
+            activeSessionKey: sessionKey,
+            isSearchBarVisible: true,
+            searchQuery: "UniqueDeepNeedleTargetInLaterPart",
+            activeSearchMatchMessageId: "msg-long",
+            messages: [longMessage],
+            fallbackAnchorId: "msg-long"
+        )
+        #expect(restoredPart == ChatTabletopSearchMatchRestore(sessionKey: sessionKey, messageId: "msg-long", part: expectedPart))
+
+        // If the user scrolled away from the search hit to another message, do NOT override back to the search hit.
+        adapter.topVisibleMessageId = "msg-5"
+        rememberedAnchors[sessionKey] = "msg-5"
+        scroll.pendingRecoveryRemount = nil
+        let scrolledAwayRestore = ChatTabletopScrollPreserver.prepareForPostureSwap(
+            scroll: scroll,
+            activeSessionKey: sessionKey,
+            isSearchBarVisible: true,
+            searchQuery: "UniqueDeepNeedleTargetInLaterPart",
+            activeSearchMatchMessageId: "msg-long",
+            messages: [longMessage],
+            fallbackAnchorId: "msg-long"
+        )
+        #expect(scrolledAwayRestore == nil)
 
         // Unmeasured fallback anchor preserves active search target when topVisibleId is momentarily nil.
         rememberedAnchors.removeAll()

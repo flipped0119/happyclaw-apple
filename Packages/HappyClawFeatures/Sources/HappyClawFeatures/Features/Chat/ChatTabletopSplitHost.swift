@@ -330,14 +330,13 @@ final class ChatTabletopDeferralProbeBox {
     }
 
     func resolvedNextPosture(currentTabletopPosture: Bool) -> Bool {
+        if isShellBookPostureActive { return false }
         let desired = wantsTabletop
         guard desired != currentTabletopPosture else { return currentTabletopPosture }
         return ChatTabletopPostureSupport.resolveActivePosture(
             supportsNativeSplit: supportsNativeSplit, isRegularWidth: isRegularWidth,
-            geometry: geometry, hingeState: hingeState,
-            hasActiveModal: shouldDeferPostureSwap,
-            currentTabletopPosture: currentTabletopPosture,
-            isBookPostureActive: isShellBookPostureActive,
+            geometry: geometry, hingeState: hingeState, hasActiveModal: shouldDeferPostureSwap,
+            currentTabletopPosture: currentTabletopPosture, isBookPostureActive: false,
             forcedTabletopOverride: forcedTabletopOverride
         )
     }

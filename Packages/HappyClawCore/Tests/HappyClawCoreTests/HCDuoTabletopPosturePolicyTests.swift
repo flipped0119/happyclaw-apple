@@ -139,6 +139,19 @@ struct HCDuoTabletopPosturePolicyTests {
                 forcedTabletopOverride: true
             )
         )
+        // Active Book Posture overrides modal/scroll deferral so Book and Tabletop can NEVER coexist.
+        #expect(
+            !HCDuoTabletopPosturePolicy.isTabletopPosture(
+                isRegularWidth: true,
+                width: 669,
+                height: 951,
+                hingeState: halfOpen,
+                hasActiveModal: true,
+                currentTabletopPosture: true,
+                isBookPostureActive: true,
+                forcedTabletopOverride: true
+            )
+        )
 
         // Mutual exclusion invariant across representative regular sizes.
         let sizes: [(CGFloat, CGFloat)] = [(669, 951), (951, 669), (760, 760), (820, 1180), (1180, 820)]
