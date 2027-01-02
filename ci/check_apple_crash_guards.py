@@ -293,9 +293,142 @@ def line_number_at(text: str, pos: int) -> int:
 # ---------------------------------------------------------------------------
 
 _COND_DIRECTIVE_RE = re.compile(r"^\s*#(if|elseif|else|endif)\b(.*)$")
+_SKIP_DIRECTIVE_RE = re.compile(r"^\s*#(?:if|elseif|else|endif|sourceLocation|warning|error)\b")
 _COND_TOKEN_RE = re.compile(r"&&|\|\||!|\(|\)|[A-Za-z_]\w*(?:\s*\([^()]*\))?")
 _CAN_IMPORT_RE = re.compile(r"^canImport\s*\(\s*([A-Za-z_]\w*)")
 _OS_RE = re.compile(r"^os\s*\(\s*([A-Za-z_]\w*)\s*\)$")
+
+
+@dataclass(frozen=True)
+class _CondDirective:
+    line_idx: int
+    kw: str
+    expr: str
+    atoms: frozenset[str]
+
+
+def _extract_cond_atoms(expr: str) -> frozenset[str]:
+    atoms: set[str] = set()
+    for tok in _COND_TOKEN_RE.findall(expr):
+        if tok in ("&&", "||", "!", "(", ")", "true", "false"):
+            continue
+        ci = _CAN_IMPORT_RE.match(tok)
+        if ci:
+            atoms.add(f"canImport({ci.group(1)})")
+            continue
+        osm = _OS_RE.match(tok)
+        if osm:
+            atoms.add(f"os({osm.group(1)})")
+            continue
+        atoms.add(tok)
+    return frozenset(atoms)
+
+
+def _parse_cond_directives(code: str) -> list[_CondDirective]:
+    directives: list[_CondDirective] = []
+    for idx, line in enumerate(code.splitlines()):
+        m = _COND_DIRECTIVE_RE.match(line)
+        if m:
+            kw, rest = m.group(1), m.group(2).strip()
+            atoms = _extract_cond_atoms(rest) if kw in ("if", "elseif") else frozenset()
+            directives.append(_CondDirective(line_idx=idx, kw=kw, expr=rest, atoms=atoms))
+    return directives
+
+
+def _eval_lines_reachability(
+    directives: list[_CondDirective],
+    env: dict[str, int],
+    query_lines: list[int],
+) -> dict[int, bool]:
+    """Evaluate reachability for sorted 0-based `query_lines` under `env`."""
+    stack: list[list[bool]] = []
+    result: dict[int, bool] = {}
+    qi = 0
+    nq = len(query_lines)
+    for d in directives:
+        while qi < nq and query_lines[qi] < d.line_idx:
+            result[query_lines[qi]] = all(frame[0] for frame in stack)
+            qi += 1
+        if qi < nq and query_lines[qi] == d.line_idx:
+            result[query_lines[qi]] = False
+            qi += 1
+        if d.kw == "if":
+            val = _eval_condition_expr(d.expr, env)
+            stack.append([val != _FALSE, val == _TRUE])
+        elif d.kw == "elseif" and stack:
+            if stack[-1][1]:
+                stack[-1][0] = False
+            else:
+                val = _eval_condition_expr(d.expr, env)
+                stack[-1][0] = val != _FALSE
+                stack[-1][1] = val == _TRUE
+        elif d.kw == "else" and stack:
+            stack[-1][0] = not stack[-1][1]
+            stack[-1][1] = True
+        elif d.kw == "endif" and stack:
+            stack.pop()
+        if qi >= nq:
+            break
+    while qi < nq:
+        result[query_lines[qi]] = all(frame[0] for frame in stack)
+        qi += 1
+    return result
+
+
+def _branch_stacks_for_lines(
+    directives: list[_CondDirective],
+    query_lines: list[int],
+) -> dict[int, tuple[tuple[int, int], ...]]:
+    """Return structural `(block_id, branch_idx)` stacks for sorted 0-based `query_lines`."""
+    stack: list[list[int]] = []
+    next_block_id = 0
+    result: dict[int, tuple[tuple[int, int], ...]] = {}
+    qi = 0
+    nq = len(query_lines)
+    for d in directives:
+        while qi < nq and query_lines[qi] < d.line_idx:
+            result[query_lines[qi]] = tuple((f[0], f[1]) for f in stack)
+            qi += 1
+        if qi < nq and query_lines[qi] == d.line_idx:
+            result[query_lines[qi]] = tuple((f[0], f[1]) for f in stack)
+            qi += 1
+        if d.kw == "if":
+            stack.append([next_block_id, 0])
+            next_block_id += 1
+        elif d.kw in ("elseif", "else") and stack:
+            stack[-1][1] += 1
+        elif d.kw == "endif" and stack:
+            stack.pop()
+        if qi >= nq:
+            break
+    while qi < nq:
+        result[query_lines[qi]] = tuple((f[0], f[1]) for f in stack)
+        qi += 1
+    return result
+
+
+def _collect_scope_cond_atoms(
+    directives: list[_CondDirective],
+    start_line_idx: int,
+    end_line_idx: int,
+) -> frozenset[str]:
+    """Collect atomic `#if`/`#elseif` conditions that affect lines in `[start_line_idx, end_line_idx]`."""
+    open_frames: list[set[str]] = []
+    atoms: set[str] = set()
+    for d in directives:
+        if d.line_idx > end_line_idx:
+            break
+        if d.kw == "if":
+            open_frames.append(set(d.atoms))
+        elif d.kw == "elseif" and open_frames:
+            open_frames[-1].update(d.atoms)
+        elif d.kw == "endif" and open_frames:
+            frame_atoms = open_frames.pop()
+            if d.line_idx >= start_line_idx:
+                atoms.update(frame_atoms)
+    for frame_atoms in open_frames:
+        atoms.update(frame_atoms)
+    return frozenset(atoms)
 
 
 def _eval_condition_expr(expr: str, env: dict[str, int]) -> int:
@@ -597,14 +730,283 @@ def _is_sanitized_filename_expr(expr: str) -> bool:
     return close_paren == len(s_code) - 1
 
 
-def _scan_chained_modifiers(code: str, start_idx: int) -> list[tuple[str, int, int]]:
+def _strip_outer_parens(expr: str) -> str:
+    """Repeatedly strip balanced outer `(...)` wrapping the entire expression."""
+    s = expr.strip()
+    while len(s) >= 2 and s[0] == "(" and s[-1] == ")":
+        if find_matching_delim(s, 0, "(", ")") == len(s) - 1:
+            s = s[1:-1].strip()
+        else:
+            break
+    return s
+
+
+def _parse_single_string_literal(expr: str) -> tuple[bool, bool, list[str]]:
+    """Parse `expr` if it is a single Swift string literal.
+
+    Returns `(is_string_literal, has_interpolation, static_chunks)`.
+    """
+    s = expr.strip()
+    n = len(s)
+    if n < 2:
+        return (False, False, [])
+    hashes = 0
+    while hashes < n and s[hashes] == "#":
+        hashes += 1
+    if hashes >= n or s[hashes] != '"':
+        return (False, False, [])
+    is_multiline = hashes + 2 < n and s[hashes : hashes + 3] == '"""'
+    delim_len = 3 if is_multiline else 1
+    end_delim = ('"""' if is_multiline else '"') + ("#" * hashes)
+    i = hashes + delim_len
+    chunks: list[str] = []
+    cur: list[str] = []
+    has_interpolation = False
+    while i < n:
+        if s.startswith(end_delim, i):
+            end_pos = i + len(end_delim)
+            if end_pos == n:
+                chunks.append("".join(cur))
+                return (True, has_interpolation, chunks)
+            return (False, False, [])
+        if s[i] == "\\" and i + 1 + hashes < n and s[i + 1 : i + 1 + hashes] == "#" * hashes:
+            next_idx = i + 1 + hashes
+            if s[next_idx] == "(":
+                has_interpolation = True
+                chunks.append("".join(cur))
+                cur = []
+                # Skip balanced interpolation expression `(...)`
+                close_p = find_matching_delim(s, next_idx, "(", ")")
+                if close_p >= n:
+                    return (False, False, [])
+                i = close_p + 1
+                continue
+            # Regular escape sequence (e.g. \n, \t, \\, \")
+            esc = s[next_idx]
+            if esc == "\\":
+                cur.append("\\")
+            elif esc in ("n", "r", "t", "0"):
+                cur.append("\x00")
+            else:
+                cur.append(esc)
+            i = next_idx + 1
+            continue
+        if not is_multiline and s[i] == "\n":
+            return (False, False, [])
+        cur.append(s[i])
+        i += 1
+    return (False, False, [])
+
+
+def _split_top_level_ternary(expr: str) -> tuple[str, str] | None:
+    """If `expr` is a top-level ternary `cond ? then_expr : else_expr`, return `(then_expr, else_expr)`."""
+    code = strip_comments_and_strings(expr)
+    n = len(code)
+    paren = bracket = brace = 0
+    q_idx = -1
+    q_depth = 0
+    for i, ch in enumerate(code):
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren = max(0, paren - 1)
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            bracket = max(0, bracket - 1)
+        elif ch == "{":
+            brace += 1
+        elif ch == "}":
+            brace = max(0, brace - 1)
+        elif paren == 0 and bracket == 0 and brace == 0:
+            if ch == "?" and i > 0 and code[i - 1].isspace() and i + 1 < n and code[i + 1].isspace():
+                if q_idx == -1:
+                    q_idx = i
+                q_depth += 1
+            elif ch == ":" and q_idx != -1:
+                q_depth -= 1
+                if q_depth == 0:
+                    return (expr[q_idx + 1 : i].strip(), expr[i + 1 :].strip())
+    return None
+
+
+def _split_top_level_nil_coalescing(expr: str) -> list[str]:
+    """Split `expr` on top-level `??` outside strings, parens, brackets, and braces."""
+    code = strip_comments_and_strings(expr)
+    n = len(code)
+    parts: list[str] = []
+    start = 0
+    i = 0
+    paren = bracket = brace = 0
+    while i < n:
+        ch = code[i]
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren = max(0, paren - 1)
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            bracket = max(0, bracket - 1)
+        elif ch == "{":
+            brace += 1
+        elif ch == "}":
+            brace = max(0, brace - 1)
+        elif paren == 0 and bracket == 0 and brace == 0 and code.startswith("??", i):
+            parts.append(expr[start:i].strip())
+            i += 2
+            start = i
+            continue
+        i += 1
+    parts.append(expr[start:n].strip())
+    return parts
+
+
+def _is_unsafe_suggested_filename_expr(expr: str) -> bool:
+    """True when `expr` is `nil` or a string literal that is empty, all-dot, or contains path separators."""
+    s = _strip_outer_parens(expr)
+    if not s or s == "nil":
+        return True
+    ternary = _split_top_level_ternary(s)
+    if ternary is not None:
+        return _is_unsafe_suggested_filename_expr(ternary[0]) or _is_unsafe_suggested_filename_expr(ternary[1])
+    coalesce_parts = _split_top_level_nil_coalescing(s)
+    if len(coalesce_parts) > 1:
+        return _is_unsafe_suggested_filename_expr(coalesce_parts[-1])
+    is_lit, has_interp, chunks = _parse_single_string_literal(s)
+    if not is_lit:
+        return False
+    if has_interp:
+        return any(bool(_UNSAFE_FILENAME_CHARS_RE.search(chunk)) for chunk in chunks)
+    trimmed = "".join(chunks).strip()
+    if not trimmed:
+        return True
+    if _UNSAFE_FILENAME_CHARS_RE.search(trimmed):
+        return True
+    if all(ch == "." for ch in trimmed):
+        return True
+    return False
+
+
+_CLOSURE_STMT_START_KW_RE = re.compile(
+    r"^(?:for|if|guard|let|var|return|switch|while|repeat|do|defer|throw|break|continue)\b"
+)
+
+
+def _strip_closure_signature(body: str) -> str:
+    """Remove an optional Swift closure signature (`[cap] params -> Ret in`) from `body`."""
+    n = len(body)
+    start = 0
+    while start < n and body[start].isspace():
+        start += 1
+    if start >= n or _CLOSURE_STMT_START_KW_RE.match(body[start:]):
+        return body
+
+    i = start
+    paren = bracket = angle = 0
+    while i < n:
+        ch = body[i]
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren = max(0, paren - 1)
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            bracket = max(0, bracket - 1)
+        elif ch == "<" and paren == 0 and bracket == 0:
+            angle += 1
+        elif ch == ">" and angle > 0 and paren == 0 and bracket == 0:
+            angle -= 1
+        elif paren == 0 and bracket == 0 and angle == 0:
+            if ch in '{};"\n':
+                return body
+            if ch == "#" and i + 1 < n and body[i + 1] in '"#':
+                return body
+            if body.startswith("in", i):
+                prev_ok = i == start or not (body[i - 1].isalnum() or body[i - 1] == "_")
+                next_ok = i + 2 == n or not (body[i + 2].isalnum() or body[i + 2] == "_")
+                if prev_ok and next_ok:
+                    return body[i + 2 :]
+        i += 1
+    return body
+
+
+def _closure_returns_unsafe_suggested_filename(body_no_comments: str) -> bool:
+    """True when a `.suggestedFileName { ... }` closure directly returns nil or an unsafe literal."""
+    body = _strip_closure_signature(body_no_comments)
+    stripped = body.strip()
+    if not stripped:
+        return True
+    if _is_unsafe_suggested_filename_expr(stripped):
+        return True
+
+    # Scan explicit `return <expr>` statements inside this closure (including control-flow blocks,
+    # but skipping nested non-control-flow closures).
+    body_code = strip_comments_and_strings(body)
+    n = len(body)
+    i = 0
+    brace_is_control: list[bool] = []
+    while i < n:
+        ch = body_code[i]
+        if ch == "{":
+            header = _statement_header_before_brace(body_code, i)
+            brace_is_control.append(bool(_CONTROL_HEADER_RE.search(header)))
+            i += 1
+            continue
+        if ch == "}":
+            if brace_is_control:
+                brace_is_control.pop()
+            i += 1
+            continue
+        if all(brace_is_control) and body_code.startswith("return", i):
+            prev_ok = i == 0 or not (body_code[i - 1].isalnum() or body_code[i - 1] in "_.")
+            next_ok = i + 6 == n or not (body_code[i + 6].isalnum() or body_code[i + 6] == "_")
+            if prev_ok and next_ok:
+                j = i + 6
+                paren = bracket = brace = 0
+                while j < n:
+                    c = body_code[j]
+                    if c == "(":
+                        paren += 1
+                    elif c == ")":
+                        if paren == 0:
+                            break
+                        paren -= 1
+                    elif c == "[":
+                        bracket += 1
+                    elif c == "]":
+                        if bracket == 0:
+                            break
+                        bracket -= 1
+                    elif c == "{":
+                        brace += 1
+                    elif c == "}":
+                        if brace == 0:
+                            break
+                        brace -= 1
+                    elif paren == 0 and bracket == 0 and brace == 0 and c in ";\n":
+                        break
+                    j += 1
+                ret_expr = body[i + 6 : j].strip()
+                if ret_expr and _is_unsafe_suggested_filename_expr(ret_expr):
+                    return True
+                i = j
+                continue
+        i += 1
+    return False
+
+
+def _scan_chained_modifiers(
+    code: str, start_idx: int
+) -> list[tuple[str, int, int, list[tuple[int, int]]]]:
     """Walk trailing closures and chained `.member` calls after a Swift expression.
 
-    Returns `[(member_name, open_paren_or_-1, close_paren_or_-1)]`.
+    Returns `[(member_name, open_paren_or_-1, close_paren_or_-1, [(closure_open, closure_close), ...])]`.
     """
     n = len(code)
     i = start_idx
-    modifiers: list[tuple[str, int, int]] = []
+    modifiers: list[tuple[str, int, int, list[tuple[int, int]]]] = []
 
     def skip_ws() -> None:
         nonlocal i
@@ -641,21 +1043,24 @@ def _scan_chained_modifiers(code: str, start_idx: int) -> list[tuple[str, int, i
                 close_p = find_matching_delim(code, i, "(", ")")
                 i = close_p + 1
                 skip_ws()
-            modifiers.append((member_name, open_p, close_p))
+            trailing_closures: list[tuple[int, int]] = []
             # Consume trailing closure(s) attached to this modifier
             while i < n:
                 skip_ws()
                 if i < n and code[i] == "{":
                     close_b = find_matching_delim(code, i, "{", "}")
+                    trailing_closures.append((i, close_b))
                     i = close_b + 1
                 else:
                     lm2 = re.match(r"[A-Za-z_]\w*\s*:\s*\{", code[i:])
                     if lm2:
                         brace_idx = i + lm2.end() - 1
                         close_b = find_matching_delim(code, brace_idx, "{", "}")
+                        trailing_closures.append((brace_idx, close_b))
                         i = close_b + 1
                     else:
                         break
+            modifiers.append((member_name, open_p, close_p, trailing_closures))
             continue
         break
 
@@ -732,14 +1137,16 @@ def check_transferable_filename_sanitization(
                 )
             )
         else:
-            # If `.suggestedFileName(...)` is passed a direct parenthesized expression (not closure),
-            # reject `nil` or unsafe string literals.
-            for _, mod_open, mod_close in suggested_mods:
+            for _, mod_open, mod_close, trailing_closures in suggested_mods:
+                reported = False
                 if mod_open != -1 and mod_close != -1:
                     raw_expr = no_comments[mod_open + 1 : mod_close].strip()
-                    if raw_expr == "nil" or (
-                        raw_expr.startswith(('"', "#")) and not _is_safe_static_filename_literal(raw_expr)
-                    ):
+                    if raw_expr.startswith("{") and raw_expr.endswith("}"):
+                        unsafe = _closure_returns_unsafe_suggested_filename(raw_expr[1:-1])
+                    else:
+                        unsafe = _is_unsafe_suggested_filename_expr(raw_expr)
+                    if unsafe:
+                        reported = True
                         line_no = line_number_at(code, mod_open)
                         violations.append(
                             Violation(
@@ -747,12 +1154,30 @@ def check_transferable_filename_sanitization(
                                 path=posix_path,
                                 line=line_no,
                                 message=(
-                                    f"{kind}.suggestedFileName must not pass nil or an unsafe/empty literal "
+                                    f"{kind}.suggestedFileName must not return nil or an unsafe/empty/all-dot/separator literal "
                                     "(triggers iOS 27.3 NSFileWrapper SIGABRT)."
                                 ),
                                 fix='Pass HCTransferableFilename.sanitize(...) or a safe non-empty filename.',
                             )
                         )
+                if not reported:
+                    for c_open, c_close in trailing_closures:
+                        body_no_comments = no_comments[c_open + 1 : c_close]
+                        if _closure_returns_unsafe_suggested_filename(body_no_comments):
+                            line_no = line_number_at(code, c_open)
+                            violations.append(
+                                Violation(
+                                    rule="transferable-filename-sanitization",
+                                    path=posix_path,
+                                    line=line_no,
+                                    message=(
+                                        f"{kind}.suggestedFileName closure must not return nil or an unsafe/empty/all-dot/separator literal "
+                                        "(triggers iOS 27.3 NSFileWrapper SIGABRT)."
+                                    ),
+                                    fix='Return HCTransferableFilename.sanitize(...) or a safe non-empty filename.',
+                                )
+                            )
+                            break
 
     return violations
 
@@ -858,22 +1283,20 @@ def check_no_available_in_toolbar_builder(posix_path: str, code: str) -> list[Vi
 
 _UN_CURRENT_RE = re.compile(r"\bUNUserNotificationCenter\s*\.\s*current\s*\(\s*\)")
 _AVAIL_CALL_STR = r"UserNotificationCenterAvailability\s*\.\s*isAvailable\s*\([^)]*\)"
-_GUARD_AVAIL_RE = re.compile(
-    rf"\bguard\b(?P<cond>[^{{;}}]*?)(?<!\!)\b{_AVAIL_CALL_STR}(?P<tail>[^{{;}}]*?)\belse\s*\{{",
+_AVAIL_CALL_EXACT_RE = re.compile(rf"^{_AVAIL_CALL_STR}$", re.S)
+_AVAIL_EQ_TRUE_RE = re.compile(
+    rf"^(?:{_AVAIL_CALL_STR}\s*(?:==\s*true|!=\s*false)|(?:true\s*==|false\s*!=)\s*{_AVAIL_CALL_STR})$",
     re.S,
 )
-_IF_AVAIL_HEADER_RE = re.compile(
-    rf"\bif\b(?P<cond>[^{{;}}]*?)(?<!\!)\b{_AVAIL_CALL_STR}(?P<tail>[^{{;}}]*)$",
-    re.S,
-)
-_EARLY_EXIT_IF_NOT_AVAIL_RE = re.compile(
-    rf"\bif\b[^{{;}}]*?(?:!\s*{_AVAIL_CALL_STR}|{_AVAIL_CALL_STR}\s*==\s*false)\s*\{{",
+_AVAIL_EQ_FALSE_RE = re.compile(
+    rf"^(?:{_AVAIL_CALL_STR}\s*(?:==\s*false|!=\s*true)|(?:false\s*==|true\s*!=)\s*{_AVAIL_CALL_STR})$",
     re.S,
 )
 _SCOPE_BOUNDARY_RE = re.compile(
     r"\b(?:func|init|deinit|subscript|struct|class|enum|actor|extension|protocol)\b"
 )
 _CONTROL_HEADER_RE = re.compile(r"\b(?:if|else|for|while|repeat|do|catch|switch|guard|defer)\b")
+_MAX_COND_TRUTH_TABLE_ATOMS = 8
 
 
 def _statement_header_before_brace(code: str, brace_open: int) -> str:
@@ -917,71 +1340,326 @@ def _mask_nested_braces(snippet: str) -> str:
     return "".join(out)
 
 
-def _condition_is_positive_conjunction(before: str, after: str) -> bool:
-    if "||" in before or "||" in after:
-        return False
-    if re.search(r"==\s*false\b|!=\s*true\b", after):
-        return False
-    # Reject negated `!` separated by whitespace immediately before the call.
-    if re.search(r"!\s*$", before):
-        return False
-    return True
+def _split_top_level_op(expr: str, op: str) -> list[str]:
+    """Split `expr` on `op` (`','`, `'&&'`, or `'||'`) outside `(...)`, `[...]`, `{...}`."""
+    parts: list[str] = []
+    start = 0
+    i = 0
+    n = len(expr)
+    op_len = len(op)
+    paren = bracket = brace = 0
+    while i < n:
+        ch = expr[i]
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren = max(0, paren - 1)
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            bracket = max(0, bracket - 1)
+        elif ch == "{":
+            brace += 1
+        elif ch == "}":
+            brace = max(0, brace - 1)
+        elif paren == 0 and bracket == 0 and brace == 0 and expr.startswith(op, i):
+            parts.append(expr[start:i])
+            i += op_len
+            start = i
+            continue
+        i += 1
+    parts.append(expr[start:n])
+    return parts
 
 
-def _has_dominating_un_availability_guard(code: str, call_pos: int) -> bool:
+def _has_top_level_colon(expr: str) -> bool:
+    """True when `:` appears outside `(...)`, `[...]`, `{...}` (e.g., ternary `a ? b : c`)."""
+    paren = bracket = brace = 0
+    for ch in expr:
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren = max(0, paren - 1)
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            bracket = max(0, bracket - 1)
+        elif ch == "{":
+            brace += 1
+        elif ch == "}":
+            brace = max(0, brace - 1)
+        elif paren == 0 and bracket == 0 and brace == 0 and ch == ":":
+            return True
+    return False
+
+
+def _clause_guarantees_available(clause: str) -> bool:
+    """True when `clause` evaluating to true provably implies `isAvailable() == true`."""
+    s = _strip_outer_parens(clause)
+    if not s or _has_top_level_colon(s):
+        return False
+    or_parts = _split_top_level_op(s, "||")
+    if len(or_parts) > 1:
+        return all(_clause_guarantees_available(p) for p in or_parts)
+    and_parts = _split_top_level_op(s, "&&")
+    if len(and_parts) > 1:
+        return any(_clause_guarantees_available(p) for p in and_parts)
+    if s.startswith("!"):
+        return _clause_guarantees_true_when_unavailable(s[1:])
+    return bool(_AVAIL_CALL_EXACT_RE.match(s) or _AVAIL_EQ_TRUE_RE.match(s))
+
+
+def _clause_guarantees_true_when_unavailable(clause: str) -> bool:
+    """True when `isAvailable() == false` provably forces `clause` to evaluate to true."""
+    s = _strip_outer_parens(clause)
+    if not s or _has_top_level_colon(s):
+        return False
+    or_parts = _split_top_level_op(s, "||")
+    if len(or_parts) > 1:
+        return any(_clause_guarantees_true_when_unavailable(p) for p in or_parts)
+    and_parts = _split_top_level_op(s, "&&")
+    if len(and_parts) > 1:
+        return all(_clause_guarantees_true_when_unavailable(p) for p in and_parts)
+    if s.startswith("!"):
+        return _clause_guarantees_available(s[1:])
+    return bool(_AVAIL_EQ_FALSE_RE.match(s))
+
+
+def _expr_guarantees_available(cond: str) -> bool:
+    """True when a Swift `if`/`guard` condition list succeeding proves `isAvailable() == true`."""
+    clauses = _split_top_level_op(cond, ",")
+    return any(_clause_guarantees_available(c) for c in clauses)
+
+
+def _expr_guarantees_true_when_unavailable(cond: str) -> bool:
+    """True when a Swift `if` condition list is guaranteed to succeed whenever `isAvailable() == false`."""
+    clauses = _split_top_level_op(cond, ",")
+    return bool(clauses) and all(_clause_guarantees_true_when_unavailable(c) for c in clauses)
+
+
+def _last_top_level_if_condition(header: str) -> str | None:
+    """Return the condition text after the last top-level `if` keyword in `header`, or None."""
+    n = len(header)
+    paren = bracket = brace = 0
+    last_end = -1
+    i = 0
+    while i < n:
+        ch = header[i]
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren = max(0, paren - 1)
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            bracket = max(0, bracket - 1)
+        elif ch == "{":
+            brace += 1
+        elif ch == "}":
+            brace = max(0, brace - 1)
+        elif paren == 0 and bracket == 0 and brace == 0 and header.startswith("if", i):
+            prev_ok = i == 0 or not (header[i - 1].isalnum() or header[i - 1] in "_.")
+            next_ok = i + 2 == n or not (header[i + 2].isalnum() or header[i + 2] == "_")
+            if prev_ok and next_ok:
+                last_end = i + 2
+                i += 2
+                continue
+        i += 1
+    if last_end == -1:
+        return None
+    return header[last_end:]
+
+
+def _scan_guard_else_open(snippet: str, after_guard: int) -> tuple[int, int] | None:
+    """From right after `guard`, return `(else_kw_start, else_open_brace)` at depth 0, or None."""
+    n = len(snippet)
+    i = after_guard
+    paren = bracket = brace = 0
+    while i < n:
+        ch = snippet[i]
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren = max(0, paren - 1)
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            bracket = max(0, bracket - 1)
+        elif ch == "{":
+            if paren == 0 and bracket == 0 and brace == 0:
+                return None
+            brace += 1
+        elif ch == "}":
+            if paren == 0 and bracket == 0 and brace == 0:
+                return None
+            brace -= 1
+        elif paren == 0 and bracket == 0 and brace == 0:
+            if ch == ";":
+                return None
+            if snippet.startswith("else", i):
+                prev_ok = i == after_guard or not (snippet[i - 1].isalnum() or snippet[i - 1] == "_")
+                next_ok = i + 4 == n or not (snippet[i + 4].isalnum() or snippet[i + 4] == "_")
+                if prev_ok and next_ok:
+                    j = i + 4
+                    while j < n and snippet[j].isspace():
+                        j += 1
+                    if j < n and snippet[j] == "{":
+                        return (i, j)
+        i += 1
+    return None
+
+
+def _scan_if_open_brace(snippet: str, after_if: int) -> int:
+    """From right after `if`, return index of its opening `{` at depth 0, or -1."""
+    n = len(snippet)
+    i = after_if
+    paren = bracket = 0
+    while i < n:
+        ch = snippet[i]
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren = max(0, paren - 1)
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            bracket = max(0, bracket - 1)
+        elif paren == 0 and bracket == 0:
+            if ch == "{":
+                return i
+            if ch in ";}":
+                return -1
+        i += 1
+    return -1
+
+
+def _guards_cover_all_compilation_paths(
+    directives: list[_CondDirective],
+    call_line: int,
+    guards: list[tuple[frozenset[int], ...]],
+) -> bool:
+    """True iff every compilation path reaching `call_line` also compiles at least one complete guard."""
+    if not guards:
+        return False
+    if not directives:
+        return True
+
+    all_lines_set: set[int] = {call_line}
+    for req_groups in guards:
+        for grp in req_groups:
+            all_lines_set.update(grp)
+    query_lines = sorted(all_lines_set)
+    scope_atoms = sorted(_collect_scope_cond_atoms(directives, query_lines[0], query_lines[-1]))
+
+    if len(scope_atoms) <= _MAX_COND_TRUTH_TABLE_ATOMS:
+        # Exhaustively verify every boolean assignment of `#if` atoms in scope.
+        for mask in range(1 << len(scope_atoms)):
+            env = {atom: (_TRUE if (mask >> bit) & 1 else _FALSE) for bit, atom in enumerate(scope_atoms)}
+            reach = _eval_lines_reachability(directives, env, query_lines)
+            if not reach.get(call_line, False):
+                continue
+            covered = any(
+                all(any(reach.get(ln, False) for ln in grp) for grp in req_groups)
+                for req_groups in guards
+            )
+            if not covered:
+                return False
+        return True
+
+    # Conservative structural fallback for scopes with unusually many distinct `#if` atoms:
+    # require a single guard whose every required line sits in the same or an enclosing `#if` branch.
+    stacks = _branch_stacks_for_lines(directives, query_lines)
+    call_stack = stacks[call_line]
+    for req_groups in guards:
+        if all(
+            any(call_stack[: len(stacks[ln])] == stacks[ln] for ln in grp)
+            for grp in req_groups
+        ):
+            return True
+    return False
+
+
+def _has_dominating_un_availability_guard(
+    code: str,
+    call_pos: int,
+    directives: list[_CondDirective],
+) -> bool:
     enclosing = enclosing_brace_positions(code, call_pos)
+    guards: list[tuple[frozenset[int], ...]] = []
+
     for brace_open in enclosing:
         header = _statement_header_before_brace(code, brace_open)
 
         # Case 1: Enclosed directly by `if ... UserNotificationCenterAvailability.isAvailable() { ... }`
         # (and not inside an `else` branch).
         if not re.search(r"\belse\s*$", header.rstrip()):
-            im = _IF_AVAIL_HEADER_RE.search(header)
-            if im and _condition_is_positive_conjunction(im.group("cond"), im.group("tail")):
-                return True
+            if_cond = _last_top_level_if_condition(header)
+            if if_cond is not None and _expr_guarantees_available(if_cond):
+                guards.append((frozenset({line_number_at(code, brace_open) - 1}),))
 
         # Case 2: Preceding top-level `guard UserNotificationCenterAvailability.isAvailable() else { ... }`
         # or early-exit `if !UserNotificationCenterAvailability.isAvailable() { return/throw }` in this block.
         prefix = code[brace_open + 1 : call_pos]
-        # Walk top-level statements inside `prefix` by scanning guards/ifs whose `{ ... }` closes before `call_pos`.
         masked = _mask_nested_braces(prefix)
-        for gm in _GUARD_AVAIL_RE.finditer(prefix):
-            # Ensure the `guard` keyword is at top level of this block (not inside a nested block).
-            if masked[gm.start() : gm.start() + 5] != "guard":
-                continue
-            if not _condition_is_positive_conjunction(gm.group("cond"), gm.group("tail")):
-                continue
-            else_open = gm.end() - 1
-            else_close = find_matching_delim(prefix, else_open, "{", "}")
-            if else_close < len(prefix):
-                return True
 
-        for em in _EARLY_EXIT_IF_NOT_AVAIL_RE.finditer(prefix):
-            if masked[em.start() : em.start() + 2] != "if":
+        for gm in re.finditer(r"\bguard\b", masked):
+            res = _scan_guard_else_open(prefix, gm.end())
+            if res is None:
                 continue
-            if_open = em.end() - 1
+            else_kw_start, else_open = res
+            else_close = find_matching_delim(prefix, else_open, "{", "}")
+            if else_close >= len(prefix):
+                continue
+            cond = prefix[gm.end() : else_kw_start]
+            if _expr_guarantees_available(cond):
+                guard_line = line_number_at(code, brace_open + 1 + gm.start()) - 1
+                guards.append((frozenset({guard_line}),))
+
+        for em in re.finditer(r"\bif\b", masked):
+            # Reject `else if ... { return }`: if the preceding `if` ran, this check was skipped.
+            if re.search(r"\belse\s*$", masked[: em.start()]):
+                continue
+            if_open = _scan_if_open_brace(prefix, em.end())
+            if if_open == -1:
+                continue
             if_close = find_matching_delim(prefix, if_open, "{", "}")
-            if if_close < len(prefix):
-                body = prefix[if_open + 1 : if_close]
-                if re.search(r"\b(?:return|throw)\b", body) and not re.search(r"\bif\b", body):
-                    return True
+            if if_close >= len(prefix):
+                continue
+            cond = prefix[em.end() : if_open]
+            if not _expr_guarantees_true_when_unavailable(cond):
+                continue
+            body = prefix[if_open + 1 : if_close]
+            masked_body = _mask_nested_braces(body)
+            exit_lines = {
+                line_number_at(code, brace_open + 1 + if_open + 1 + ex.start()) - 1
+                for ex in re.finditer(r"\b(?:return|throw)\b", masked_body)
+            }
+            if exit_lines:
+                if_line = line_number_at(code, brace_open + 1 + em.start()) - 1
+                guards.append((frozenset({if_line}), frozenset(exit_lines)))
 
         # Stop climbing once we exit a function / initializer / computed property / type body.
         if _SCOPE_BOUNDARY_RE.search(header):
-            return False
+            break
         if re.search(r"\b(?:var|let)\b", header) and "=" not in header and not _CONTROL_HEADER_RE.search(header):
-            return False
+            break
 
-    return False
+    call_line = line_number_at(code, call_pos) - 1
+    return _guards_cover_all_compilation_paths(directives, call_line, guards)
 
 
 def check_guard_unuser_notification_center(posix_path: str, code: str) -> list[Violation]:
     if posix_path in UN_AVAILABILITY_ALLOWLIST_FILES:
         return []
 
+    matches = list(_UN_CURRENT_RE.finditer(code))
+    if not matches:
+        return []
+
+    directives = _parse_cond_directives(code)
     violations: list[Violation] = []
-    for m in _UN_CURRENT_RE.finditer(code):
-        if not _has_dominating_un_availability_guard(code, m.start()):
+    for m in matches:
+        if not _has_dominating_un_availability_guard(code, m.start(), directives):
             line_no = line_number_at(code, m.start())
             violations.append(
                 Violation(
@@ -1050,7 +1728,7 @@ def _extract_source_decls(posix_path: str, code: str, dbg_mask: list[bool]) -> l
     decls: list[_DeclRecord] = []
 
     for idx, line in enumerate(lines):
-        if line.lstrip().startswith("#"):
+        if _SKIP_DIRECTIVE_RE.match(line):
             continue
         in_type_or_top = all(entry[0] == "type" for entry in scope_stack)
         if in_type_or_top:
@@ -1221,7 +1899,7 @@ def check_tests_debug_symbol_guard(root: Path) -> list[Violation]:
         for idx, line in enumerate(lines):
             if idx < len(dbg_mask) and dbg_mask[idx]:
                 continue
-            if line.lstrip().startswith("#"):
+            if _SKIP_DIRECTIVE_RE.match(line):
                 continue
             line_no = idx + 1
             reported_on_line: set[str] = set()
@@ -1392,11 +2070,18 @@ class AppleCrashGuardUnitTests(unittest.TestCase):
             "  static var transferRepresentation: some TransferRepresentation {\n"
             "    DataRepresentation(exportedContentType: .png) { _ in Data() }\n"
             "    FileRepresentation(exportedContentType: .data) { SentTransferredFile($0.url) }\n"
+            '    DataRepresentation(exportedContentType: .png) { _ in Data() }.suggestedFileName { _ in "../bad" }\n'
+            '    DataRepresentation(exportedContentType: .png) { _ in Data() }.suggestedFileName { _ in "" }\n'
+            '    DataRepresentation(exportedContentType: .png) { _ in Data() }.suggestedFileName { _ in ".." }\n'
+            '    DataRepresentation(exportedContentType: .png) { _ in Data() }.suggestedFileName { _ in nil }\n'
+            '    FileRepresentation(exportedContentType: .data) { SentTransferredFile($0.url) }.suggestedFileName { item in if item.empty { return "a/b" }; return item.name }\n'
+            '    DataRepresentation(exportedContentType: .png) { _ in Data() }.suggestedFileName({ _ in "." })\n'
+            '    DataRepresentation(exportedContentType: .png) { _ in Data() }.suggestedFileName { $0.optName ?? "../bad" }\n'
             "  }\n"
             "}\n"
         )
         v = check_transferable_filename_sanitization("P.swift", strip_comments_and_strings(bad_exp), strip_comments_only(bad_exp))
-        self.assertEqual(len(v), 5)
+        self.assertEqual(len(v), 12)
 
         good_exp = (
             'Text("a").fileExporter(isPresented: $p, item: f, contentTypes: [.data], defaultFilename: HCTransferableFilename.sanitize(name, fallback: "file")) { _ in }\n'
@@ -1408,6 +2093,8 @@ class AppleCrashGuardUnitTests(unittest.TestCase):
             '      .suggestedFileName { HCTransferableFilename.sanitizeBase($0.name, fallback: "img", extension: "png") }\n'
             "    FileRepresentation(exportedContentType: .data) { SentTransferredFile($0.url) }\n"
             "      .suggestedFileName { $0.filename }\n"
+            "    DataRepresentation(exportedContentType: .png) { _ in Data() }\n"
+            '      .suggestedFileName { _ in "HappyClaw-Export.png" }\n'
             "    DataRepresentation(importedContentType: .png) { _ in GoodT() }\n"
             "  }\n"
             "}\n"
@@ -1466,8 +2153,34 @@ class AppleCrashGuardUnitTests(unittest.TestCase):
             "func siblingUnprotected() {\n"
             "  _ = UNUserNotificationCenter.current()\n"
             "}\n"
+            "func compoundAndEarlyExit(enabled: Bool) {\n"
+            "  if enabled && !UserNotificationCenterAvailability.isAvailable() { return }\n"
+            "  _ = UNUserNotificationCenter.current()\n"
+            "}\n"
+            "func commaEarlyExit(opt: Int?) {\n"
+            "  if let _ = opt, !UserNotificationCenterAvailability.isAvailable() { return }\n"
+            "  _ = UNUserNotificationCenter.current()\n"
+            "}\n"
+            "func elseIfEarlyExit(flag: Bool) {\n"
+            "  if flag { return } else if !UserNotificationCenterAvailability.isAvailable() { return }\n"
+            "  _ = UNUserNotificationCenter.current()\n"
+            "}\n"
+            "func crossIfdefGuard() {\n"
+            "  #if DEBUG\n"
+            "  guard UserNotificationCenterAvailability.isAvailable() else { return }\n"
+            "  #endif\n"
+            "  _ = UNUserNotificationCenter.current()\n"
+            "}\n"
+            "func ifdefReturnInsideEarlyExit() {\n"
+            "  if !UserNotificationCenterAvailability.isAvailable() {\n"
+            "    #if DEBUG\n"
+            "    return\n"
+            "    #endif\n"
+            "  }\n"
+            "  _ = UNUserNotificationCenter.current()\n"
+            "}\n"
         )
-        self.assertEqual(len(check_guard_unuser_notification_center("A.swift", strip_comments_and_strings(bad))), 3)
+        self.assertEqual(len(check_guard_unuser_notification_center("A.swift", strip_comments_and_strings(bad))), 8)
 
         good = (
             "func guardedGuard() async {\n"
@@ -1480,6 +2193,24 @@ class AppleCrashGuardUnitTests(unittest.TestCase):
             "  if UserNotificationCenterAvailability.isAvailable() {\n"
             "    _ = UNUserNotificationCenter.current()\n"
             "  }\n"
+            "}\n"
+            "func guardedOrEarlyExit(disabled: Bool) {\n"
+            "  if disabled || !UserNotificationCenterAvailability.isAvailable() { return }\n"
+            "  _ = UNUserNotificationCenter.current()\n"
+            "}\n"
+            "func guardedSameIfdef() {\n"
+            "  #if os(iOS)\n"
+            "  guard UserNotificationCenterAvailability.isAvailable() else { return }\n"
+            "  _ = UNUserNotificationCenter.current()\n"
+            "  #endif\n"
+            "}\n"
+            "func guardedBothIfdefBranches() {\n"
+            "  #if DEBUG\n"
+            "  guard UserNotificationCenterAvailability.isAvailable() else { return }\n"
+            "  #else\n"
+            "  guard UserNotificationCenterAvailability.isAvailable() else { return }\n"
+            "  #endif\n"
+            "  _ = UNUserNotificationCenter.current()\n"
             "}\n"
         )
         self.assertEqual(check_guard_unuser_notification_center("A.swift", strip_comments_and_strings(good)), [])
@@ -1510,17 +2241,19 @@ class AppleCrashGuardUnitTests(unittest.TestCase):
                 "}\n"
                 "#if DEBUG\n"
                 "public enum DebugProbe { public static func ping() {} }\n"
+                "public func debugProbe() -> Bool { true }\n"
                 "#endif\n",
                 encoding="utf-8",
             )
             (tst / "GoodTests.swift").write_text(
                 "func releaseSafe() {\n"
-                "  _ = Engine.shared\n"
+                "  #expect(Engine.shared === Engine.shared)\n"
                 "}\n"
                 "#if DEBUG\n"
                 "func debugOnlyTest() {\n"
                 "  Engine.debugOnlyHook = nil\n"
                 "  DebugProbe.ping()\n"
+                "  #expect(debugProbe())\n"
                 "}\n"
                 "#endif\n",
                 encoding="utf-8",
@@ -1531,11 +2264,13 @@ class AppleCrashGuardUnitTests(unittest.TestCase):
                 "func breaksRelease() {\n"
                 "  Engine.debugOnlyHook = nil\n"
                 "  DebugProbe.ping()\n"
+                "  #expect(debugProbe())\n"
+                "  #require(Engine.debugOnlyHook == nil)\n"
                 "}\n",
                 encoding="utf-8",
             )
             v = check_tests_debug_symbol_guard(root)
-            self.assertEqual(len(v), 2)
+            self.assertEqual(len(v), 4)
 
 
 def main(argv: list[str] | None = None) -> int:

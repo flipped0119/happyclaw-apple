@@ -181,9 +181,21 @@ struct BadExportView: View {
 
 struct BadTransfer: Transferable {
     let url = URL(fileURLWithPath: "/tmp/a")
+    let fallback = "safe.png"
     static var transferRepresentation: some TransferRepresentation {
         DataRepresentation(exportedContentType: .png) { _ in Data() }
         FileRepresentation(exportedContentType: .data) { SentTransferredFile($0.url) }
+        DataRepresentation(exportedContentType: .png) { _ in Data() }
+            .suggestedFileName { _ in "../bad" }
+        DataRepresentation(exportedContentType: .png) { _ in Data() }
+            .suggestedFileName { _ in "" }
+        DataRepresentation(exportedContentType: .png) { _ in Data() }
+            .suggestedFileName { _ in ".." }
+        FileRepresentation(exportedContentType: .data) { SentTransferredFile($0.url) }
+            .suggestedFileName { item in
+                if item.fallback.isEmpty { return "dir/escape.png" }
+                return item.fallback
+            }
     }
 }
 """,
@@ -193,8 +205,12 @@ struct BadTransfer: Transferable {
             "BadExport.swift:12:",
             "BadExport.swift:18:",
             "BadExport.swift:24:",
-            "BadExport.swift:32:",
             "BadExport.swift:33:",
+            "BadExport.swift:34:",
+            "BadExport.swift:36:",
+            "BadExport.swift:38:",
+            "BadExport.swift:40:",
+            "BadExport.swift:42:",
             "Fix:",
         ),
     ),
@@ -366,6 +382,32 @@ final class BadNotifications {
     func siblingMethodAfterSafeMethod() {
         _ = UNUserNotificationCenter.current()
     }
+
+    func compoundAndEarlyExit(enabled: Bool) {
+        if enabled && !UserNotificationCenterAvailability.isAvailable() { return }
+        _ = UNUserNotificationCenter.current()
+    }
+
+    func commaConditionEarlyExit(opt: Int?) {
+        if let _ = opt, !UserNotificationCenterAvailability.isAvailable() { return }
+        _ = UNUserNotificationCenter.current()
+    }
+
+    func debugOnlyGuardCrossIfdef() {
+        #if DEBUG
+        guard UserNotificationCenterAvailability.isAvailable() else { return }
+        #endif
+        _ = UNUserNotificationCenter.current()
+    }
+
+    func debugOnlyReturnInsideEarlyExit() {
+        if !UserNotificationCenterAvailability.isAvailable() {
+            #if DEBUG
+            return
+            #endif
+        }
+        _ = UNUserNotificationCenter.current()
+    }
 }
 """,
         },
@@ -375,6 +417,10 @@ final class BadNotifications {
             "BadNotifications.swift:10:",
             "BadNotifications.swift:17:",
             "BadNotifications.swift:21:",
+            "BadNotifications.swift:26:",
+            "BadNotifications.swift:31:",
+            "BadNotifications.swift:38:",
+            "BadNotifications.swift:47:",
             "Fix:",
         ),
     ),
@@ -402,6 +448,20 @@ final class GoodNotifications {
 
     func guardedWithEarlyReturn() {
         if !UserNotificationCenterAvailability.isAvailable() { return }
+        _ = UNUserNotificationCenter.current()
+    }
+
+    func guardedWithOrEarlyReturn(disabled: Bool) {
+        if disabled || !UserNotificationCenterAvailability.isAvailable() { return }
+        _ = UNUserNotificationCenter.current()
+    }
+
+    func guardedAcrossAllIfdefBranches() {
+        #if DEBUG
+        guard UserNotificationCenterAvailability.isAvailable() else { return }
+        #else
+        guard UserNotificationCenterAvailability.isAvailable() else { return }
+        #endif
         _ = UNUserNotificationCenter.current()
     }
 
@@ -451,6 +511,7 @@ public enum SyncMode {
 public enum DebugRenderProbe {
     public static func record() {}
 }
+public func debugProbe() -> Bool { true }
 #endif
 """,
             "Packages/DemoPkg/Tests/DemoPkgTests/UnguardedTests.swift": """\
@@ -461,6 +522,8 @@ import Testing
     SyncEngine.shared.debugForceDisconnect()
     let mode: SyncMode = .syntheticReplay
     DebugRenderProbe.record()
+    #expect(debugProbe())
+    #require(SyncEngine.debugFailureOverride == nil)
     _ = mode
 }
 
@@ -477,7 +540,9 @@ import Testing
             "UnguardedTests.swift:5:",
             "UnguardedTests.swift:6:",
             "UnguardedTests.swift:7:",
-            "UnguardedTests.swift:13:",
+            "UnguardedTests.swift:8:",
+            "UnguardedTests.swift:9:",
+            "UnguardedTests.swift:15:",
             "Fix:",
         ),
     ),
@@ -501,6 +566,7 @@ public final class SyncEngine {
 public enum DebugRenderProbe {
     public static func record() {}
 }
+public func debugProbe() -> Bool { true }
 #endif
 """,
             "Packages/DemoPkg/Tests/DemoPkgTests/GuardedTests.swift": """\
@@ -509,7 +575,7 @@ import Testing
 @Test func releaseSafeTest() {
     // DebugRenderProbe and debugFailureOverride in comments are ignored.
     let label = "DebugRenderProbe.record() SyncEngine.debugFailureOverride"
-    _ = SyncEngine.shared
+    #expect(SyncEngine.shared === SyncEngine.shared)
     _ = label
 }
 
@@ -518,6 +584,7 @@ import Testing
     SyncEngine.debugFailureOverride = nil
     SyncEngine.shared.debugForceDisconnect()
     DebugRenderProbe.record()
+    #expect(debugProbe())
 }
 #endif
 
