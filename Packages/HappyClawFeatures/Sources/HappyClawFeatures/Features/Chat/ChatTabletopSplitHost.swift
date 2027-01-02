@@ -621,58 +621,49 @@ struct ChatTabletopSplitHost: UIViewControllerRepresentable {
     @Environment(\.chatRowUIState) private var chatRowUIState
     @Environment(\.chatFileAttachmentCoordinator) private var fileAttachmentCoordinator
     @Environment(\.chatImagePreviewHandler) private var imagePreviewHandler
+    #if DEBUG
     @Environment(\.renderProbeScope) private var renderProbeScope
+    #endif
 
     private func hosted(_ content: AnyView, isPrimary: Bool) -> AnyView {
-        AnyView(
-            content
-                .environment(scene.environment)
-                .environment(store)
-                .environment(scene)
-                .environment(\.chatUIHost, chatUIHost)
-                .environment(\.hcPalette, palette)
-                .environment(\.colorScheme, colorScheme)
-                .environment(\.hcScenePhase, scenePhase)
-                .environment(\.hcToolbarVerticalEdge, toolbarVerticalEdge)
-                .environment(\.hcDuoHingeState, duoHingeState)
-                .environment(\.hcSidebarTransientState, sidebarTransientState)
-                .environment(\.hcSidebarModalsHoisted, sidebarModalsHoisted)
-                .environment(\.hcIsSectionActive, isSectionActive)
-                .environment(\.hcChatTabletopPrimaryPane, isPrimary)
-                .environment(\.chatRowUIState, chatRowUIState)
-                .environment(\.chatFileAttachmentCoordinator, fileAttachmentCoordinator)
-                .environment(\.chatImagePreviewHandler, imagePreviewHandler)
-                .environment(\.renderProbeScope, renderProbeScope)
-                .tint(palette.accent)
-        )
+        let base = content
+            .environment(scene.environment)
+            .environment(store)
+            .environment(scene)
+            .environment(\.chatUIHost, chatUIHost)
+            .environment(\.hcPalette, palette)
+            .environment(\.colorScheme, colorScheme)
+            .environment(\.hcScenePhase, scenePhase)
+            .environment(\.hcToolbarVerticalEdge, toolbarVerticalEdge)
+            .environment(\.hcDuoHingeState, duoHingeState)
+            .environment(\.hcSidebarTransientState, sidebarTransientState)
+            .environment(\.hcSidebarModalsHoisted, sidebarModalsHoisted)
+            .environment(\.hcIsSectionActive, isSectionActive)
+            .environment(\.hcChatTabletopPrimaryPane, isPrimary)
+            .environment(\.chatRowUIState, chatRowUIState)
+            .environment(\.chatFileAttachmentCoordinator, fileAttachmentCoordinator)
+            .environment(\.chatImagePreviewHandler, imagePreviewHandler)
+            .tint(palette.accent)
+        #if DEBUG
+        return AnyView(base.environment(\.renderProbeScope, renderProbeScope))
+        #else
+        return AnyView(base)
+        #endif
     }
 
     private func applyConfiguration(to controller: ChatTabletopArrangementController) {
-        controller.applyInsets(
-            crease: creaseInsets,
-            outerTopSafeArea: outerTopSafeAreaInset,
-            outerBottomSafeArea: outerBottomSafeAreaInset
-        )
-        controller.applyPaletteBackgrounds(
-            canvas: UIColor(palette.canvas),
-            deck: UIColor(palette.groupedBackground)
-        )
+        controller.applyInsets(crease: creaseInsets, outerTopSafeArea: outerTopSafeAreaInset, outerBottomSafeArea: outerBottomSafeAreaInset)
+        controller.applyPaletteBackgrounds(canvas: UIColor(palette.canvas), deck: UIColor(palette.groupedBackground))
     }
 
     func makeUIViewController(context: Context) -> ChatTabletopArrangementController {
-        let controller = ChatTabletopArrangementController(
-            primary: hosted(primary, isPrimary: true),
-            secondary: hosted(secondary, isPrimary: false)
-        )
+        let controller = ChatTabletopArrangementController(primary: hosted(primary, isPrimary: true), secondary: hosted(secondary, isPrimary: false))
         applyConfiguration(to: controller)
         return controller
     }
 
     func updateUIViewController(_ controller: ChatTabletopArrangementController, context: Context) {
-        controller.updateContent(
-            primary: hosted(primary, isPrimary: true),
-            secondary: hosted(secondary, isPrimary: false)
-        )
+        controller.updateContent(primary: hosted(primary, isPrimary: true), secondary: hosted(secondary, isPrimary: false))
         applyConfiguration(to: controller)
     }
 }
