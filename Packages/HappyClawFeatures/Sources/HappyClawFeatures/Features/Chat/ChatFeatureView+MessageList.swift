@@ -23,21 +23,27 @@ extension ChatFeatureView {
         ChatOpeningPhase.resolve(isLoading: isActiveSessionLoading, hasMessages: !scene.activeMessages.isEmpty)
     }
 
-    var chatContentVStack: some View {
-        VStack(spacing: 0) {
-            // Leaf banners isolate global `usageLimitWaits` and `runnerStates` dictionaries so
-            // background session start/finish never invalidates the active chat list or composer.
-            ChatUsageLimitWaitBanner()
-            ChatActiveRunnerBanner(showsLiveTurn: showsLiveTurn)
-            // Reads the live reducer (todos); a leaf of its own keeps that per-token dependency
-            // out of this page's body, and `.id` isolates manual collapse state per session.
-            ChatActiveTodosStrip(isKeyboardActive: isKeyboardActive)
-                .id(scene.activeSessionKey)
-            if isSearchBarVisible {
-                inChatSearchBar()
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            }
+    private func updateTabletopGeometry(windowSize: CGSize? = nil, containerSize: CGSize? = nil) {
+        if let containerSize, containerSize.width > 0, containerSize.height > 0 {
+            lastMeasuredContainerSize = containerSize
+        }
+        #if canImport(UIKit)
+        let resolvedWindowSize = windowSize ?? (windowBox.window ?? (scene.hostWindow as? UIWindow))?.bounds.size
+        #else
+        let resolvedWindowSize = windowSize
+        #endif
+        let next = ChatTabletopGeometrySnapshot.resolve(
+            windowSize: resolvedWindowSize,
+            fallbackContainerSize: lastMeasuredContainerSize,
+            previous: tabletopGeometry
+        )
+        if tabletopGeometry != next {
+            tabletopGeometry = next
+        }
+    }
 
+    private var standardChatContentVStack: some View {
+        VStack(spacing: 0) {
             // One scroll surface per session, opening phase and engine; the SwiftUI adapter's
             // token remounts it to recover a stranded LazyVStack (#44/#58/#136).
             // Inject `hcWorkspaceLinkRoot` once at list scope so individual `ChatMessageRow`
@@ -50,6 +56,7 @@ extension ChatFeatureView {
                     phase: openingPhase,
                     engine: surfaceEngine
                 ))
+                .onAppear { restorePendingTabletopScrollIfNeeded() }
                 // Mount compact top floating chrome in `.hcSafeAreaBar(edge: .top)` so native
                 // `.glass` buttons live in UIKit's top safe-area bar above `UICollectionView`
                 // (guaranteed hit-testing even while scrolled messages pass behind them).
@@ -107,9 +114,199 @@ extension ChatFeatureView {
                 }
                 #endif
         }
+    }
+
+    private var tabletopPrimaryPane: some View {
+        VStack(spacing: 0) {
+            messageScrollSurface
+                .environment(\.hcWorkspaceLinkRoot, scene.selectedWorkspace?.customCwd)
+                .id(ChatOpeningPhase.surfaceIdentity(
+                    sessionKey: scene.activeSessionKey,
+                    surfaceToken: viewport.surfaceToken,
+                    phase: openingPhase,
+                    engine: surfaceEngine
+                ))
+                .onAppear { restorePendingTabletopScrollIfNeeded() }
+                .overlay(alignment: .bottom) {
+                    ChatScrollBottomOverlays(
+                        scroll: scroll,
+                        showsLiveTurn: showsLiveTurn,
+                        horizontalPadding: horizontalPadding,
+                        hideJumpButton: false
+                    )
+                }
+                .coordinateSpace(.named(Self.surfaceChromeSpace))
+        }
         .background(palette.canvas.ignoresSafeArea())
-        .onGeometryChange(for: CGFloat.self) { Self.macOnlyHeight($0) } action: { chatColumnHeight = $0 }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat-tabletop-primary-pane")
+    }
+
+    private var tabletopSecondaryDeck: some View {
+        #if canImport(UIKit)
+        ChatTabletopDeckView(
+            scene: scene,
+            scroll: scroll,
+            compactFloating: compactFloating,
+            showsLiveTurn: showsLiveTurn,
+            horizontalPadding: horizontalPadding,
+            composerHorizontalPadding: composerHorizontalPadding,
+            isKeyboardActive: isKeyboardActive,
+            isSoftwareKeyboardCoveringComposer: isSoftwareKeyboardCoveringComposer,
+            reduceMotion: reduceMotion,
+            dockInsetBridge: dockInsetBridge,
+            isComposerFocused: $isComposerFocused,
+            composerHeight: $composerHeight
+        )
+        #else
+        ChatTabletopDeckView(
+            scene: scene,
+            scroll: scroll,
+            compactFloating: compactFloating,
+            showsLiveTurn: showsLiveTurn,
+            horizontalPadding: horizontalPadding,
+            composerHorizontalPadding: composerHorizontalPadding,
+            isKeyboardActive: isKeyboardActive,
+            isSoftwareKeyboardCoveringComposer: isSoftwareKeyboardCoveringComposer,
+            reduceMotion: reduceMotion,
+            isComposerFocused: $isComposerFocused,
+            composerHeight: $composerHeight
+        )
+        #endif
+    }
+
+    var chatContentVStack: some View {
+        ChatTabletopAdaptiveSurface(
+            isTabletopActive: isTabletopPostureActive,
+            creaseInsets: tabletopGeometry.creaseInsets,
+            outerTopSafeAreaInset: tabletopOuterTopSafeArea,
+            outerBottomSafeAreaInset: tabletopOuterBottomSafeArea,
+            store: store,
+            scene: scene,
+            primaryTopPane: { AnyView(tabletopPrimaryPane) },
+            secondaryBottomDeck: { AnyView(tabletopSecondaryDeck) },
+            standardContent: { AnyView(standardChatContentVStack) }
+        )
+        .background(palette.canvas.ignoresSafeArea())
+        .onGeometryChange(for: ChatTabletopOuterGeometryMetrics.self) { proxy in
+            ChatTabletopOuterGeometryMetrics(
+                macHeight: Self.macOnlyHeight(proxy),
+                containerSize: proxy.size,
+                safeTop: proxy.safeAreaInsets.top,
+                safeBottom: proxy.safeAreaInsets.bottom
+            )
+        } action: { metrics in
+            if chatColumnHeight != metrics.macHeight {
+                chatColumnHeight = metrics.macHeight
+            }
+            updateTabletopGeometry(containerSize: metrics.containerSize)
+            if abs(tabletopOuterTopSafeArea - metrics.safeTop) > 0.5 {
+                tabletopOuterTopSafeArea = metrics.safeTop
+            }
+            if !isSoftwareKeyboardCoveringComposer,
+               abs(tabletopOuterBottomSafeArea - metrics.safeBottom) > 0.5 {
+                tabletopOuterBottomSafeArea = metrics.safeBottom
+            }
+        }
+        // Hoist top banners (`ChatActiveTodosStrip`, `inChatSearchBar`, runner/wait banners) above
+        // `ChatTabletopAdaptiveSurface` so switching into/out of Duo Tabletop Posture never unmounts
+        // collapsed task plan state or replays search `.onAppear` focus/jump side effects (FLP-514).
+        .safeAreaInset(edge: .top, spacing: 0) {
+            ChatHoistedTopBannersStrip {
+                AnyView(hoistedTopBannersContent)
+            }
+        }
         .background { chatPageObserversHost }
+        .background { chatTabletopPostureObserver }
+    }
+
+    @ViewBuilder
+    private var hoistedTopBannersContent: some View {
+        // Leaf banners isolate global `usageLimitWaits` and `runnerStates` dictionaries so
+        // background session start/finish never invalidates the active chat list or composer.
+        ChatUsageLimitWaitBanner()
+        ChatActiveRunnerBanner(showsLiveTurn: showsLiveTurn)
+        // Reads the live reducer (todos); a leaf of its own keeps that per-token dependency
+        // out of this page's body, and `.id` isolates manual collapse state per session.
+        ChatActiveTodosStrip(isKeyboardActive: isKeyboardActive)
+            .id(scene.activeSessionKey)
+        if isSearchBarVisible {
+            inChatSearchBar()
+                .transition(.move(edge: .top).combined(with: .opacity))
+        }
+    }
+
+    private var chatTabletopPostureObserver: some View {
+        #if canImport(UIKit)
+        ChatTabletopPostureObserver(
+            scene: scene,
+            compactFloating: compactFloating,
+            isRegularWidth: isRegularWidth,
+            hingeState: duoHingeState,
+            hasRowAction: rowAction != nil,
+            hasSidebarModal: shellTransientState?.hasActiveModal == true,
+            isComposerFocused: isComposerFocused,
+            isKeyboardActive: isKeyboardActive,
+            windowBox: windowBox,
+            dockInsetBridge: dockInsetBridge,
+            onWindowBoundsChanged: { size in
+                updateTabletopGeometry(windowSize: size)
+            },
+            isScrollTransitionInFlight: {
+                ChatTabletopScrollPreserver.isScrollTransitionInFlight(
+                    scroll: scroll,
+                    searchJumpInFlightUntil: searchJumpInFlightUntil
+                )
+            },
+            onWillCommitPostureChange: {
+                searchJumpInFlightUntil = nil
+                pendingTabletopScrollRestore = ChatTabletopScrollPreserver.prepareForPostureSwap(
+                    scroll: scroll,
+                    adapter: activeListViewport,
+                    activeSessionKey: scene.activeSessionKey,
+                    isSearchBarVisible: isSearchBarVisible,
+                    searchQuery: inChatSearchQuery,
+                    activeSearchMatchMessageId: activeSearchMatchMessageId,
+                    messages: scene.activeMessages,
+                    fallbackAnchorId: activeSearchMatchMessageId ?? renderTargetId
+                )
+            },
+            geometrySnapshot: $tabletopGeometry,
+            committedTabletopPosture: $isTabletopPostureActive
+        )
+        #else
+        ChatTabletopPostureObserver(
+            scene: scene,
+            compactFloating: compactFloating,
+            isRegularWidth: isRegularWidth,
+            hingeState: duoHingeState,
+            hasRowAction: rowAction != nil,
+            hasSidebarModal: shellTransientState?.hasActiveModal == true,
+            isComposerFocused: isComposerFocused,
+            isKeyboardActive: isKeyboardActive,
+            isScrollTransitionInFlight: {
+                ChatTabletopScrollPreserver.isScrollTransitionInFlight(
+                    scroll: scroll,
+                    searchJumpInFlightUntil: searchJumpInFlightUntil
+                )
+            },
+            onWillCommitPostureChange: {
+                searchJumpInFlightUntil = nil
+                pendingTabletopScrollRestore = ChatTabletopScrollPreserver.prepareForPostureSwap(
+                    scroll: scroll,
+                    adapter: activeListViewport,
+                    activeSessionKey: scene.activeSessionKey,
+                    isSearchBarVisible: isSearchBarVisible,
+                    searchQuery: inChatSearchQuery,
+                    activeSearchMatchMessageId: activeSearchMatchMessageId,
+                    messages: scene.activeMessages,
+                    fallbackAnchorId: activeSearchMatchMessageId ?? renderTargetId
+                )
+            },
+            geometrySnapshot: $tabletopGeometry,
+            committedTabletopPosture: $isTabletopPostureActive
+        )
+        #endif
     }
 
     private var chatPageObserversHost: some View {
@@ -178,6 +375,31 @@ extension ChatFeatureView {
         cachedSearchMatchIds = []
         activeSearchMatchMessageId = nil
         activeSearchMatchIndex = 0
+        pendingTabletopScrollRestore = nil
+        searchJumpInFlightUntil = nil
+    }
+
+    private func restorePendingTabletopScrollIfNeeded() {
+        guard let pending = pendingTabletopScrollRestore else { return }
+        pendingTabletopScrollRestore = nil
+        guard pending.sessionKey == scene.activeSessionKey else { return }
+        switch pending.target {
+        case let .searchMatchPart(messageId, part):
+            guard isSearchBarVisible else { return }
+            scroll.cancelAll()
+            collectionViewport.focusPart(part, ofMessage: messageId)
+            tableViewport.focusPart(part, ofMessage: messageId)
+            searchJumpInFlightUntil = ContinuousClock.now + .milliseconds(
+                ChatScrollController.jumpSettleDelayMs + ChatScrollController.jumpRetrySettleDelayMs
+            )
+            scroll.perform(.searchJump(messageId: messageId))
+        case let .savedGap(gap, fallbackAnchorId):
+            scroll.cancelAll()
+            scroll.landAfterRebuild(
+                reanchor: true,
+                plan: .directOffset(gap: gap, fallbackAnchorID: fallbackAnchorId)
+            )
+        }
     }
 
     private func currentCompactFloatingBlockerSnapshot() -> HCCompactFloatingController.BlockerSnapshot {
@@ -439,5 +661,128 @@ struct ChatJumpToBottomButton: View {
                 : (showsLiveTurn && !scroll.isNearBottom ? "智能体正在回复，点击回到底部" : "快速回到底部最新消息")
         )
         .accessibilityIdentifier("chat-jump-to-bottom-button")
+    }
+}
+
+/// Concrete non-generic wrapper for chat top banners hoisted above `ChatTabletopAdaptiveSurface`.
+///
+/// Keeping these banners in `.safeAreaInset(edge: .top)` preserves `ChatActiveTodosStrip` local
+/// `@State expansion` and prevents `inChatSearchBar` `.onAppear` focus/jump replay across Duo
+/// Tabletop Posture switches while keeping `ChatFeatureView.body`'s Debug stack frame shallow.
+struct ChatHoistedTopBannersStrip: View {
+    @Environment(\.hcPalette) private var palette
+    let content: () -> AnyView
+
+    var body: some View {
+        VStack(spacing: 0) {
+            content()
+        }
+        .background(palette.canvas)
+    }
+}
+
+/// Pending scroll restoration carried across a Tabletop Posture surface remount so both
+/// mid-message reading offsets inside long replies (`savedGap`) and multi-part search hits
+/// (`searchMatchPart`) survive without snapping back to part 0.
+enum ChatTabletopScrollRestoreTarget: Equatable, Sendable {
+    case savedGap(gap: CGFloat, fallbackAnchorId: String?)
+    case searchMatchPart(messageId: String, part: Int)
+}
+
+struct ChatTabletopScrollRestorePlan: Equatable, Sendable {
+    let sessionKey: String
+    let target: ChatTabletopScrollRestoreTarget
+}
+
+/// Preserves live reading position (including mid-message offsets inside long replies and multi-part
+/// search jumps) and unseen-message counters across Duo Tabletop container switches while cleaning
+/// up stale drag/placement state whenever an urgent Book Posture transition forces an immediate exit (FLP-514).
+@MainActor
+enum ChatTabletopScrollPreserver {
+    static func isScrollTransitionInFlight(
+        scroll: ChatScrollController,
+        searchJumpInFlightUntil: ContinuousClock.Instant? = nil,
+        now: ContinuousClock.Instant = .now
+    ) -> Bool {
+        if let searchJumpInFlightUntil, now < searchJumpInFlightUntil {
+            return true
+        }
+        return scroll.isUserScrolling
+            || scroll.hasPendingPlacement
+            || scroll.isSettlingToBottom
+            || scroll.isRestoringAnchor
+            || scroll.isRepinning
+            || scroll.isVerifyingForeground
+    }
+
+    @discardableResult
+    static func prepareForPostureSwap(
+        scroll: ChatScrollController,
+        adapter: (any ChatListViewportAdapter)? = nil,
+        activeSessionKey: String?,
+        isSearchBarVisible: Bool = false,
+        searchQuery: String = "",
+        activeSearchMatchMessageId: String? = nil,
+        messages: [ChatMessage] = [],
+        fallbackAnchorId: String? = nil
+    ) -> ChatTabletopScrollRestorePlan? {
+        guard let activeSessionKey else { return nil }
+        // Clean up any in-flight drag or placement/jump tasks from the outgoing list so a forced
+        // Book Posture exit never leaves `isUserScrolling` stuck true or stray tasks targeting a dead view.
+        if scroll.isUserScrolling {
+            scroll.handle(.scrollPhaseChanged(old: .interacting, new: .idle))
+        }
+        adapter?.cancelPendingCommands()
+        scroll.cancelAll()
+
+        let wasFollowing = scroll.followLatch.isFollowing
+        scroll.rememberCurrentAnchor()
+        if !wasFollowing,
+           case .bottom = scroll.environment.initialPlacement(activeSessionKey),
+           let fallbackAnchorId {
+            scroll.environment.rememberAnchor(fallbackAnchorId, activeSessionKey)
+        }
+        if scroll.pendingRecoveryRemount == nil {
+            scroll.pendingRecoveryRemount = wasFollowing ? .bottom : .anchor
+        }
+        guard !wasFollowing else { return nil }
+
+        let rememberedId: String? = {
+            if case let .anchor(id) = scroll.environment.initialPlacement(activeSessionKey) {
+                return id
+            }
+            return nil
+        }()
+
+        // 1. Multi-part search hit: re-center the exact matched part in the new viewport.
+        if isSearchBarVisible,
+           let targetId = activeSearchMatchMessageId,
+           rememberedId == targetId {
+            let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty,
+               let message = messages.first(where: { $0.id == targetId }) {
+                let hitPart = ChatCollectionLayoutInput.searchHitPart(in: message, query: trimmed)
+                if hitPart > 0 {
+                    return ChatTabletopScrollRestorePlan(
+                        sessionKey: activeSessionKey,
+                        target: .searchMatchPart(messageId: targetId, part: hitPart)
+                    )
+                }
+            }
+        }
+
+        // 2. General mid-message reading offset: preserve exact distance-from-bottom gap across remount
+        //    so readers scrolled midway inside a long multi-part reply never snap back to part 0.
+        if let adapter,
+           adapter.viewportOverlapsContent != false,
+           let savedGap = adapter.distanceFromBottom,
+           savedGap.isFinite,
+           savedGap > HCChatScrollRecoveryPolicy.rebuildSnapTolerance {
+            return ChatTabletopScrollRestorePlan(
+                sessionKey: activeSessionKey,
+                target: .savedGap(gap: savedGap, fallbackAnchorId: rememberedId)
+            )
+        }
+        return nil
     }
 }

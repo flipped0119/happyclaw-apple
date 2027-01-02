@@ -129,6 +129,7 @@ struct ChatBottomInsetDockView: View {
     let centersComposer: Bool
     let centeredComposerLift: CGFloat
     let reduceMotion: Bool
+    var isTabletopDeck: Bool = false
     #if canImport(UIKit)
     let dockInsetBridge: ChatFeatureView.ChatFloatingDockInsetBridge
     #endif
@@ -169,7 +170,7 @@ struct ChatBottomInsetDockView: View {
     var body: some View {
         VStack(spacing: 0) {
             #if canImport(UIKit)
-            if !hasBackgroundWorkCapsule {
+            if !isTabletopDeck && !hasBackgroundWorkCapsule {
                 ChatBottomFloatingJumpRow(
                     scroll: scroll,
                     showsLiveTurn: showsLiveTurn,
@@ -182,9 +183,11 @@ struct ChatBottomInsetDockView: View {
             steadyDockContent
                 #if canImport(UIKit)
                 .onGeometryChange(for: DockGeometry.self) { proxy in
+                    guard !isTabletopDeck else { return DockGeometry(minY: 0, maxY: 0) }
                     let frame = proxy.frame(in: .named(ChatFeatureView.surfaceChromeSpace))
                     return DockGeometry(minY: frame.minY, maxY: frame.maxY)
                 } action: { geo in
+                    guard !isTabletopDeck else { return }
                     dockInsetBridge.updateDockMinY(geo.minY)
                     bottomSafeAreaTracker.dockMaxY = geo.maxY
                     syncMeasuredBottomSafeArea()
@@ -209,7 +212,7 @@ struct ChatBottomInsetDockView: View {
                     }
                 )
                 #if canImport(UIKit)
-                if hasBackgroundWorkCapsule {
+                if !isTabletopDeck && hasBackgroundWorkCapsule {
                     Spacer(minLength: 4)
                     ChatBottomInlineJumpSlot(
                         scroll: scroll,
@@ -221,14 +224,14 @@ struct ChatBottomInsetDockView: View {
             }
             .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
             .padding(.horizontal, horizontalPadding)
-            .padding(.bottom, hasBackgroundWorkCapsule ? 6 : 0)
+            .padding(.bottom, hasBackgroundWorkCapsule ? (isTabletopDeck ? 8 : 6) : 0)
             .frame(maxWidth: .infinity)
 
             // Leaf view reading `workItemsStore` directly so `ChatFeatureView.body` stays
             // unsubscribed from full `workItems` updates while keeping approvals pinned above composer.
             WorkItemApprovalComposerBanner(horizontalPadding: composerHorizontalPadding)
 
-            if isCompactFloatingCollapsed {
+            if !isTabletopDeck && isCompactFloatingCollapsed {
                 #if canImport(UIKit)
                 HStack(spacing: 0) {
                     Spacer(minLength: 0)
@@ -260,11 +263,13 @@ struct ChatBottomInsetDockView: View {
                 #endif
             } else {
                 #if canImport(UIKit)
-                let composerBottomPadding = HCComposerMetrics.dockBottomPadding(
-                    isMac: false,
-                    isSoftwareKeyboardVisible: isSoftwareKeyboardCoveringComposer,
-                    bottomSafeAreaInset: bottomSafeAreaInset
-                )
+                let composerBottomPadding: CGFloat = isTabletopDeck
+                    ? (isSoftwareKeyboardCoveringComposer ? 6 : 8)
+                    : HCComposerMetrics.dockBottomPadding(
+                        isMac: false,
+                        isSoftwareKeyboardVisible: isSoftwareKeyboardCoveringComposer,
+                        bottomSafeAreaInset: bottomSafeAreaInset
+                    )
                 #else
                 let composerBottomPadding = HCComposerMetrics.dockBottomPadding(
                     isMac: true,
@@ -277,6 +282,7 @@ struct ChatBottomInsetDockView: View {
                         isComposerFocused: $isComposerFocused,
                         isKeyboardActive: isKeyboardActive,
                         isSoftwareKeyboardVisible: isSoftwareKeyboardCoveringComposer,
+                        isTabletopDeck: isTabletopDeck,
                         pendingCompactAttachAction: $bindableCompactFloating.pendingAttachAction,
                         isComposerModalPresented: $bindableCompactFloating.isComposerModalPresented
                     )
@@ -287,23 +293,25 @@ struct ChatBottomInsetDockView: View {
                     // Only the macOS centred composer reads these heights; on iOS they changed every
                     // keyboard frame and re-rendered the page for nothing, so iOS reports a constant.
                     .onGeometryChange(for: CGFloat.self) { ChatFeatureView.macOnlyHeight($0) } action: { composerHeight = $0 }
-                    .padding(.bottom, centeredComposerLift)
+                    .padding(.bottom, isTabletopDeck ? 0 : centeredComposerLift)
                     .frame(maxWidth: .infinity)
                     .animation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion), value: centersComposer)
                     .animation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion), value: scene.activeFollowUps.count)
                 }
                 .background {
-                    #if canImport(UIKit)
-                    ChatComposerDockBacking(
-                        isSoftwareKeyboardVisible: isSoftwareKeyboardCoveringComposer,
-                        onExtendedBottomMaxYChange: { extendedMaxY in
-                            bottomSafeAreaTracker.extendedBottomMaxY = extendedMaxY
-                            syncMeasuredBottomSafeArea()
-                        }
-                    )
-                    #else
-                    ChatComposerDockBacking(isSoftwareKeyboardVisible: isSoftwareKeyboardCoveringComposer)
-                    #endif
+                    if !isTabletopDeck {
+                        #if canImport(UIKit)
+                        ChatComposerDockBacking(
+                            isSoftwareKeyboardVisible: isSoftwareKeyboardCoveringComposer,
+                            onExtendedBottomMaxYChange: { extendedMaxY in
+                                bottomSafeAreaTracker.extendedBottomMaxY = extendedMaxY
+                                syncMeasuredBottomSafeArea()
+                            }
+                        )
+                        #else
+                        ChatComposerDockBacking(isSoftwareKeyboardVisible: isSoftwareKeyboardCoveringComposer)
+                        #endif
+                    }
                 }
             }
         }
@@ -357,6 +365,7 @@ struct ChatCollectionSurfaceView: View {
     let horizontalPadding: CGFloat
     let hideJumpButton: Bool
     let onAppear: () -> Void
+    @Environment(\.hcChatTabletopPrimaryPane) private var isTabletopPrimaryPane
 
     var body: some View {
         ChatCollectionList(
@@ -371,9 +380,9 @@ struct ChatCollectionSurfaceView: View {
         } action: { maxY in
             dockInsetBridge.updateListMaxY(maxY)
         }
-        // Full-bleed under both top navigation bar and bottom Home Indicator (never ignoring
-        // `.keyboard`, so the collection view shrinks cleanly above the software keyboard).
-        .ignoresSafeArea(.container, edges: [.top, .bottom])
+        // Full-bleed under top navigation bar and (outside Tabletop primary pane) bottom Home Indicator.
+        // In Tabletop `.primary`, preserve bottom safe area so messages clear the horizontal hinge crease.
+        .ignoresSafeArea(.container, edges: isTabletopPrimaryPane ? .top : [.top, .bottom])
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.safeAreaInsets.top
         } action: { topInset in
@@ -409,6 +418,7 @@ struct ChatSwiftUISurfaceView: View {
     #if canImport(UIKit)
     let dockInsetBridge: ChatFeatureView.ChatFloatingDockInsetBridge
     @State private var bottomDockOverlap: CGFloat = 0
+    @Environment(\.hcChatTabletopPrimaryPane) private var isTabletopPrimaryPane
     #endif
     let content: () -> AnyView
     let onScrollSample: (ScrollSample, ScrollSample) -> Void
@@ -426,7 +436,7 @@ struct ChatSwiftUISurfaceView: View {
             } action: { maxY in
                 dockInsetBridge.updateListMaxY(maxY)
             }
-            .ignoresSafeArea(.container, edges: .bottom)
+            .ignoresSafeArea(.container, edges: isTabletopPrimaryPane ? [] : .bottom)
             #endif
             .hcSoftScrollEdge()
             .hcTopScrollEdgeBlur(isContentUnderBar: isContentUnderTopBar)
