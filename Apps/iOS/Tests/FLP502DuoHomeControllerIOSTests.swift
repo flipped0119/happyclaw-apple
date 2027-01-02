@@ -478,7 +478,7 @@ struct FLP502DuoHomeControllerIOSTests {
     }
 
     @Test("HCShellPostureTransitionCoordinator replaces interrupted overlays cleanly, cleans up on completion, and respects Reduce Motion (FLP-553)")
-    func shellPostureTransitionCoordinatorReplacesCancelsAndCleansUpSnapshots() throws {
+    func shellPostureTransitionCoordinatorReplacesCancelsAndCleansUpSnapshots() async throws {
         let scene = try activeWindowScene()
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 669, height: 951)
@@ -528,10 +528,11 @@ struct FLP502DuoHomeControllerIOSTests {
         #expect(coordinator.hasActiveSnapshot)
         #expect(coordinator.lastTriggeredDirection == .compactToRegular)
 
-        // Pump past snapshot #1's 0.02s duration + 0.05s fallback to confirm generation fencing protects #2.
-        let fenceDeadline = ProcessInfo.processInfo.systemUptime + 0.12
-        while ProcessInfo.processInfo.systemUptime < fenceDeadline {
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        // Yield past snapshot #1's 0.02s duration + 0.05s fallback to confirm generation fencing protects #2.
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                continuation.resume()
+            }
         }
         #expect(coordinator.hasActiveSnapshot)
         #expect(secondSnapshot.superview === window)
@@ -548,9 +549,10 @@ struct FLP502DuoHomeControllerIOSTests {
         #expect(createdSnapshots.count == 3)
         let thirdSnapshot = createdSnapshots[2]
         #expect(thirdSnapshot.superview === window)
-        let deadline = ProcessInfo.processInfo.systemUptime + 0.5
-        while coordinator.hasActiveSnapshot && ProcessInfo.processInfo.systemUptime < deadline {
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                continuation.resume()
+            }
         }
         #expect(!coordinator.hasActiveSnapshot)
         #expect(thirdSnapshot.superview == nil)
