@@ -75,6 +75,7 @@ struct BackgroundWorkDockView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var isKeyboardActive: Bool = false
     var bottomSpacing: CGFloat = 6
+    var horizontalAlignment: HorizontalAlignment = Self.dockHorizontalAlignment
     var onVisibilityChange: ((Bool) -> Void)? = nil
 
     @State private var model = BackgroundWorkDockModel()
@@ -96,7 +97,7 @@ struct BackgroundWorkDockView: View {
 
         // Concrete zero-spacing VStack keeps `.background { BackgroundWorkDockObserver(...) }`
         // mounted when empty while occupying 0pt vertical space (`EmptyView`).
-        VStack(alignment: Self.dockHorizontalAlignment, spacing: 0) {
+        VStack(alignment: horizontalAlignment, spacing: 0) {
             if let presentation {
                 statusCapsule(presentation)
                     .padding(.bottom, bottomSpacing)
@@ -137,6 +138,7 @@ struct BackgroundWorkDockView: View {
                     .monospacedDigit()
                     .foregroundStyle(palette.textPrimary.opacity(0.90))
                     .lineLimit(1)
+                    .truncationMode(.tail)
                 Image(systemName: "chevron.right")
                     .hcScaledFont(size: 9, weight: .semibold)
                     .foregroundStyle(palette.textMuted)
@@ -147,6 +149,7 @@ struct BackgroundWorkDockView: View {
         }
         .hcNativeGlassButtonStyle(prominent: false, tint: nil, shape: .capsule)
         .controlSize(.mini)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .accessibilityLabel(presentation.accessibilityLabel)
         .accessibilityIdentifier("chat-background-work-capsule")
     }

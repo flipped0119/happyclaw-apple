@@ -9,13 +9,65 @@ import HappyClawDesignTokens
 import HappyClawKit
 import HappyClawFeatureSupport
 
-/// Pure layout policy for the bottom accessory row directly above `GlassChatComposer` (FLP-533):
-/// anchors `BackgroundWorkDockView` at the bottom-right corner aligned with the composer's trailing
-/// edge, placing the circular `↓` jump button immediately to its right when scrolled away.
+/// Pure layout policy for the bottom accessory row directly above `GlassChatComposer` (FLP-533)
+/// and the single-row compact collapsed floating bar (FLP-562):
+/// - Expanded composer / Tabletop mode: anchors `BackgroundWorkDockView` at the bottom-right corner
+///   aligned with the composer's trailing edge, pairing beside the circular `↓` jump button.
+/// - Compact collapsed floating bubble mode (when no blocking approval banner is active): moves
+///   `BackgroundWorkDockView` into the leading side of the single 44pt bottom row beside
+///   `ChatCompactBottomCluster`, reclaiming ~40pt of vertical reading height on compact displays.
 enum HCChatBottomAccessoryLayoutPolicy {
+    enum BackgroundDockPlacement: Equatable, Sendable {
+        case upperTrailingRow
+        case inlineLeadingWithCompactCluster
+    }
+
     static let backgroundDockAlignment: HorizontalAlignment = .trailing
     static let usesLeadingSpacer = true
     static let placesJumpButtonTrailingOfBackgroundDock = true
+    static let compactCollapsedTopPadding: CGFloat = 4
+    static let compactCollapsedMinSpacerWidth: CGFloat = 8
+
+    static func backgroundDockPlacement(
+        isTabletopDeck: Bool,
+        isCompactFloatingCollapsed: Bool,
+        hasBlockingApprovalBanner: Bool = false
+    ) -> BackgroundDockPlacement {
+        guard !isTabletopDeck, isCompactFloatingCollapsed, !hasBlockingApprovalBanner else {
+            return .upperTrailingRow
+        }
+        return .inlineLeadingWithCompactCluster
+    }
+
+    static func compactCollapsedRowHeight(bottomPadding: CGFloat) -> CGFloat {
+        let clampedBottom = bottomPadding.isFinite ? max(0, bottomPadding) : 0
+        return compactCollapsedTopPadding + HCComposerHitTarget.minimum + clampedBottom
+    }
+}
+
+/// Non-`@Observable` live placement gate so an outgoing `BackgroundWorkDockView`'s delayed
+/// `.onDisappear` (`onVisibilityChange(false)`) during an animated collapsed ⇄ expanded transition
+/// can never overwrite the replacement dock's live `hasBackgroundWorkCapsule` state (FLP-562).
+@MainActor
+final class HCBackgroundWorkDockVisibilityGate {
+    private(set) var activePlacement: HCChatBottomAccessoryLayoutPolicy.BackgroundDockPlacement
+
+    init(activePlacement: HCChatBottomAccessoryLayoutPolicy.BackgroundDockPlacement = .upperTrailingRow) {
+        self.activePlacement = activePlacement
+    }
+
+    func setActivePlacement(_ placement: HCChatBottomAccessoryLayoutPolicy.BackgroundDockPlacement) {
+        activePlacement = placement
+    }
+
+    func resolvedVisibility(
+        _ incomingVisible: Bool,
+        from sourcePlacement: HCChatBottomAccessoryLayoutPolicy.BackgroundDockPlacement,
+        current: Bool
+    ) -> Bool {
+        guard sourcePlacement == activePlacement else { return current }
+        return incomingVisible
+    }
 }
 
 /// Quantized horizontal safe-area snapshot (rounded to whole points so scroll/typing frames never
@@ -228,6 +280,7 @@ struct ChatBottomInsetDockView: View {
     @Binding var composerHeight: CGFloat
     @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
     @State private var hasBackgroundWorkCapsule = false
+    @State private var backgroundWorkVisibilityGate = HCBackgroundWorkDockVisibilityGate()
     #if canImport(UIKit)
     @State private var bottomSafeAreaInset: CGFloat = 0
     @State private var bottomSafeAreaTracker = BottomSafeAreaTracker()
@@ -270,13 +323,13 @@ struct ChatBottomInsetDockView: View {
     var body: some View {
         VStack(spacing: 0) {
             #if canImport(UIKit)
-            if !isTabletopDeck && !hasBackgroundWorkCapsule {
+            if !isTabletopDeck && !isCompactFloatingCollapsed && !hasBackgroundWorkCapsule {
                 ChatBottomFloatingJumpRow(
                     scroll: scroll,
                     showsLiveTurn: showsLiveTurn,
                     leadingPadding: resolvedComposerLeadingPadding,
                     trailingPadding: resolvedComposerTrailingPadding,
-                    hideJumpButton: isCompactFloatingCollapsed
+                    hideJumpButton: false
                 )
             }
             #endif
@@ -299,35 +352,48 @@ struct ChatBottomInsetDockView: View {
 
     private var steadyDockContent: some View {
         @Bindable var bindableCompactFloating = compactFloating
+        let backgroundDockPlacement = HCChatBottomAccessoryLayoutPolicy.backgroundDockPlacement(
+            isTabletopDeck: isTabletopDeck,
+            isCompactFloatingCollapsed: isCompactFloatingCollapsed,
+            hasBlockingApprovalBanner: compactFloating.hasBlockingFooter
+        )
+        backgroundWorkVisibilityGate.setActivePlacement(backgroundDockPlacement)
         return VStack(spacing: 0) {
-            // Unified slim (~28–30pt) background work capsule anchored at the bottom-right above
-            // the composer's trailing edge, pairing beside the circular `↓` jump button (FLP-533).
-            HStack(alignment: .center, spacing: 8) {
-                Spacer(minLength: 4)
-                BackgroundWorkDockView(
-                    isKeyboardActive: isKeyboardActive,
-                    bottomSpacing: 0,
-                    onVisibilityChange: { visible in
-                        if hasBackgroundWorkCapsule != visible {
-                            hasBackgroundWorkCapsule = visible
+            if backgroundDockPlacement == .upperTrailingRow {
+                // Unified slim (~28–30pt) background work capsule anchored at the bottom-right above
+                // the composer's trailing edge, pairing beside the circular `↓` jump button (FLP-533).
+                HStack(alignment: .center, spacing: 8) {
+                    Spacer(minLength: 4)
+                    BackgroundWorkDockView(
+                        isKeyboardActive: isKeyboardActive,
+                        bottomSpacing: 0,
+                        onVisibilityChange: { visible in
+                            let resolved = backgroundWorkVisibilityGate.resolvedVisibility(
+                                visible,
+                                from: .upperTrailingRow,
+                                current: hasBackgroundWorkCapsule
+                            )
+                            if hasBackgroundWorkCapsule != resolved {
+                                hasBackgroundWorkCapsule = resolved
+                            }
                         }
-                    }
-                )
-                #if canImport(UIKit)
-                if !isTabletopDeck && hasBackgroundWorkCapsule {
-                    ChatBottomInlineJumpSlot(
-                        scroll: scroll,
-                        showsLiveTurn: showsLiveTurn,
-                        hideJumpButton: isCompactFloatingCollapsed
                     )
+                    #if canImport(UIKit)
+                    if !isTabletopDeck && hasBackgroundWorkCapsule {
+                        ChatBottomInlineJumpSlot(
+                            scroll: scroll,
+                            showsLiveTurn: showsLiveTurn,
+                            hideJumpButton: isCompactFloatingCollapsed
+                        )
+                    }
+                    #endif
                 }
-                #endif
+                .frame(maxWidth: HCReadingColumnPolicy.composerMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
+                .padding(.leading, resolvedComposerLeadingPadding)
+                .padding(.trailing, resolvedComposerTrailingPadding)
+                .padding(.bottom, hasBackgroundWorkCapsule ? (isTabletopDeck ? 8 : 6) : 0)
+                .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: HCReadingColumnPolicy.composerMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
-            .padding(.leading, resolvedComposerLeadingPadding)
-            .padding(.trailing, resolvedComposerTrailingPadding)
-            .padding(.bottom, hasBackgroundWorkCapsule ? (isTabletopDeck ? 8 : 6) : 0)
-            .frame(maxWidth: .infinity)
 
             // Leaf view reading `workItemsStore` directly so `ChatFeatureView.body` stays
             // unsubscribed from full `workItems` updates while keeping approvals pinned above composer.
@@ -339,8 +405,31 @@ struct ChatBottomInsetDockView: View {
 
             if !isTabletopDeck && isCompactFloatingCollapsed {
                 #if canImport(UIKit)
-                HStack(spacing: 0) {
-                    Spacer(minLength: 0)
+                let collapsedBottomPadding = HCComposerMetrics.dockBottomPadding(
+                    isMac: false,
+                    isSoftwareKeyboardVisible: false,
+                    bottomSafeAreaInset: bottomSafeAreaInset
+                )
+                HStack(alignment: .center, spacing: 0) {
+                    if backgroundDockPlacement == .inlineLeadingWithCompactCluster {
+                        BackgroundWorkDockView(
+                            isKeyboardActive: isKeyboardActive,
+                            bottomSpacing: 0,
+                            horizontalAlignment: .leading,
+                            onVisibilityChange: { visible in
+                                let resolved = backgroundWorkVisibilityGate.resolvedVisibility(
+                                    visible,
+                                    from: .inlineLeadingWithCompactCluster,
+                                    current: hasBackgroundWorkCapsule
+                                )
+                                if hasBackgroundWorkCapsule != resolved {
+                                    hasBackgroundWorkCapsule = resolved
+                                }
+                            }
+                        )
+                        .layoutPriority(0)
+                    }
+                    Spacer(minLength: HCChatBottomAccessoryLayoutPolicy.compactCollapsedMinSpacerWidth)
                     ChatCompactBottomCluster(
                         scroll: scroll,
                         onStop: { Task { await scene.stopActiveSession() } },
@@ -356,11 +445,13 @@ struct ChatBottomInsetDockView: View {
                             isComposerFocused = true
                         }
                     )
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
                 }
                 .padding(.leading, 14)
                 .padding(.trailing, HCDuoOuterLayoutPolicy.compactBottomClusterTrailingPadding(verticalToolbarEdge: toolbarVerticalEdge))
-                .padding(.top, 4)
-                .padding(.bottom, 8)
+                .padding(.top, HCChatBottomAccessoryLayoutPolicy.compactCollapsedTopPadding)
+                .padding(.bottom, collapsedBottomPadding)
                 .transition(.scale(scale: 0.92).combined(with: .opacity))
                 #else
                 Color.clear
@@ -406,21 +497,24 @@ struct ChatBottomInsetDockView: View {
                     .animation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion), value: centersComposer)
                     .animation(HCMotion.resolve(HCMotion.smooth, reduceMotion: reduceMotion), value: scene.activeFollowUps.count)
                 }
-                .background {
-                    if !isTabletopDeck {
-                        #if canImport(UIKit)
-                        ChatComposerDockBacking(
-                            isSoftwareKeyboardVisible: isSoftwareKeyboardCoveringComposer,
-                            onExtendedBottomMaxYChange: { extendedMaxY in
-                                bottomSafeAreaTracker.extendedBottomMaxY = extendedMaxY
-                                syncMeasuredBottomSafeArea()
-                            }
-                        )
-                        #else
-                        ChatComposerDockBacking(isSoftwareKeyboardVisible: isSoftwareKeyboardCoveringComposer)
-                        #endif
+            }
+        }
+        .background {
+            if !isTabletopDeck {
+                #if canImport(UIKit)
+                ChatComposerDockBacking(
+                    isSoftwareKeyboardVisible: !isCompactFloatingCollapsed && isSoftwareKeyboardCoveringComposer,
+                    allowsOpaqueBacking: !isCompactFloatingCollapsed,
+                    onExtendedBottomMaxYChange: { extendedMaxY in
+                        bottomSafeAreaTracker.extendedBottomMaxY = extendedMaxY
+                        syncMeasuredBottomSafeArea()
                     }
+                )
+                #else
+                if !isCompactFloatingCollapsed {
+                    ChatComposerDockBacking(isSoftwareKeyboardVisible: isSoftwareKeyboardCoveringComposer)
                 }
+                #endif
             }
         }
     }
@@ -430,12 +524,13 @@ private struct ChatComposerDockBacking: View {
     @Environment(\.hcPalette) private var palette
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let isSoftwareKeyboardVisible: Bool
+    var allowsOpaqueBacking: Bool = true
     #if canImport(UIKit)
     let onExtendedBottomMaxYChange: (CGFloat) -> Void
     #endif
 
     var body: some View {
-        let opaque = isSoftwareKeyboardVisible || reduceTransparency || palette.reduceGlassEffects
+        let opaque = allowsOpaqueBacking && (isSoftwareKeyboardVisible || reduceTransparency || palette.reduceGlassEffects)
         palette.canvas
             .opacity(opaque ? 1 : 0)
             #if canImport(UIKit)
@@ -524,8 +619,14 @@ struct ChatSwiftUISurfaceView: View {
     let horizontalPadding: CGFloat
     let hideJumpButton: Bool
     #if canImport(UIKit)
+    private struct SwiftUIBottomGeometry: Equatable {
+        let maxY: CGFloat
+        let safeAreaBottom: CGFloat
+    }
+
     let dockInsetBridge: ChatFeatureView.ChatFloatingDockInsetBridge
     @State private var bottomDockOverlap: CGFloat = 0
+    @State private var bottomSafeAreaInset: CGFloat = 0
     @Environment(\.hcChatTabletopPrimaryPane) private var isTabletopPrimaryPane
     #endif
     let content: () -> AnyView
@@ -538,11 +639,24 @@ struct ChatSwiftUISurfaceView: View {
                 content()
             }
             #if canImport(UIKit)
-            .contentMargins(.bottom, bottomDockOverlap, for: .scrollContent)
-            .onGeometryChange(for: CGFloat.self) { geo in
-                geo.frame(in: .named(ChatFeatureView.surfaceChromeSpace)).maxY
-            } action: { maxY in
-                dockInsetBridge.updateListMaxY(maxY)
+            .contentMargins(
+                .bottom,
+                ChatCollectionBottomInset.resolvedContentInsetBottom(
+                    dockOverlap: bottomDockOverlap,
+                    uiKitSafeAreaBottom: bottomSafeAreaInset
+                ),
+                for: .scrollContent
+            )
+            .onGeometryChange(for: SwiftUIBottomGeometry.self) { geo in
+                SwiftUIBottomGeometry(
+                    maxY: geo.frame(in: .named(ChatFeatureView.surfaceChromeSpace)).maxY,
+                    safeAreaBottom: geo.safeAreaInsets.bottom
+                )
+            } action: { geo in
+                dockInsetBridge.updateListMaxY(geo.maxY)
+                if abs(bottomSafeAreaInset - geo.safeAreaBottom) > 0.5 {
+                    bottomSafeAreaInset = geo.safeAreaBottom
+                }
             }
             .ignoresSafeArea(.container, edges: isTabletopPrimaryPane ? [] : .bottom)
             #endif
