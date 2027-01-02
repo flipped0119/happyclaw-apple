@@ -42,26 +42,18 @@ extension ChatFeatureView {
         }
     }
 
-    @ViewBuilder
-    private var chatTopBanners: some View {
-        // Leaf banners isolate global `usageLimitWaits` and `runnerStates` dictionaries so
-        // background session start/finish never invalidates the active chat list or composer.
-        ChatUsageLimitWaitBanner()
-        ChatActiveRunnerBanner(showsLiveTurn: showsLiveTurn)
-        // Reads the live reducer (todos); a leaf of its own keeps that per-token dependency
-        // out of this page's body, and `.id` isolates manual collapse state per session.
-        ChatActiveTodosStrip(isKeyboardActive: isKeyboardActive)
-            .id(scene.activeSessionKey)
-        if isSearchBarVisible {
-            inChatSearchBar()
-                .transition(.move(edge: .top).combined(with: .opacity))
-        }
+    private var hoistedTopBannersStrip: some View {
+        ChatHoistedTopBannersStrip(
+            showsLiveTurn: showsLiveTurn,
+            isKeyboardActive: isKeyboardActive,
+            sessionKey: scene.activeSessionKey,
+            isSearchBarVisible: isSearchBarVisible,
+            searchBar: { AnyView(inChatSearchBar()) }
+        )
     }
 
     private var standardChatContentVStack: some View {
         VStack(spacing: 0) {
-            chatTopBanners
-
             // One scroll surface per session, opening phase and engine; the SwiftUI adapter's
             // token remounts it to recover a stranded LazyVStack (#44/#58/#136).
             // Inject `hcWorkspaceLinkRoot` once at list scope so individual `ChatMessageRow`
@@ -135,8 +127,6 @@ extension ChatFeatureView {
 
     private var tabletopPrimaryPane: some View {
         VStack(spacing: 0) {
-            chatTopBanners
-
             messageScrollSurface
                 .environment(\.hcWorkspaceLinkRoot, scene.selectedWorkspace?.customCwd)
                 .id(ChatOpeningPhase.surfaceIdentity(
@@ -224,6 +214,12 @@ extension ChatFeatureView {
                abs(tabletopOuterBottomSafeArea - metrics.safeBottom) > 0.5 {
                 tabletopOuterBottomSafeArea = metrics.safeBottom
             }
+        }
+        // Hoist top banners (`ChatActiveTodosStrip`, `inChatSearchBar`, runner/wait banners) above
+        // `ChatTabletopAdaptiveSurface` so switching into/out of Duo Tabletop Posture never unmounts
+        // collapsed task plan state or replays search `.onAppear` focus/jump side effects (FLP-514).
+        .safeAreaInset(edge: .top, spacing: 0) {
+            hoistedTopBannersStrip
         }
         .background { chatPageObserversHost }
         .background { chatTabletopPostureObserver }
@@ -591,5 +587,37 @@ struct ChatJumpToBottomButton: View {
                 : (showsLiveTurn && !scroll.isNearBottom ? "智能体正在回复，点击回到底部" : "快速回到底部最新消息")
         )
         .accessibilityIdentifier("chat-jump-to-bottom-button")
+    }
+}
+
+/// Concrete non-generic wrapper for chat top banners hoisted above `ChatTabletopAdaptiveSurface`.
+///
+/// Keeping these banners in `.safeAreaInset(edge: .top)` preserves `ChatActiveTodosStrip` local
+/// `@State expansion` and prevents `inChatSearchBar` `.onAppear` focus/jump replay across Duo
+/// Tabletop Posture switches while keeping `ChatFeatureView.body`'s Debug stack frame shallow.
+struct ChatHoistedTopBannersStrip: View {
+    @Environment(\.hcPalette) private var palette
+    let showsLiveTurn: Bool
+    let isKeyboardActive: Bool
+    let sessionKey: String?
+    let isSearchBarVisible: Bool
+    let searchBar: () -> AnyView
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Leaf banners isolate global `usageLimitWaits` and `runnerStates` dictionaries so
+            // background session start/finish never invalidates the active chat list or composer.
+            ChatUsageLimitWaitBanner()
+            ChatActiveRunnerBanner(showsLiveTurn: showsLiveTurn)
+            // Reads the live reducer (todos); a leaf of its own keeps that per-token dependency
+            // out of this page's body, and `.id` isolates manual collapse state per session.
+            ChatActiveTodosStrip(isKeyboardActive: isKeyboardActive)
+                .id(sessionKey)
+            if isSearchBarVisible {
+                searchBar()
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .background(palette.canvas)
     }
 }

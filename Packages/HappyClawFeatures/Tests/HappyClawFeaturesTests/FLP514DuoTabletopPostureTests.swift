@@ -4,10 +4,23 @@ import Testing
 import HappyClawChatUI
 import HappyClawCore
 import HappyClawDesignSystem
+import HappyClawKit
 @testable import HappyClawFeatures
 #if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
 #endif
+
+@MainActor
+@Observable
+private final class FLP514PostureHarnessState {
+    var isTabletopActive = false
+    var todoOnAppearCount = 0
+    var searchOnAppearCount = 0
+    var lastTodoExpandedState: Bool?
+    var triggerManualCollapse: (() -> Void)?
+}
 
 @Suite("FLP-514 Duo Tabletop Posture Host & Integration")
 struct FLP514DuoTabletopPostureTests {
@@ -464,6 +477,168 @@ struct FLP514DuoTabletopPostureTests {
             safeBottom: 21
         )
         #expect(steadyA == steadyB)
+    }
+
+    @Test("Hoisted top banners preserve manual todo-plan collapse and prevent search .onAppear replay across Tabletop switches")
+    @MainActor
+    func hoistedTopBannersPreserveTodoCollapseAndAvoidSearchOnAppearReplayAcrossTabletopSwitches() throws {
+        struct TodoStateProbe: View {
+            let state: FLP514PostureHarnessState
+            let summary: HCChatTodoPlanSummary
+            @State private var expansion = HCChatTodoPlanExpansionState()
+
+            var body: some View {
+                let expanded = expansion.isExpanded(for: summary)
+                Color.clear
+                    .frame(height: 1)
+                    .onAppear {
+                        state.todoOnAppearCount += 1
+                        state.lastTodoExpandedState = expanded
+                        state.triggerManualCollapse = {
+                            expansion.toggle(for: summary)
+                            state.lastTodoExpandedState = expansion.isExpanded(for: summary)
+                        }
+                    }
+                    .onChange(of: expanded) { _, newValue in
+                        state.lastTodoExpandedState = newValue
+                    }
+            }
+        }
+
+        struct HoistedBannerHarnessView: View {
+            let state: FLP514PostureHarnessState
+            let store: AppStore
+            let scene: SceneSession
+            let summary: HCChatTodoPlanSummary
+
+            var body: some View {
+                ChatTabletopAdaptiveSurface(
+                    isTabletopActive: state.isTabletopActive,
+                    creaseInsets: HCDuoTabletopCreaseInsets(primaryBottom: 12, secondaryTop: 12),
+                    outerTopSafeAreaInset: 54,
+                    outerBottomSafeAreaInset: 21,
+                    store: store,
+                    scene: scene,
+                    primaryTopPane: { AnyView(Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)) },
+                    secondaryBottomDeck: { AnyView(Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)) },
+                    standardContent: { AnyView(Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)) }
+                )
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    VStack(spacing: 0) {
+                        TodoStateProbe(state: state, summary: summary)
+                        ChatHoistedTopBannersStrip(
+                            showsLiveTurn: false,
+                            isKeyboardActive: false,
+                            sessionKey: scene.activeSessionKey,
+                            isSearchBarVisible: true,
+                            searchBar: {
+                                AnyView(
+                                    Color.clear
+                                        .frame(height: 36)
+                                        .onAppear {
+                                            state.searchOnAppearCount += 1
+                                        }
+                                )
+                            }
+                        )
+                    }
+                }
+                .environment(store)
+                .environment(scene)
+            }
+        }
+
+        let suiteName = "io.happyclaw.flp514.hoisted-banners.\(UUID().uuidString)"
+        let defaults = try #require(TestDefaults.suite(named: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let env = AppEnvironment(
+            keychain: InMemoryCredentialStore(),
+            userDefaults: defaults,
+            cloudStore: InMemoryKeyValueCloudStore(),
+            autoRestore: false,
+            enableWebSocket: false,
+            registerAsActive: false,
+            wireSystemServices: false
+        )
+        let store = env.enterDemoSession().store
+        let scene = env.makeSceneSession(isMainWindow: true)
+        defer { scene.disconnect() }
+
+        let unfinishedTodos = [
+            TodoItem(id: "1", content: "Inspect crease", status: "in_progress"),
+            TodoItem(id: "2", content: "Verify stack budget", status: "pending")
+        ]
+        let summary = HCChatTodoPlanSummary(todos: unfinishedTodos)
+        let harnessState = FLP514PostureHarnessState()
+
+        let rootView = HoistedBannerHarnessView(
+            state: harnessState,
+            store: store,
+            scene: scene,
+            summary: summary
+        )
+
+        #if canImport(UIKit)
+        let host = UIHostingController(rootView: rootView)
+        host.view.frame = CGRect(x: 0, y: 0, width: 669, height: 951)
+        host.beginAppearanceTransition(true, animated: false)
+        host.view.layoutIfNeeded()
+        host.endAppearanceTransition()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        #elseif canImport(AppKit)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 669, height: 951),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let host = NSHostingView(rootView: rootView)
+        host.frame = NSRect(x: 0, y: 0, width: 669, height: 951)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        #endif
+
+        // Initial mount: unfinished todo starts expanded, search bar appears once.
+        #expect(harnessState.todoOnAppearCount == 1)
+        #expect(harnessState.searchOnAppearCount == 1)
+        #expect(harnessState.lastTodoExpandedState == true)
+
+        // User manually collapses the unfinished task plan.
+        harnessState.triggerManualCollapse?()
+        #expect(harnessState.lastTodoExpandedState == false)
+
+        // Enter Tabletop Posture and force layout pass.
+        harnessState.isTabletopActive = true
+        #if canImport(UIKit)
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        #elseif canImport(AppKit)
+        host.needsLayout = true
+        host.layoutSubtreeIfNeeded()
+        #endif
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+        // Neither banner unmounted: manual collapse survives and search .onAppear did NOT replay.
+        #expect(harnessState.todoOnAppearCount == 1)
+        #expect(harnessState.searchOnAppearCount == 1)
+        #expect(harnessState.lastTodoExpandedState == false)
+
+        // Exit Tabletop Posture back to standard layout: still zero unmount/replay.
+        harnessState.isTabletopActive = false
+        #if canImport(UIKit)
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        #elseif canImport(AppKit)
+        host.needsLayout = true
+        host.layoutSubtreeIfNeeded()
+        #endif
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+        #expect(harnessState.todoOnAppearCount == 1)
+        #expect(harnessState.searchOnAppearCount == 1)
+        #expect(harnessState.lastTodoExpandedState == false)
     }
 
     #if canImport(UIKit)
