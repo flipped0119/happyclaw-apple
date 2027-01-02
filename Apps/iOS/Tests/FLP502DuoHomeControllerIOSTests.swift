@@ -563,5 +563,73 @@ struct FLP502DuoHomeControllerIOSTests {
         #expect(!coordinator.hasActiveSnapshot)
         #expect(createdSnapshots.count == 3)
     }
+
+    @Test("FLP-561: Hidden navigation bar in floating drawer preserves left-edge interactive pop gesture and restores delegate cleanly")
+    func primaryInteractivePopGestureSurvivesHiddenNavigationBarAndRestoresDelegate() throws {
+        let scene = try activeWindowScene()
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 951, height: 669)
+
+        let controller = HCDuoHomeController(
+            primary: AnyView(Text("Sidebar")),
+            secondary: AnyView(Text("Chat")),
+            configuration: HCDuoHomeController.Configuration(
+                isBookPosture: false,
+                isSidebarCollapsed: false,
+                isRegularWidthOverride: true
+            ),
+            installsSystemHingeInteraction: false
+        )
+        window.rootViewController = controller
+        window.isHidden = false
+        window.layoutIfNeeded()
+        defer {
+            window.rootViewController = nil
+            window.isHidden = true
+        }
+
+        // 1. HCDuoHomeController.primaryNav keeps its nav bar hidden while gating interactive pop on stack depth > 1.
+        #expect(controller.primaryNav.isNavigationBarHidden)
+        let primaryPop = try #require(controller.primaryNav.interactivePopGestureRecognizer)
+        let primaryPopDelegate = try #require(primaryPop.delegate)
+        #expect(primaryPopDelegate is HCNavigationInteractivePopDelegate)
+        #expect(primaryPop.isEnabled)
+        #expect(controller.primaryCanGoBack() == false)
+        #expect(primaryPopDelegate.gestureRecognizerShouldBegin?(primaryPop) == false)
+        #expect(controller.isPrimaryInteractivePopGesture(primaryPop) == true)
+
+        let pushedOnPrimary = UIViewController()
+        controller.primaryNav.pushViewController(pushedOnPrimary, animated: false)
+        #expect(controller.primaryCanGoBack() == true)
+        #expect(primaryPopDelegate.gestureRecognizerShouldBegin?(primaryPop) == true)
+        _ = controller.primaryNav.popToRootViewController(animated: false)
+        #expect(controller.primaryCanGoBack() == false)
+        #expect(primaryPopDelegate.gestureRecognizerShouldBegin?(primaryPop) == false)
+
+        // 2. HCInteractivePopBridgeViewController enables swipe-back on an inner NavigationStack UINavigationController
+        //    with hidden navigation bar, and restores the original delegate cleanly on pop.
+        let innerRoot = UIViewController()
+        let innerNav = UINavigationController(rootViewController: innerRoot)
+        innerNav.setNavigationBarHidden(true, animated: false)
+        let innerPop = try #require(innerNav.interactivePopGestureRecognizer)
+        let originalDelegate = innerPop.delegate
+
+        let destination = UIViewController()
+        let bridge = HCInteractivePopBridgeViewController()
+        destination.addChild(bridge)
+        destination.view.addSubview(bridge.view)
+        bridge.didMove(toParent: destination)
+        innerNav.pushViewController(destination, animated: false)
+        bridge.installIfNeeded()
+
+        #expect(innerPop.isEnabled)
+        #expect(innerPop.delegate is HCNavigationInteractivePopDelegate)
+        #expect(innerPop.delegate?.gestureRecognizerShouldBegin?(innerPop) == true)
+
+        bridge.willMove(toParent: nil)
+        bridge.view.removeFromSuperview()
+        bridge.removeFromParent()
+        #expect(innerPop.delegate === originalDelegate)
+    }
 }
 #endif

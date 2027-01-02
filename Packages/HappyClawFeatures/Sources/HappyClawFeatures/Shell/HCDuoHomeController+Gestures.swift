@@ -5,6 +5,20 @@ import UIKit
 extension HCDuoHomeController: UIGestureRecognizerDelegate {
     // MARK: - Interactive 120Hz Drawer Drag Gestures
 
+    func installPrimaryInteractivePopDelegate() {
+        primaryNav.loadViewIfNeeded()
+        let delegate = HCNavigationInteractivePopDelegate(navigationController: primaryNav)
+        primaryInteractivePopDelegate = delegate
+        primaryNav.interactivePopGestureRecognizer?.delegate = delegate
+        primaryNav.interactivePopGestureRecognizer?.isEnabled = true
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            primaryNav.interactiveContentPopGestureRecognizer?.delegate = delegate
+            primaryNav.interactiveContentPopGestureRecognizer?.isEnabled = true
+        }
+        #endif
+    }
+
     func installDrawerGestures() {
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleScrimTap))
         scrimView.addGestureRecognizer(tap)
@@ -143,6 +157,15 @@ extension HCDuoHomeController: UIGestureRecognizerDelegate {
             // Anywhere on the scrim accepts a close drag.
             return true
         }
+        // When a navigation destination is pushed inside the floating drawer (e.g. Workspaces, FLP-561),
+        // yield the drawer's leading pop-edge zone to the interactive swipe-back gesture.
+        if primaryCanGoBack() {
+            let leadingPopEdgeEnd = HCDuoHomeLayoutPolicy.drawerEdgeInset
+                + HCDuoHomeLayoutPolicy.drawerOpenEdgeZoneWidth
+            if logicalX <= leadingPopEdgeEnd {
+                return false
+            }
+        }
         // Inside the drawer (including its trailing edge where iOS trailing `.swipeActions` begin),
         // yield to swipeable list rows so session row actions are never hijacked.
         return !isPointOverSwipeableListRow(point, startingAt: touch.view)
@@ -183,7 +206,48 @@ extension HCDuoHomeController: UIGestureRecognizerDelegate {
         if let scrollView = otherView as? UIScrollView, Self.isHorizontallyScrollable(scrollView) {
             return false
         }
+        if isPrimaryInteractivePopGesture(other) {
+            return false
+        }
         return otherView.isDescendant(of: view)
+    }
+
+    func primaryCanGoBack() -> Bool {
+        guard let primaryRootView = primaryNav.viewIfLoaded else { return false }
+        if primaryNav.viewControllers.count > 1 {
+            return true
+        }
+        var stack: [UIViewController] = [primaryNav]
+        while let next = stack.popLast() {
+            if let nav = next as? UINavigationController,
+               nav !== primaryNav,
+               nav.viewControllers.count > 1,
+               let navView = nav.viewIfLoaded,
+               navView.window != nil,
+               Self.isViewInteractiveVisibleInHierarchy(navView, upTo: primaryRootView) {
+                return true
+            }
+            stack.append(contentsOf: next.children)
+        }
+        return false
+    }
+
+    func isPrimaryInteractivePopGesture(_ recognizer: UIGestureRecognizer) -> Bool {
+        var stack: [UIViewController] = [primaryNav]
+        while let next = stack.popLast() {
+            if let nav = next as? UINavigationController {
+                if nav.interactivePopGestureRecognizer === recognizer {
+                    return true
+                }
+                #if compiler(>=6.2)
+                if #available(iOS 26.0, *), nav.interactiveContentPopGestureRecognizer === recognizer {
+                    return true
+                }
+                #endif
+            }
+            stack.append(contentsOf: next.children)
+        }
+        return false
     }
 
     private func detailCanGoBack() -> Bool {

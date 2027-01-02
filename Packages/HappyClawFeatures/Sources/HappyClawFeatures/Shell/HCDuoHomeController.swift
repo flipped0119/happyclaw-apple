@@ -55,6 +55,7 @@ final class HCDuoHomeController: UIViewController {
     var openEdgePan: UIPanGestureRecognizer?
     var closeDrawerPan: UIPanGestureRecognizer?
     var scrimTap: UITapGestureRecognizer?
+    var primaryInteractivePopDelegate: HCNavigationInteractivePopDelegate?
 
     weak var modalProbe: HCDuoWindowModalProbeBox? {
         didSet {
@@ -154,6 +155,8 @@ final class HCDuoHomeController: UIViewController {
             layoutOverlayDrawerChrome()
             applyDrawerVisualState(open: isDrawerVisuallyOpen, animated: false)
         }
+
+        installPrimaryInteractivePopDelegate()
 
         applyPaletteBackgrounds(
             sidebar: pendingSidebarColor,
