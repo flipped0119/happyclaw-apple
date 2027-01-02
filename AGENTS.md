@@ -65,6 +65,6 @@ Native Apple client for HappyClaw. Before editing code, read [ARCHITECTURE.md](A
 
 ## Authoritative Sources
 
-- **Repo Docs**: [ARCHITECTURE.md](ARCHITECTURE.md) · [docs/DEVELOPMENT_GUIDELINES.md](docs/DEVELOPMENT_GUIDELINES.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [REVIEW.md](REVIEW.md) · [docs/dev/regression-cases.md](docs/dev/regression-cases.md)
+- **Repo Docs**: [ARCHITECTURE.md](ARCHITECTURE.md) · [docs/DEVELOPMENT_GUIDELINES.md](docs/DEVELOPMENT_GUIDELINES.md) · [docs/design/DESIGN_SYSTEM.md](docs/design/DESIGN_SYSTEM.md) · [docs/design/AGENT_CHECKLIST.md](docs/design/AGENT_CHECKLIST.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [REVIEW.md](REVIEW.md) · [docs/dev/regression-cases.md](docs/dev/regression-cases.md)
 - **Apple / SwiftUI**: Follow Apple HIG and modern SwiftUI / Swift Testing practices; apply Liquid Glass (`.glassEffect()`) to floating controls only and respect `accessibilityReduceTransparency`.
 - **UI Testing Base**: Open-source `StudioUITestKit` (`https://github.com/reaweflow/studio-apple-testkit`) for reusable Apple UI test harnesses.
