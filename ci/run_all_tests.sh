@@ -236,6 +236,8 @@ bash -n ci/check_binary_symbols.sh
 bash ci/check_binary_symbols.sh --self-test
 python3 -I ci/check_baseline_monotonicity.py --self-test
 python3 -I ci/check_perf_guards.py --self-test
+python3 -I ci/check_apple_crash_guards.py --self-test
+python3 -I ci/test_apple_crash_guards.py
 bash -n ci/check_architecture_guards.sh
 bash ci/check_architecture_guards.sh --self-test
 bash ci/check_architecture_guards.sh
