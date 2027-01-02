@@ -102,6 +102,13 @@ public final class ChatOutboxCoordinator {
         )
         return await enqueueOutgoing(pending, onPersisted: { [weak store] in
             guard let store else { return }
+            HCSessionSwitchHistoryStore.shared.recordHumanInteraction(
+                for: store,
+                account: store.accountSession,
+                workspaceJid: wsJid,
+                sessionId: sid,
+                at: currentTime
+            )
             let draft = store.draftsBySessionKey[store.draftKey(key)]
             let safeToSelect = submittedDraftText.map { store.composerText == $0 } ?? store.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             if deferredSelectExistingSession && safeToSelect && store.selectedWorkspaceJid == wsJid && store.selectedSessionId == nil {

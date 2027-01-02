@@ -118,20 +118,21 @@ public enum HCWorkspaceTopNFolding {
         workspaces: [WorkspaceGroup], selectedWorkspaceJid: String?,
         isRunning: (String) -> Bool, hasUnreadOrAttention: (String) -> Bool,
         showAll: Bool, isFiltering: Bool, topN: Int = defaultTopN,
-        activityTimestampMs: (WorkspaceGroup) -> Int64 = defaultActivityMs
+        activityTimestampMs: (WorkspaceGroup) -> Int64 = defaultActivityMs,
+        hasHumanActivity: (WorkspaceGroup) -> Bool = { _ in true }
     ) -> HCWorkspaceTopNSlice {
         let limit = max(0, topN)
         if isFiltering || workspaces.count <= limit {
             return HCWorkspaceTopNSlice(visible: workspaces, hiddenCount: 0, collapsibleCount: 0)
         }
         var kept = Set<Int>()
-        var others: [(index: Int, activity: Int64)] = []
+        var others: [(index: Int, hasHuman: Bool, activity: Int64)] = []
         for (index, workspace) in workspaces.enumerated() {
             if workspace.jid == selectedWorkspaceJid || workspace.isPinned
                 || isRunning(workspace.jid) || hasUnreadOrAttention(workspace.jid) {
                 kept.insert(index)
             } else {
-                others.append((index, activityTimestampMs(workspace)))
+                others.append((index, hasHumanActivity(workspace), activityTimestampMs(workspace)))
             }
         }
         let remaining = max(0, limit - kept.count)
@@ -139,12 +140,41 @@ public enum HCWorkspaceTopNFolding {
         if showAll || collapsible == 0 {
             return HCWorkspaceTopNSlice(visible: workspaces, hiddenCount: 0, collapsibleCount: collapsible)
         }
-        others.sort {
-            $0.activity == $1.activity ? $0.index < $1.index : $0.activity > $1.activity
+        others.sort { lhs, rhs in
+            if lhs.hasHuman != rhs.hasHuman { return lhs.hasHuman }
+            if lhs.activity != rhs.activity { return lhs.activity > rhs.activity }
+            return lhs.index < rhs.index
         }
         kept.formUnion(others.prefix(remaining).map(\.index))
         let visible = workspaces.indices.compactMap { kept.contains($0) ? workspaces[$0] : nil }
         return HCWorkspaceTopNSlice(visible: visible, hiddenCount: collapsible, collapsibleCount: collapsible)
+    }
+
+    /// Human-activity-aware TopN slice (FLP-516): only selected, pinned, human-running, or genuine
+    /// waiting/approval/human-attention workspaces claim TopN keep-alive slots. Automation-only
+    /// workspaces never displace human-operated workspaces.
+    public static func slice(
+        workspaces: [WorkspaceGroup],
+        selectedWorkspaceJid: String?,
+        isHumanRunning: (String) -> Bool,
+        hasHumanAttention: (String) -> Bool,
+        showAll: Bool,
+        isFiltering: Bool,
+        topN: Int = defaultTopN,
+        humanActivityTimestampMs: (WorkspaceGroup) -> Int64,
+        hasHumanActivity: (WorkspaceGroup) -> Bool = { _ in true }
+    ) -> HCWorkspaceTopNSlice {
+        slice(
+            workspaces: workspaces,
+            selectedWorkspaceJid: selectedWorkspaceJid,
+            isRunning: isHumanRunning,
+            hasUnreadOrAttention: hasHumanAttention,
+            showAll: showAll,
+            isFiltering: isFiltering,
+            topN: topN,
+            activityTimestampMs: humanActivityTimestampMs,
+            hasHumanActivity: hasHumanActivity
+        )
     }
 
     /// Receives the active partition. Keep the first appearance of each profile and its row order.

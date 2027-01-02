@@ -111,7 +111,8 @@ struct WorkItemFoldingFeedTests {
     func collapsedByDefault() throws {
         let (store, defaults) = try makeStore()
         let model = makeModel(store, defaults: defaults)
-        #expect(labels(model) == ["row:p", "fold▸", "child:w-ask", "row:w-orphan", "row:other"])
+        // FLP-516: ordinary human conversations (`p`, `other`) precede standalone background work-item workers (`w-orphan`).
+        #expect(labels(model) == ["row:p", "fold▸", "child:w-ask", "row:other", "row:w-orphan"])
         #expect(rowState(model, "p")?.hasWorkItemFold == true)
         #expect(rowState(model, "p")?.workItemTag == nil)
         #expect(rowState(model, "w-orphan")?.workItemTag == "#8 后台任务")
@@ -140,11 +141,11 @@ struct WorkItemFoldingFeedTests {
         let model = makeModel(store, defaults: defaults)
         model.toggleWorkItemFold(parentRowId)
         model.sync(now: Self.fixedNow, calendar: Self.utc)
-        #expect(labels(model) == ["row:p", "fold▾", "child:w-ask", "child:w-run", "ended▸", "row:w-orphan", "row:other"])
+        #expect(labels(model) == ["row:p", "fold▾", "child:w-ask", "child:w-run", "ended▸", "row:other", "row:w-orphan"])
         model.toggleWorkItemEndedFold(parentRowId)
         model.sync(now: Self.fixedNow, calendar: Self.utc)
         #expect(labels(model) == ["row:p", "fold▾", "child:w-ask", "child:w-run", "ended▾", "child:w-done",
-                                  "child:w-stop", "row:w-orphan", "row:other"])
+                                  "child:w-stop", "row:other", "row:w-orphan"])
         let stored = defaults.stringArray(forKey: model.workItemFoldDefaultsKey)
         #expect(stored == [parentRowId, WorkItemFoldExpansion.endedKey(parentRowId)])
 
@@ -219,7 +220,7 @@ struct WorkItemFoldingFeedTests {
             Self.item("ask", worker: "w-ask", origin: "p", stage: "working", seq: 4, minutesAgo: 0)
         ))
         model.sync(now: Self.fixedNow, calendar: Self.utc)
-        #expect(labels(model).prefix(3) == ["row:p", "fold▸", "row:w-orphan"])
+        #expect(labels(model) == ["row:p", "fold▸", "row:other", "row:w-orphan"])
         #expect(disclosure(model)?.emphasis == .running)
         #expect(disclosure(model)?.rollupText == "2 个进行中")
         // Everything ends: the group goes quiet.

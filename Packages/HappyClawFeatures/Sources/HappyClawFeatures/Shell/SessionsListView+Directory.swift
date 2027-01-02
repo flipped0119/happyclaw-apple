@@ -33,7 +33,8 @@ extension SessionsListContentView {
             forceExpandWorkItems: directoryFilterMode == .active,
             activeSessionIdForWorkspace: { scene.selectedWorkspaceJid == $0 ? scene.selectedSessionId : nil },
             isWorkItemGroupExpanded: { workItemGroupExpandedByWorkspace[$0] },
-            workItemVisibleLimit: { workItemGroupLimitByWorkspace[$0] ?? HCWorkItemSidebarGroupPolicy.defaultExpandedLimit }
+            workItemVisibleLimit: { workItemGroupLimitByWorkspace[$0] ?? HCWorkItemSidebarGroupPolicy.defaultExpandedLimit },
+            localHumanInteractionMs: projection.localSessionInteractionMs
         )
     }
 

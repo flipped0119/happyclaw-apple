@@ -41,6 +41,13 @@ extension SceneSession {
         let timingToken: UInt64? = didBeginTiming
             ? HCInteractionTiming.begin(.sessionOpen, scope: scope)
             : nil
+        HCSessionSwitchHistoryStore.shared.recordHumanInteraction(
+            for: store,
+            account: accountSession,
+            workspaceJid: workspaceJid,
+            sessionId: sessionId,
+            at: environment.now()
+        )
         return Task {
             await selectSession(workspaceJid: workspaceJid, sessionId: sessionId, switchToChat: switchToChat)
             if let timingToken, !HCInteractionTimingPolicy.didEstablishTargetSession(
@@ -76,6 +83,13 @@ extension SceneSession {
         let timingToken: UInt64? = didBeginTiming
             ? HCInteractionTiming.begin(.sessionOpen, scope: scope)
             : nil
+        HCSessionSwitchHistoryStore.shared.recordHumanInteraction(
+            for: store,
+            account: accountSession,
+            workspaceJid: workspaceJid,
+            sessionId: sessionId,
+            at: environment.now()
+        )
         beginSelectingSession(workspaceJid: workspaceJid, sessionId: sessionId)
         if let timingToken, !HCInteractionTimingPolicy.didEstablishTargetSession(
             isTaskCancelled: false,

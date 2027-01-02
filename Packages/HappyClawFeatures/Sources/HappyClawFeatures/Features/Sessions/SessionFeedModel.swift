@@ -123,6 +123,8 @@ public final class SessionFeedModel {
 
     // Incremental build caches (kept outside Observation to avoid spurious invalidations)
     @ObservationIgnored var cachedSnapshot: SessionFeed.Snapshot?
+    @ObservationIgnored var cachedOrderedRows: [SessionFeed.Row] = []
+    @ObservationIgnored var cachedHasOutOfCutExceptions = false
     @ObservationIgnored var cachedPrefixRows: [SessionFeed.Row] = []
     @ObservationIgnored var cachedRowById: [String: SessionFeed.Row] = [:]
     @ObservationIgnored private var cachedSourceKey: SourceKey?
@@ -164,6 +166,7 @@ public final class SessionFeedModel {
         let busyWorkItemIds: Set<String>
         let customGroupsRevision: UInt64
         let foldsWorkItemsIntoRowBadge: Bool
+        let humanInteractionRevision: UInt64
     }
 
     var activeCustomGroupPrefs: WorkspaceSidebarPrefsStore? {
@@ -361,7 +364,11 @@ public final class SessionFeedModel {
             workItemFold: workItemFold,
             busyWorkItemIds: busyWorkItemIds,
             customGroupsRevision: customGroupsRevision,
-            foldsWorkItemsIntoRowBadge: foldsWorkItemsIntoRowBadge
+            foldsWorkItemsIntoRowBadge: foldsWorkItemsIntoRowBadge,
+            humanInteractionRevision: HCSessionSwitchHistoryStore.shared.humanInteractionRevision(
+                for: store,
+                account: sceneSession?.accountSession
+            )
         )
         let minuteBucket = Int(now.timeIntervalSince1970 / 60)
         let timeBucketChanged = minuteBucket != cachedMinuteBucket || calendar != cachedCalendar || cachedBoundaries == nil
@@ -394,9 +401,10 @@ public final class SessionFeedModel {
            !isSearching,
            statusFilter == .all,
            !cachedHasWorkerRows,
+           !cachedHasOutOfCutExceptions,
            !hasCustomGroupsOrArchived,
-           let snap = cachedSnapshot {
-            let newPrefix = SessionFeed.prefix(snap.rows, lines: limit)
+           cachedSnapshot != nil {
+            let newPrefix = SessionFeed.prefix(cachedOrderedRows, lines: limit)
             if newPrefix.count > cachedPrefixRows.count {
                 let appendedRows = Array(newPrefix[cachedPrefixRows.count...])
                 appendRowsIncrementally(appendedRows, liveInput: liveInput, boundaries: boundaries, calendar: calendar)
@@ -420,6 +428,7 @@ public final class SessionFeedModel {
            limit == cachedLimit,
            statusFilter == .all,
            liveInput.hasSyncedActiveRunSnapshot == cachedLiveInput.hasSyncedActiveRunSnapshot,
+           liveInput.waitingAnswerKeys == cachedLiveInput.waitingAnswerKeys,
            let snap = cachedSnapshot {
             let changedRuntimeKeys = liveInput.changedRuntimeKeys(from: cachedLiveInput)
             // A folded child's lines depend on selection (a selected child stays visible), so
@@ -441,8 +450,8 @@ public final class SessionFeedModel {
         }
 
         // Full rebuild path (source data, scope, query, expanded groups, or minute boundary changed).
-        // A change of work items, fold expansion or busy items alone reuses the snapshot: only the
-        // folding and the rows are rebuilt, not the feed's sort.
+        // A change of work items, fold expansion, human interaction timestamps or busy items alone
+        // reuses the frontier-safe snapshot and only re-runs display ordering/folding.
         let snap: SessionFeed.Snapshot
         if let cached = cachedSnapshot, let previous = cachedSourceKey,
            previous.sessionsRevision == revision, previous.sharedData == sourceKey.sharedData,
@@ -460,21 +469,26 @@ public final class SessionFeedModel {
                 titleOnlySearch: true
             )
         }
+        let orderedRows = orderedFeedRows(from: snap)
         let filter = statusFilter
         // Search and status filters stay flat; the plain list folds workers under their parent.
-        // Workers fold under drawn parents; one whose parent is loaded but past the cut waits for
-        // it (unless it waits on you), and one whose work item is unknown stays out until it is.
         var fold = WorkItemSessionFolding.Result()
+        var hasOutOfCutExceptions = false
         let prefixRows: [SessionFeed.Row]
         if filter != .all {
-            prefixRows = snap.rows.filter { liveInput.statusCategory(for: $0) == filter }
+            prefixRows = orderedRows.filter { liveInput.statusCategory(for: $0) == filter }
         } else if isSearching {
-            prefixRows = snap.rows
+            prefixRows = orderedRows
         } else {
-            let cut = SessionFeed.prefix(snap.rows, lines: limit)
+            let cut = SessionFeed.prefix(orderedRows, lines: limit)
             let keepsSelected = keepsSelectedWorkerVisible
+            let drawnIds = buildDrawnRowIds(
+                cut: cut, orderedRows: orderedRows, workItemIndex: workItemIndex,
+                liveInput: liveInput, keepsSelected: keepsSelected
+            )
+            hasOutOfCutExceptions = drawnIds.count > cut.count
             fold = WorkItemSessionFolding.fold(
-                snap.rows, index: workItemIndex, drawn: Set(cut.map(\.id)),
+                orderedRows, index: workItemIndex, drawn: drawnIds,
                 heldBackParentIDs: snap.heldBackParentIDs, hidingUnknownWorkers: true,
                 alwaysDrawn: { row in
                     let key = SessionAddress.runtimeJid(workspaceJid: row.workspaceJid, sessionId: row.session.id)
@@ -494,12 +508,14 @@ public final class SessionFeedModel {
             calendar: calendar,
             pinnedSection: showsPinnedSection,
             expandedGroupIds: filter == .all ? expandedGroupIds : Self.allAutomationGroupIds,
-            isUnfoldedRow: projectsCustomGroupsOrArchive ? { [groupPrefs] row in
-                guard let groupPrefs else { return false }
+            isUnfoldedRow: { [groupPrefs] row in
                 let key = SessionAddress.runtimeJid(workspaceJid: row.workspaceJid, sessionId: row.session.id)
+                if liveInput.waitingAnswerKeys.contains(key) { return true }
+                guard projectsCustomGroupsOrArchive, let groupPrefs else { return false }
                 if groupPrefs.isSessionArchived(key) { return true }
                 return !row.session.isPinned && groupPrefs.customGroupId(forSessionKey: key) != nil
-            } : nil
+            },
+            demoteAutomationOnlySections: filter == .all && !isSearching
         )
         if filter != .all {
             grouped = grouped.compactMap { section in
@@ -550,6 +566,8 @@ public final class SessionFeedModel {
         if isDirty { isDirty = false }
 
         cachedSnapshot = snap
+        cachedOrderedRows = orderedRows
+        cachedHasOutOfCutExceptions = hasOutOfCutExceptions
         cachedPrefixRows = prefixRows
         cachedRowById = nextRowById
         cachedSourceKey = sourceKey
@@ -670,6 +688,8 @@ public final class SessionFeedModel {
         loadState = .idle
         expandedGroupIds = []
         cachedSnapshot = nil
+        cachedOrderedRows = []
+        cachedHasOutOfCutExceptions = false
         cachedSourceKey = nil
         cachedPrefixRows = []
         fill()

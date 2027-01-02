@@ -162,6 +162,10 @@ extension SessionFeedModel {
             if let prefs = activeCustomGroupPrefs {
                 _ = prefs.groupsRevision
             }
+            _ = HCSessionSwitchHistoryStore.shared.humanInteractionRevision(
+                for: store,
+                account: sceneSession?.accountSession
+            )
             let shared = store.sharedData
             _ = shared.streamingSessionKeys
             _ = shared.waitingQuestionSessionKeys

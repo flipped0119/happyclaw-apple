@@ -4,6 +4,42 @@ import HappyClawKit
 
 @MainActor
 extension SessionFeedModel {
+    /// Applies display-layer human-first ordering on top of the frontier-safe `SessionFeed.Snapshot`
+    /// without altering server paging boundaries (FLP-516).
+    func orderedFeedRows(from snapshot: SessionFeed.Snapshot) -> [SessionFeed.Row] {
+        let localSessionMs = HCSessionSwitchHistoryStore.shared.humanInteractionMaps(
+            for: store,
+            account: sceneSession?.accountSession
+        ).sessions
+        return HCWorkspaceHumanActivityPolicy.sortFeedRowsHumanFirst(
+            snapshot.rows,
+            promotePinned: showsPinnedSection,
+            localHumanInteractionMs: localSessionMs
+        )
+    }
+
+    /// Ensures automated/work-item sessions that require human action (`waitingAnswer` / `needsYou`)
+    /// or are currently selected remain drawn even after automated sessions sort behind human chats.
+    func buildDrawnRowIds(
+        cut: [SessionFeed.Row],
+        orderedRows: [SessionFeed.Row],
+        workItemIndex: WorkItemSessionFolding.Index,
+        liveInput: SessionRowLiveInput,
+        keepsSelected: Bool
+    ) -> Set<String> {
+        var drawnIds = Set(cut.map(\.id))
+        for row in orderedRows where HCWorkspaceHumanActivityPolicy.isAutomatedOrPipeline(row.session) {
+            let key = SessionAddress.runtimeJid(workspaceJid: row.workspaceJid, sessionId: row.session.id)
+            if liveInput.waitingAnswerKeys.contains(key)
+                || (keepsSelected && liveInput.selectedKey == key)
+                || workItemIndex.item(workspaceJid: row.workspaceJid, sessionId: row.session.id)
+                    .map({ WorkItemSessionFolding.Phase($0) == .needsYou }) == true {
+                drawnIds.insert(row.id)
+            }
+        }
+        return drawnIds
+    }
+
     /// Appends newly revealed tail rows into the existing `renderedSections` without touching
     /// earlier sections or rebuilding earlier `SessionRowViewState` values.
     func appendRowsIncrementally(
@@ -13,14 +49,26 @@ extension SessionFeedModel {
         calendar: Calendar
     ) {
         let pinnedSection = showsPinnedSection
+        let demoteAutomated = statusFilter == .all && !isSearching
         let showTag = showsWorkspaceTag
         var sections = renderedSections
         var newAutomationByBucket: [SessionFeedGrouping.Bucket: [SessionFeed.Row]] = [:]
 
+        func isFoldedAutomationRun(_ row: SessionFeed.Row) -> Bool {
+            guard !row.takesOwnLine else { return false }
+            let key = SessionAddress.runtimeJid(workspaceJid: row.workspaceJid, sessionId: row.session.id)
+            return !liveInput.waitingAnswerKeys.contains(key)
+        }
+
         for row in newRows {
             cachedRowById[row.id] = row
-            let bucket = bucketForRow(row, pinnedSection: pinnedSection, boundaries: boundaries)
-            if !row.takesOwnLine {
+            let bucket = bucketForRow(
+                row,
+                pinnedSection: pinnedSection,
+                boundaries: boundaries,
+                demoteAutomatedAfterHumans: demoteAutomated
+            )
+            if isFoldedAutomationRun(row) {
                 newAutomationByBucket[bucket, default: []].append(row)
                 continue
             }
@@ -61,7 +109,12 @@ extension SessionFeedModel {
                 }) {
                     // Rebuild just this bucket's trailing automation group accurately from cachedPrefixRows + newRows.
                     let allBucketRuns = (cachedPrefixRows + newRows).filter {
-                        !$0.takesOwnLine && bucketForRow($0, pinnedSection: pinnedSection, boundaries: boundaries) == bucket
+                        isFoldedAutomationRun($0) && bucketForRow(
+                            $0,
+                            pinnedSection: pinnedSection,
+                            boundaries: boundaries,
+                            demoteAutomatedAfterHumans: demoteAutomated
+                        ) == bucket
                     }
                     let group = SessionFeedGrouping.AutomationGroup(bucket: bucket, rows: allBucketRuns)
                     sections[idx].entries.removeSubrange(groupIdx...)
@@ -103,8 +156,12 @@ extension SessionFeedModel {
     func bucketForRow(
         _ row: SessionFeed.Row,
         pinnedSection: Bool,
-        boundaries: SessionTimeDisplay.Boundaries
+        boundaries: SessionTimeDisplay.Boundaries,
+        demoteAutomatedAfterHumans: Bool = false
     ) -> SessionFeedGrouping.Bucket {
+        if demoteAutomatedAfterHumans, HCWorkspaceHumanActivityPolicy.isAutomatedOrPipeline(row.session) {
+            return .automated
+        }
         if pinnedSection, row.session.isPinned, row.session.kind != "spawn" {
             return .pinned
         }
@@ -149,6 +206,7 @@ extension SessionFeedModel {
     ) {
         let showTag = showsWorkspaceTag
         let pinnedSection = showsPinnedSection
+        let demoteAutomated = statusFilter == .all && !isSearching
         let groupPrefs = activeCustomGroupPrefs
         let projectsCustomOrArchive = groupPrefs != nil
             && (!(groupPrefs?.customGroups.isEmpty ?? true) || !(groupPrefs?.archivedSessionKeys.isEmpty ?? true))
@@ -156,8 +214,9 @@ extension SessionFeedModel {
             && !isSearching
             && scope != .pinned
         func isExcludedFromAutomationFold(_ row: SessionFeed.Row) -> Bool {
-            guard projectsCustomOrArchive, let groupPrefs else { return false }
             let key = SessionAddress.runtimeJid(workspaceJid: row.workspaceJid, sessionId: row.session.id)
+            if liveInput.waitingAnswerKeys.contains(key) { return true }
+            guard projectsCustomOrArchive, let groupPrefs else { return false }
             if groupPrefs.isSessionArchived(key) { return true }
             return !row.session.isPinned && groupPrefs.customGroupId(forSessionKey: key) != nil
         }
@@ -168,7 +227,14 @@ extension SessionFeedModel {
         for row in cachedPrefixRows where !row.takesOwnLine && !isExcludedFromAutomationFold(row) {
             let key = SessionAddress.runtimeJid(workspaceJid: row.workspaceJid, sessionId: row.session.id)
             if changedRuntimeKeys.contains(key) {
-                dirtyAutomationBuckets.insert(bucketForRow(row, pinnedSection: pinnedSection, boundaries: boundaries))
+                dirtyAutomationBuckets.insert(
+                    bucketForRow(
+                        row,
+                        pinnedSection: pinnedSection,
+                        boundaries: boundaries,
+                        demoteAutomatedAfterHumans: demoteAutomated
+                    )
+                )
             }
         }
 
@@ -200,7 +266,12 @@ extension SessionFeedModel {
                         let bucketRuns = cachedPrefixRows.filter {
                             !$0.takesOwnLine
                                 && !isExcludedFromAutomationFold($0)
-                                && bucketForRow($0, pinnedSection: pinnedSection, boundaries: boundaries) == existing.bucket
+                                && bucketForRow(
+                                    $0,
+                                    pinnedSection: pinnedSection,
+                                    boundaries: boundaries,
+                                    demoteAutomatedAfterHumans: demoteAutomated
+                                ) == existing.bucket
                         }
                         let group = SessionFeedGrouping.AutomationGroup(bucket: existing.bucket, rows: bucketRuns)
                         let updated = makeAutomationGroupViewState(group: group, isExpanded: existing.isExpanded, liveInput: liveInput)
