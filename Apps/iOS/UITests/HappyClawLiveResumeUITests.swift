@@ -15,7 +15,7 @@ import UIKit
 /// `AppResumeControllerTests`; this UI suite verifies real viewport rendering across live resume.
 final class HappyClawLiveResumeUITests: XCTestCase {
     private static let demoSessionRowID = "feed-session-web:home::main"
-    private static let liveResumeArgs = ["--demo", "--demo-long-history=400", "--reset-read-anchors", "--demo-live-resume"]
+    private static let liveResumeArgs = ["--demo", "--open-chat", "--demo-long-history=400", "--reset-read-anchors", "--demo-live-resume"]
 
     override func setUpWithError() throws {
         continueAfterFailure = false

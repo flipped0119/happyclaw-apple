@@ -217,7 +217,8 @@ struct ChatPageObserversHost: View {
                     reduceMotion: reduceMotion,
                     isKeyboardActive: isKeyboardActive,
                     compactFloatingInputs: compactFloatingInputs,
-                    isSoftwareKeyboardCoveringComposer: $isSoftwareKeyboardCoveringComposer
+                    isSoftwareKeyboardCoveringComposer: $isSoftwareKeyboardCoveringComposer,
+                    isComposerFocused: $isComposerFocused
                 )
             }
             #endif
@@ -326,14 +327,25 @@ private struct ChatPageLifecycleDriver: View {
     }
 }
 
+/// Pure Split View / scene-deactivation keyboard reset rule (FLP-533):
+/// when a Split View window loses active focus (e.g. tapping a sibling app), immediately clear
+/// software-keyboard coverage and composer focus so the floating composer drops cleanly to bottom.
+enum HCSplitViewKeyboardResetPolicy {
+    static func shouldClearKeyboardState(scenePhase: HCScenePhase) -> Bool {
+        scenePhase != .active
+    }
+}
+
 #if canImport(UIKit)
 private struct ChatCompactFloatingAndKeyboardDriver: View {
+    @Environment(\.hcScenePhase) private var scenePhase
     let compactFloating: HCCompactFloatingController
     let windowBox: ChatFeatureView.WeakWindowBox
     let reduceMotion: Bool
     let isKeyboardActive: Bool
     let compactFloatingInputs: () -> CompactFloatingChromeInputs
     @Binding var isSoftwareKeyboardCoveringComposer: Bool
+    @Binding var isComposerFocused: Bool
 
     var body: some View {
         Color.clear
@@ -351,6 +363,19 @@ private struct ChatCompactFloatingAndKeyboardDriver: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
                 isSoftwareKeyboardCoveringComposer = false
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+                isSoftwareKeyboardCoveringComposer = false
+            }
+            .onChange(of: scenePhase) { _, phase in
+                guard HCSplitViewKeyboardResetPolicy.shouldClearKeyboardState(scenePhase: phase) else { return }
+                if isSoftwareKeyboardCoveringComposer {
+                    isSoftwareKeyboardCoveringComposer = false
+                }
+                if isComposerFocused {
+                    isComposerFocused = false
+                }
+                windowBox.window?.endEditing(true)
             }
             .onChange(of: isKeyboardActive) { wasActive, nowActive in
                 if wasActive && !nowActive {

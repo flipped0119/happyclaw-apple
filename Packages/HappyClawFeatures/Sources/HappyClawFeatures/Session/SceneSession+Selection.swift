@@ -66,7 +66,7 @@ extension SceneSession {
         selectedSessionId = sessionId
         isApplyingSelectionBatch = false
         if !isDisconnected {
-            environment.sceneRegistry.updateVisibleSession(scene: id, sessionKey: activeSessionKey, isMainWindow: isMainWindow)
+            environment.sceneRegistry.updateVisibleSession(scene: id, sessionKey: effectiveVisibleSessionKey, isMainWindow: isMainWindow)
         }
         if !chatDetailPath.isEmpty {
             chatDetailPath = []
@@ -84,17 +84,15 @@ extension SceneSession {
         }
 
         let key = SessionAddress.runtimeJid(workspaceJid: workspaceJid, sessionId: sessionId)
-        if !isDisconnected {
+        if !isDisconnected, !isCompactConversationListRoot {
             let candidate = sessionId.isEmpty ? workspaceJid : key
             let visible = environment.sceneRegistry.visibleSessionKeys
             if visible.isEmpty || visible.contains(key) || (sessionId.isEmpty && visible.contains(workspaceJid)) {
                 accountSession?.selectTransportChat(candidate)
             }
         }
-        let viewedAt = environment.now()
-        backing.sharedData.systemUnreadCompletedAt.removeValue(forKey: key)
-        if backing.sharedData.systemRunFailures[key] == true {
-            backing.sharedData.systemAcknowledgedFailureAt[key] = viewedAt
+        if !isCompactConversationListRoot {
+            acknowledgeSessionViewed(key: key)
         }
 
         isSwitchingSessionDraft = true
@@ -122,6 +120,17 @@ extension SceneSession {
         }
         requestContentPlacement()
         return key
+    }
+
+    /// Clears unread completion markers and acknowledges run failure state once a session is
+    /// actually visible in this window.
+    func acknowledgeSessionViewed(key: String) {
+        let backing = store
+        let viewedAt = environment.now()
+        backing.sharedData.systemUnreadCompletedAt.removeValue(forKey: key)
+        if backing.sharedData.systemRunFailures[key] == true {
+            backing.sharedData.systemAcknowledgedFailureAt[key] = viewedAt
+        }
     }
 
     func persistSelectionDefaults(
@@ -754,6 +763,7 @@ extension SceneSession {
             hasActiveWorkspaceFilesSheet: showWorkspaceFilesSheet, hasComposerDraftText: hasComposerDraft,
             hasComposerAttachments: !composerAttachments.isEmpty || !composerPastedBlocks.isEmpty, selectedTab: selectedTab,
             chatInboxPresented: chatInboxPresented,
+            isCompactConversationListRoot: isCompactConversationListRoot,
             isSafeMode: isLaunchSafeModeActive
         )
 

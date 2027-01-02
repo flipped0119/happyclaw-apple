@@ -4,6 +4,60 @@ import HappyClawDesignSystem
 import HappyClawDesignTokens
 import HappyClawKit
 
+enum HCWorkspaceScopeManagerPresentation: Equatable, Sendable {
+    /// Pushes into the sidebar column's `NavigationStack` so workspace search/reorder/archive
+    /// stays flush inside the 300pt floating glass drawer with zero protruding popover chrome.
+    case navigationPush
+    /// Presents as a native sheet when no sidebar `NavigationStack` wraps the trigger
+    /// (compact iPhone toolbar principal item or macOS standalone `NavigationSplitView`).
+    case sheet
+}
+
+/// Nonisolated presentation & menu-item rules for `WorkspaceScopeTrigger` (FLP-533).
+enum HCWorkspaceScopeMenuPolicy {
+    static func managerPresentation(
+        isSidebarColumn: Bool,
+        supportsSidebarNavigationPush: Bool
+    ) -> HCWorkspaceScopeManagerPresentation {
+        (isSidebarColumn && supportsSidebarNavigationPush) ? .navigationPush : .sheet
+    }
+
+    static func visibleActiveWorkspaces(
+        orderedWorkspaces: [WorkspaceGroup],
+        candidates: [String: HCWorkspaceAttentionCandidate],
+        selectedWorkspaceJid: String?
+    ) -> [WorkspaceGroup] {
+        orderedWorkspaces.filter { workspace in
+            if workspace.jid == selectedWorkspaceJid { return true }
+            return candidates[workspace.jid]?.isArchived != true
+        }
+    }
+
+    static func menuSubtitle(count: Int, signal: HCWorkspaceAttentionSignal?) -> String {
+        let base = "\(count) 个对话"
+        guard let signal else { return base }
+        return "\(base) · \(signal.label)"
+    }
+
+    static func menuSymbolName(
+        workspace: WorkspaceGroup,
+        selected: Bool,
+        signal: HCWorkspaceAttentionSignal?
+    ) -> String {
+        if selected { return "checkmark" }
+        switch signal {
+        case .waiting: return "exclamationmark.circle"
+        case .unread: return "smallcircle.filled.circle"
+        case .running: return "bolt.circle"
+        case nil:
+            if workspace.isHome == true || workspace.isMyHome == true {
+                return "sparkles"
+            }
+            return HCWorkspaceAutoIconKind.classify(workspace).symbolName
+        }
+    }
+}
+
 enum WorkspaceScopeAction {
     case select(SessionFeed.Scope)
     case icon(WorkspaceGroup)
@@ -11,83 +65,213 @@ enum WorkspaceScopeAction {
     case toolbar(HCConversationListToolbarLayout.Action)
 }
 
-struct WorkspaceScopeTrigger<Label: View>: View {
-    @Environment(\.hcPalette) private var palette
-    @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
-    #if canImport(UIKit)
-    @Environment(\.horizontalSizeClass) private var sizeClass
-    @Environment(\.verticalSizeClass) private var verticalSizeClass
-    #endif
-    @State private var showWorkspaceScopeSwitcher = false
-    @State private var pending: WorkspaceScopeAction?
-
+struct WorkspaceScopeTrigger<TriggerLabel: View>: View {
     let store: AppStore
     let scene: SceneSession
     let feed: SessionFeedModel
     let scope: SessionFeed.Scope?
     let sidebar: Bool
     let extraActions: [HCConversationListToolbarLayout.Action]
+    let onOpenManager: () -> Void
     let perform: (WorkspaceScopeAction) -> Void
-    @ViewBuilder let label: (Bool) -> Label
+    @ViewBuilder let label: (Bool) -> TriggerLabel
 
-    private var usePopover: Bool {
-        #if canImport(UIKit)
-        HCAdaptivePresentationLock.effectivePrefersPopover(
-            prefersPopover: sidebar || sizeClass == .regular,
-            isCompactHeight: verticalSizeClass == .compact,
-            hasVerticalToolbar: toolbarVerticalEdge != nil
-        )
-        #else
-        true
-        #endif
+    private var selectedJid: String? {
+        if case let .workspace(jid) = scope { return jid }
+        return nil
     }
 
-    private var hasAttention: Bool {
+    private func hasAttention(candidates: Dictionary<String, HCWorkspaceAttentionCandidate>.Values) -> Bool {
         guard let scope, case .workspace = scope else { return false }
-        let projection = WorkspaceSidebarProjection(
-            store: store, account: scene.accountSession, mode: .all, query: "", manualOpen: false
-        )
         return HCWorkspaceAttentionProjection.hasOtherWorkspaceAttention(
-            scope: scope, candidates: projection.candidates.values
+            scope: scope, candidates: candidates
         )
     }
 
     var body: some View {
-        let attention = hasAttention
+        let projection = WorkspaceSidebarProjection(
+            store: store, account: scene.accountSession, mode: .all, query: "", manualOpen: false
+        )
+        let savedCustomOrder = HCSessionSwitchHistoryStore.savedCustomWorkspaceOrder(
+            for: store, account: scene.accountSession
+        )
+        let orderedWorkspaces = projection.orderedWorkspaces(customOrder: savedCustomOrder)
+        let activeWorkspaces = HCWorkspaceScopeMenuPolicy.visibleActiveWorkspaces(
+            orderedWorkspaces: orderedWorkspaces,
+            candidates: projection.candidates,
+            selectedWorkspaceJid: selectedJid
+        )
+        let attention = hasAttention(candidates: projection.candidates.values)
         let title = scope == nil ? "工作区" : feed.scopeTitle
-        Button {
-            HCHaptics.selection()
-            showWorkspaceScopeSwitcher = true
+        let totalCount = projection.candidates.keys.reduce(0) { $0 + feed.conversationCount(in: $1) }
+        let directory = (scope == nil)
+
+        Menu {
+            Section {
+                Button {
+                    HCHaptics.selection()
+                    perform(.select(.all))
+                } label: {
+                    Text("全部工作区")
+                    Text("\(totalCount) 个对话")
+                    Image(systemName: scope == .all ? "checkmark" : "tray.full")
+                }
+                .accessibilityIdentifier("chat-list-scope-all")
+            }
+
+            if !activeWorkspaces.isEmpty {
+                Section("工作区") {
+                    ForEach(activeWorkspaces) { ws in
+                        let selected = selectedJid == ws.jid
+                        let signal = projection.candidates[ws.jid]?.primarySignal
+                        let count = feed.conversationCount(in: ws.jid)
+                        Button {
+                            HCHaptics.selection()
+                            HCSessionSwitchHistoryStore.shared.recordHumanInteraction(
+                                for: store,
+                                account: scene.accountSession,
+                                workspaceJid: ws.jid,
+                                sessionId: nil,
+                                at: store.now()
+                            )
+                            perform(.select(.workspace(ws.jid)))
+                        } label: {
+                            Text(ws.name)
+                            Text(HCWorkspaceScopeMenuPolicy.menuSubtitle(count: count, signal: signal))
+                            Image(
+                                systemName: HCWorkspaceScopeMenuPolicy.menuSymbolName(
+                                    workspace: ws,
+                                    selected: selected,
+                                    signal: signal
+                                )
+                            )
+                        }
+                        .accessibilityIdentifier("chat-list-scope-\(ws.jid)")
+                    }
+                }
+            }
+
+            Section {
+                if !sidebar {
+                    Button {
+                        HCHaptics.selection()
+                        perform(.toolbar(.layoutToggle))
+                    } label: {
+                        Label(
+                            directory ? "平铺显示对话" : "按工作区分组",
+                            systemImage: directory ? "list.bullet" : "list.bullet.indent"
+                        )
+                    }
+                    .accessibilityIdentifier("chat-list-scope-layout-toggle")
+                }
+
+                if extraActions.contains(.inbox) {
+                    Button {
+                        HCHaptics.selection()
+                        perform(.toolbar(.inbox))
+                    } label: {
+                        Label("收件箱", systemImage: "tray")
+                    }
+                }
+                if extraActions.contains(.commandPalette) {
+                    Button {
+                        HCHaptics.selection()
+                        perform(.toolbar(.commandPalette))
+                    } label: {
+                        Label("命令面板", systemImage: "command")
+                    }
+                }
+                if extraActions.contains(.workspaceFiles) {
+                    Button {
+                        HCHaptics.selection()
+                        perform(.toolbar(.workspaceFiles))
+                    } label: {
+                        Label("浏览工作区文件", systemImage: "folder")
+                    }
+                }
+                Button {
+                    HCHaptics.selection()
+                    perform(.toolbar(.newWorkspace))
+                } label: {
+                    Label("新建工作区…", systemImage: "folder.badge.plus")
+                }
+                .accessibilityIdentifier("chat-list-scope-new-workspace")
+
+                Button {
+                    HCHaptics.selection()
+                    onOpenManager()
+                } label: {
+                    Label("管理与排序工作区…", systemImage: "slider.horizontal.3")
+                }
+                .accessibilityIdentifier("chat-list-scope-manage")
+            }
         } label: {
             label(attention)
         }
+        .menuIndicator(.hidden)
+        .menuOrder(.fixed)
         .accessibilityLabel("切换工作区，当前\(title)\(attention ? "，其他工作区有待处理、未读或运行中的会话" : "")")
         .accessibilityIdentifier("chat-list-scope-menu")
-        .hcLockedPopoverOrSheet(
-            isPresented: $showWorkspaceScopeSwitcher,
-            prefersPopover: usePopover,
-            popoverWidth: 360,
-            popoverHeight: 520,
-            popoverBackground: palette.groupedBackground
-        ) {
-            switcher
+    }
+}
+
+/// Hosts the full search / drag-to-reorder / archive workspace manager either pushed inside the
+/// sidebar column's `NavigationStack` (100% flush inside the 300pt floating glass drawer) or as a
+/// clean native sheet when no sidebar navigation stack wraps the trigger.
+struct WorkspaceScopeManagerModifier: ViewModifier {
+    @Binding var isPresented: Bool
+    let presentation: HCWorkspaceScopeManagerPresentation
+    let store: AppStore
+    let scene: SceneSession
+    let feed: SessionFeedModel
+    let scope: SessionFeed.Scope?
+    let extraActions: [HCConversationListToolbarLayout.Action]
+    let perform: (WorkspaceScopeAction) -> Void
+    @State private var pending: WorkspaceScopeAction?
+
+    func body(content: Content) -> some View {
+        switch presentation {
+        case .navigationPush:
+            content.navigationDestination(isPresented: $isPresented) {
+                managerView(embeddedInNavigationStack: true)
+            }
+        case .sheet:
+            content.background {
+                Color.clear
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .sheet(isPresented: $isPresented) {
+                        managerView(embeddedInNavigationStack: false)
+                            #if canImport(UIKit)
+                            .hcMediumOrLargeSheetDetents()
+                            .presentationDragIndicator(.visible)
+                            #else
+                            .hcAdaptiveSheetFrame(minWidth: 360, idealWidth: 400, minHeight: 460, idealHeight: 560)
+                            #endif
+                    }
+            }
         }
     }
 
-    private var switcher: some View {
+    @ViewBuilder
+    private func managerView(embeddedInNavigationStack: Bool) -> some View {
         WorkspaceScopeSwitcherView(
-            store: store, account: scene.accountSession, feed: feed, scope: scope, extraActions: extraActions,
+            store: store,
+            account: scene.accountSession,
+            feed: feed,
+            scope: scope,
+            extraActions: extraActions,
             sidebar: WorkspaceSidebarProjection(
                 store: store, account: scene.accountSession, mode: .all, query: "", manualOpen: false
-            )
+            ),
+            embeddedInNavigationStack: embeddedInNavigationStack
         ) { action in
             HCHaptics.selection()
             pending = action
-            showWorkspaceScopeSwitcher = false
+            isPresented = false
         }
         .onDisappear {
-            // Let UIKit finish dismissing this presenter before asking for another sheet.
-            guard let action = pending else { return }
+            guard !isPresented, let action = pending else { return }
             pending = nil
             perform(action)
         }
@@ -109,16 +293,35 @@ struct WorkspaceScopeSwitcherView: View {
     let extraActions: [HCConversationListToolbarLayout.Action]
     // Keep the live session scan outside the local search field's invalidation scope.
     let sidebar: WorkspaceSidebarProjection
+    var embeddedInNavigationStack: Bool = false
     let choose: (WorkspaceScopeAction) -> Void
 
     var body: some View {
-        NavigationStack {
-            scopeContent
-                .navigationTitle("切换工作区")
-                #if canImport(UIKit)
-                .navigationBarTitleDisplayMode(.inline)
-                #endif
-                .toolbar {
+        Group {
+            if embeddedInNavigationStack {
+                configuredScopeContent
+                    #if canImport(UIKit)
+                    .toolbarVisibility(.visible, for: .navigationBar)
+                    .containerBackground(Color.clear, for: .navigation)
+                    #endif
+            } else {
+                NavigationStack {
+                    configuredScopeContent
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat-list-scope-switcher")
+    }
+
+    private var configuredScopeContent: some View {
+        scopeContent
+            .navigationTitle(embeddedInNavigationStack ? "管理工作区" : "切换工作区")
+            #if canImport(UIKit)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                if embeddedInNavigationStack {
                     ToolbarItem(placement: .primaryAction) {
                         Button("新建工作区", systemImage: "folder.badge.plus") {
                             choose(.toolbar(.newWorkspace))
@@ -126,13 +329,23 @@ struct WorkspaceScopeSwitcherView: View {
                         .labelStyle(.iconOnly)
                         .accessibilityIdentifier("chat-list-scope-new-workspace")
                     }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("完成") { dismiss() }
-                            .accessibilityIdentifier("chat-list-scope-done")
+                } else {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("新建工作区", systemImage: "folder.badge.plus") {
+                            choose(.toolbar(.newWorkspace))
+                        }
+                        .labelStyle(.iconOnly)
+                        .accessibilityIdentifier("chat-list-scope-new-workspace")
+                    }
+                    HCSheetClose(
+                        id: "chat-list-scope-done",
+                        doneOnMac: true,
+                        placement: .confirmationAction
+                    ) {
+                        dismiss()
                     }
                 }
-        }
-        .accessibilityIdentifier("chat-list-scope-switcher")
+            }
     }
 
     @ViewBuilder
@@ -145,21 +358,24 @@ struct WorkspaceScopeSwitcherView: View {
         )
         let isReorderEnabled = !projection.isSearching
         let prefs = account?.workspaceSidebarPrefs
-        VStack(spacing: 0) {
-            ScopeSearchField(query: $query)
-            List {
-                if !projection.isSearching {
+        let directory = (scope == nil)
+
+        List {
+            if !projection.isSearching {
+                Section {
                     Button { choose(.select(.all)) } label: {
                         ScopeRowLabel(
-                            name: "全部", count: sidebar.candidates.keys.reduce(0) { $0 + feed.conversationCount(in: $1) },
-                            selected: scope == .all, signal: nil
+                            name: "全部",
+                            count: sidebar.candidates.keys.reduce(0) { $0 + feed.conversationCount(in: $1) },
+                            selected: scope == .all,
+                            signal: nil
                         ) {
                             Image(systemName: "tray.full")
                                 .hcFont(.caption, weight: .semibold)
                                 .foregroundStyle(palette.textSecondary)
                                 .frame(width: WorkspaceSidebarIcon.glyphColumnWidth, height: WorkspaceSidebarIcon.glyphColumnWidth)
                                 .background(
-                                    palette.textSecondary.opacity(palette.isDark ? 0.18 : 0.10),
+                                    palette.textSecondary.opacity(palette.isDark ? 0.14 : 0.08),
                                     in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                                 )
                         }
@@ -168,93 +384,147 @@ struct WorkspaceScopeSwitcherView: View {
                     .listRowInsets(ScopeRowLabel<EmptyView>.rowInsets)
                     .listRowBackground(palette.groupedCard)
                 }
-                if !projection.attention.isEmpty {
-                    Section("进行中 / 待处理") {
-                        ForEach(projection.attention.items) { item in
-                            row(item.workspace, identifier: "chat-list-attention-\(item.id)")
-                        }
+            }
+            if !projection.attention.isEmpty {
+                Section("进行中 / 待处理") {
+                    ForEach(projection.attention.items) { item in
+                        row(item.workspace, identifier: "chat-list-attention-\(item.id)")
                     }
                 }
-                ForEach(projection.groups) { group in
-                    let expanded = prefs?.isAgentExpandedAll(group.id) ?? true
-                    let slice = sidebar.slice(group, selected: selectedJid, showAll: expanded || projection.isSearching)
-                    Section(sidebar.agentNames[group.id] ?? group.title) {
-                        ForEach(slice.visible) { workspace in
+            }
+            ForEach(projection.groups) { group in
+                let expanded = prefs?.isAgentExpandedAll(group.id) ?? true
+                let slice = sidebar.slice(group, selected: selectedJid, showAll: expanded || projection.isSearching)
+                Section(sidebar.agentNames[group.id] ?? group.title) {
+                    ForEach(slice.visible) { workspace in
+                        row(workspace)
+                    }
+                    .hcReorderable(collectionID: group.id, isEnabled: isReorderEnabled)
+                    if !projection.isSearching, slice.collapsibleCount > 0, let prefs {
+                        Button(expanded ? "收起" : "展开其余 \(slice.hiddenCount) 个",
+                               systemImage: expanded ? "chevron.up.circle" : "chevron.down.circle") {
+                            HCHaptics.light()
+                            prefs.toggleAgentExpandedAll(group.id)
+                        }
+                        .hcFont(.meta)
+                        .foregroundStyle(palette.textSecondary)
+                        .listRowBackground(palette.groupedCard)
+                    }
+                }
+            }
+            if !projection.archived.isEmpty {
+                Section {
+                    if !projection.isSearching {
+                        Button("已归档（\(projection.archived.count)）",
+                               systemImage: archivedExpanded ? "chevron.up" : "chevron.down") {
+                            HCHaptics.light()
+                            archivedExpanded.toggle()
+                        }
+                        .hcFont(.meta)
+                        .foregroundStyle(palette.textSecondary)
+                        .listRowBackground(palette.groupedCard)
+                    }
+                    if archivedExpanded || projection.isSearching {
+                        ForEach(projection.archived) { workspace in
                             row(workspace)
                         }
-                        .hcReorderable(collectionID: group.id, isEnabled: isReorderEnabled)
-                        if !projection.isSearching, slice.collapsibleCount > 0, let prefs {
-                            Button(expanded ? "收起" : "展开其余 \(slice.hiddenCount) 个",
-                                   systemImage: expanded ? "chevron.up.circle" : "chevron.down.circle") {
-                                HCHaptics.light()
-                                prefs.toggleAgentExpandedAll(group.id)
-                            }
-                            .hcFont(.meta)
-                            .foregroundStyle(palette.accent)
-                            .listRowBackground(palette.groupedCard)
-                        }
                     }
+                } header: {
+                    if projection.isSearching { Text("已归档") }
                 }
-                if !projection.archived.isEmpty {
-                    Section {
-                        if !projection.isSearching {
-                            Button("已归档（\(projection.archived.count)）",
-                                   systemImage: archivedExpanded ? "chevron.up" : "chevron.down") {
-                                HCHaptics.light()
-                                archivedExpanded.toggle()
-                            }
-                            .hcFont(.meta)
-                            .listRowBackground(palette.groupedCard)
-                        }
-                        if archivedExpanded || projection.isSearching {
-                            ForEach(projection.archived) { workspace in
-                                row(workspace)
-                            }
-                        }
-                    } header: {
-                        if projection.isSearching { Text("已归档") }
+            }
+            if !projection.isSearching {
+                Section("视图与操作") {
+                    Button {
+                        choose(.toolbar(.layoutToggle))
+                    } label: {
+                        Label(
+                            directory ? "平铺显示对话" : "按工作区分组",
+                            systemImage: directory ? "list.bullet" : "list.bullet.indent"
+                        )
+                        .hcFont(.body)
+                        .foregroundStyle(palette.textPrimary)
                     }
-                }
-                if !activeSavedOrder.isEmpty && !projection.isSearching {
-                    Section {
-                        Button("恢复默认排序", systemImage: "arrow.counterclockwise") {
+                    .accessibilityIdentifier("chat-list-scope-layout-toggle")
+                    .listRowBackground(palette.groupedCard)
+
+                    if extraActions.contains(.inbox) {
+                        Button {
+                            choose(.toolbar(.inbox))
+                        } label: {
+                            Label("收件箱", systemImage: "tray")
+                                .hcFont(.body)
+                                .foregroundStyle(palette.textPrimary)
+                        }
+                        .listRowBackground(palette.groupedCard)
+                    }
+                    if extraActions.contains(.commandPalette) {
+                        Button {
+                            choose(.toolbar(.commandPalette))
+                        } label: {
+                            Label("命令面板", systemImage: "command")
+                                .hcFont(.body)
+                                .foregroundStyle(palette.textPrimary)
+                        }
+                        .listRowBackground(palette.groupedCard)
+                    }
+                    if extraActions.contains(.workspaceFiles) {
+                        Button {
+                            choose(.toolbar(.workspaceFiles))
+                        } label: {
+                            Label("浏览工作区文件", systemImage: "folder")
+                                .hcFont(.body)
+                                .foregroundStyle(palette.textPrimary)
+                        }
+                        .listRowBackground(palette.groupedCard)
+                    }
+                    if !activeSavedOrder.isEmpty {
+                        Button {
                             resetCustomOrder()
+                        } label: {
+                            Label("恢复默认排序", systemImage: "arrow.counterclockwise")
+                                .hcFont(.body)
+                                .foregroundStyle(palette.textSecondary)
                         }
-                        .hcFont(.meta, weight: .medium)
-                        .foregroundStyle(palette.accent)
                         .accessibilityIdentifier("chat-list-scope-reset-order")
                         .listRowBackground(palette.groupedCard)
                     }
                 }
-                if projection.isSearching && projection.groups.isEmpty && projection.archived.isEmpty {
-                    Text("没有匹配的工作区").hcFont(.meta).foregroundStyle(palette.textSecondary)
-                        .listRowBackground(palette.groupedCard)
-                }
             }
-            .hcReorderContainer(
-                for: WorkspaceGroup.self,
-                in: String.self,
-                isEnabled: isReorderEnabled
-            ) { sources, destination, targetGroupID in
-                handleWorkspaceReorder(
-                    sources: sources,
-                    destination: destination,
-                    targetGroupID: targetGroupID,
-                    groups: projection.groups
-                )
+            if projection.isSearching && projection.groups.isEmpty && projection.archived.isEmpty {
+                ContentUnavailableView.search(text: query)
+                    .listRowBackground(Color.clear)
             }
-            #if canImport(UIKit)
-            .listStyle(.insetGrouped)
-            .listSectionSpacing(14)
-            #else
-            .listStyle(.inset)
-            #endif
-            .buttonStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .scrollDismissesKeyboard(.interactively)
-            ScopeFooter(directory: scope == nil, extras: extraActions, choose: choose)
         }
-        .background(palette.groupedBackground)
+        .hcReorderContainer(
+            for: WorkspaceGroup.self,
+            in: String.self,
+            isEnabled: isReorderEnabled
+        ) { sources, destination, targetGroupID in
+            handleWorkspaceReorder(
+                sources: sources,
+                destination: destination,
+                targetGroupID: targetGroupID,
+                groups: projection.groups
+            )
+        }
+        #if canImport(UIKit)
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(14)
+        .searchable(
+            text: $query,
+            placement: .navigationBarDrawer(displayMode: .automatic),
+            prompt: "搜索工作区"
+        )
+        #else
+        .listStyle(.inset)
+        .searchable(text: $query, prompt: "搜索工作区")
+        #endif
+        .buttonStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .scrollDismissesKeyboard(.interactively)
+        .hcSoftScrollEdge()
+        .background(embeddedInNavigationStack ? Color.clear : palette.groupedBackground)
         .onChange(of: customOrderAccountKey, initial: true) { _, newKey in
             savedOrder = customOrderStore.loadOrder()
             loadedOrderAccountKey = newKey
@@ -391,38 +661,6 @@ struct WorkspaceScopeSwitcherView: View {
     }
 }
 
-private struct ScopeSearchField: View {
-    @Environment(\.hcPalette) private var palette
-    @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
-    @Binding var query: String
-
-    var body: some View {
-        let horizontalInsets = HCDuoOuterLayoutPolicy.insetGroupedAlignedPadding(
-            base: 16,
-            verticalToolbarEdge: toolbarVerticalEdge
-        )
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(palette.textSecondary)
-            TextField("搜索工作区、文件夹或智能体", text: $query)
-                .textFieldStyle(.plain)
-                .hcFont(.body)
-                .autocorrectionDisabled()
-            if !query.isEmpty {
-                Button("清空搜索", systemImage: "xmark.circle.fill") { query = "" }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(palette.textSecondary)
-            }
-        }
-        .padding(.horizontal, 12)
-        .frame(minHeight: 44)
-        .background(palette.groupedCard, in: RoundedRectangle(cornerRadius: 12))
-        .padding(horizontalInsets)
-        .padding(.top, 8)
-        .padding(.bottom, 2)
-    }
-}
-
 private struct ScopeRowLabel<Glyph: View>: View {
     static var rowInsets: EdgeInsets { EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16) }
 
@@ -433,32 +671,43 @@ private struct ScopeRowLabel<Glyph: View>: View {
     let signal: HCWorkspaceAttentionSignal?
     @ViewBuilder let glyph: () -> Glyph
 
+    private var signalDotColor: Color {
+        switch signal {
+        case .waiting: return palette.warning.opacity(0.85)
+        case .unread: return palette.textPrimary.opacity(0.55)
+        case .running: return palette.textSecondary.opacity(0.75)
+        case nil: return .clear
+        }
+    }
+
     var body: some View {
         HStack(spacing: 12) {
             glyph().frame(width: WorkspaceSidebarIcon.glyphColumnWidth)
             Text(name)
                 .hcFont(.body, weight: selected ? .semibold : .regular)
-                .foregroundStyle(selected ? palette.accent : palette.textPrimary)
+                .foregroundStyle(palette.textPrimary)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             Spacer(minLength: 8)
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 if let signal {
                     Circle()
-                        .fill(signal == .waiting ? palette.warning : signal == .unread ? palette.accent : palette.success)
-                        .frame(width: 7, height: 7)
+                        .fill(signalDotColor)
+                        .frame(width: 6, height: 6)
                         .accessibilityLabel(signal.label)
                 }
+                Text("\(count)")
+                    .hcFont(.meta, weight: .regular)
+                    .monospacedDigit()
+                    .foregroundStyle(palette.textMuted)
                 if selected {
                     Image(systemName: "checkmark")
-                        .hcFont(.caption, weight: .bold)
-                        .foregroundStyle(palette.accent)
+                        .hcFont(.caption, weight: .semibold)
+                        .foregroundStyle(palette.textPrimary)
+                        .frame(width: 14, alignment: .trailing)
                         .accessibilityHidden(true)
                 }
-                Text("\(count)")
-                    .hcFont(.meta, weight: .regular).monospacedDigit()
-                    .foregroundStyle(palette.textSecondary)
             }
             .fixedSize()
             .layoutPriority(1)
@@ -466,45 +715,5 @@ private struct ScopeRowLabel<Glyph: View>: View {
         .frame(minHeight: 40)
         .contentShape(Rectangle())
         .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
-private struct ScopeFooter: View {
-    @Environment(\.hcPalette) private var palette
-    @Environment(\.hcToolbarVerticalEdge) private var toolbarVerticalEdge
-    let directory: Bool
-    let extras: [HCConversationListToolbarLayout.Action]
-    let choose: (WorkspaceScopeAction) -> Void
-
-    var body: some View {
-        let horizontalInsets = HCDuoOuterLayoutPolicy.insetGroupedAlignedPadding(
-            base: 20,
-            verticalToolbarEdge: toolbarVerticalEdge,
-            verticalEdgePadding: 4
-        )
-        VStack(spacing: 0) {
-            Divider()
-                .overlay(palette.border.opacity(0.45))
-            HStack(spacing: 12) {
-                Button(directory ? "平铺显示对话" : "按工作区分组", systemImage: directory ? "list.bullet" : "list.bullet.indent") {
-                    choose(.toolbar(.layoutToggle))
-                }
-                .accessibilityIdentifier("chat-list-scope-layout-toggle")
-                Spacer(minLength: 0)
-                if !extras.isEmpty {
-                    Menu("更多操作", systemImage: "ellipsis.circle") {
-                        if extras.contains(.inbox) { Button("收件箱") { choose(.toolbar(.inbox)) } }
-                        if extras.contains(.commandPalette) { Button("命令面板") { choose(.toolbar(.commandPalette)) } }
-                        if extras.contains(.workspaceFiles) { Button("浏览工作区文件") { choose(.toolbar(.workspaceFiles)) } }
-                    }
-                    .labelStyle(.iconOnly)
-                }
-            }
-            .hcFont(.meta, weight: .medium)
-            .frame(minHeight: 44)
-            .padding(horizontalInsets)
-            .padding(.bottom, 4)
-        }
-        .background(palette.groupedBackground)
     }
 }

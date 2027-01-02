@@ -25,14 +25,17 @@ public struct HCAdaptivePresentationLock: Equatable, Sendable {
         return resolvedIsWide(currentIsWide: currentIsWide) ? .popover : .sheet
     }
 
-    /// Releases popover preference to a sheet on short/compact-height windows or folded Duo
-    /// displays with a vertical system toolbar so tall popovers are never clipped vertically.
+    /// Keeps top-anchored `.popover` active across iPhone portrait, iPhone Duo outer (`678pt`),
+    /// unfolded Duo landscape (`669pt`, `hasVerticalToolbar == true`), iPad, and macOS so top-bar
+    /// triggers open naturally downward from their source button; falls back to `.sheet` strictly
+    /// on compact-height landscape phones (`isCompactHeight == true`, FLP-533).
     public static func effectivePrefersPopover(
         prefersPopover: Bool,
         isCompactHeight: Bool,
         hasVerticalToolbar: Bool
     ) -> Bool {
-        prefersPopover && !isCompactHeight && !hasVerticalToolbar
+        _ = hasVerticalToolbar
+        return prefersPopover && !isCompactHeight
     }
 }
 
@@ -91,7 +94,7 @@ public struct HCLockedPopoverOrSheetModifier<Presented: View>: ViewModifier {
                 presented()
                     .frame(width: popoverWidth)
                     .frame(idealHeight: popoverHeight, maxHeight: popoverHeight)
-                    .presentationCompactAdaptation(horizontal: .popover, vertical: .sheet)
+                    .presentationCompactAdaptation(.popover)
                     .hcOptionalPresentationBackground(popoverBackground)
             }
             .sheet(isPresented: binding(for: .sheet), onDismiss: onDismiss) {
@@ -161,8 +164,9 @@ public struct HCMediumOrLargeSheetDetentsModifier: ViewModifier {
     public func body(content: Content) -> some View {
         #if canImport(UIKit)
         let usesFullHeight = HCDuoOuterLayoutPolicy.usesFullHeightSheet(
-            hasVerticalToolbar: toolbarVerticalEdge != nil
-        ) || verticalSizeClass == .compact
+            hasVerticalToolbar: toolbarVerticalEdge != nil,
+            isCompactHeight: verticalSizeClass == .compact
+        )
         let detents: Set<PresentationDetent> = usesFullHeight ? [.large] : [.medium, .large]
         content.presentationDetents(detents)
         #else
@@ -172,8 +176,8 @@ public struct HCMediumOrLargeSheetDetentsModifier: ViewModifier {
 }
 
 public extension View {
-    /// Applies `.medium`/`.large` detents on standard iPhones, upgrading to `.large` when iOS 27
-    /// places a vertical system toolbar on a compact-height display (e.g. folded iPhone Duo).
+    /// Applies `[.medium, .large]` half-screen detents (defaulting to `.medium` and expanding
+    /// smoothly to `.large`), falling back to `[.large]` only on compact-height landscape phones (FLP-533).
     func hcMediumOrLargeSheetDetents() -> some View {
         modifier(HCMediumOrLargeSheetDetentsModifier())
     }

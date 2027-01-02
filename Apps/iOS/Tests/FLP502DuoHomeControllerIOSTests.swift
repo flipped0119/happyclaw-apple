@@ -388,7 +388,8 @@ struct FLP502DuoHomeControllerIOSTests {
         #expect(!controller.drawerShadowView.isHidden)
         #expect(controller.secondaryNav.view.frame == controller.view.bounds)
 
-        // 2. Reduce Transparency AND app-level Reduce Glass Effects both cleanly remove glass effect.
+        // 2. Reduce Transparency AND app-level Reduce Glass Effects both cleanly remove glass effect,
+        //    while iOS 26+ native UIGlassEffect runs with nil opaque tint, zero manual border, and zero manual shadow (FLP-533).
         controller.isReduceTransparencyEnabled = { false }
         controller.applyPaletteBackgrounds(
             sidebar: .secondarySystemGroupedBackground,
@@ -397,17 +398,31 @@ struct FLP502DuoHomeControllerIOSTests {
             reduceGlassEffects: true
         )
         #expect(controller.drawerGlassView.effect == nil)
+        #expect(controller.drawerChromeView.layer.borderWidth == 0.5)
+        #expect(controller.drawerShadowView.layer.shadowOpacity > 0)
+        #expect(controller.targetScrimAlpha == HCDuoHomeLayoutPolicy.drawerLightScrimAlpha)
+
         controller.applyPaletteBackgrounds(
             sidebar: .secondarySystemGroupedBackground,
             detail: .systemBackground,
-            isDark: false,
+            isDark: true,
             reduceGlassEffects: false
         )
         #expect(controller.drawerGlassView.effect != nil)
+        #expect(controller.targetScrimAlpha == HCDuoHomeLayoutPolicy.drawerDarkScrimAlpha)
+        if #available(iOS 26.0, *) {
+            let glass = try #require(controller.drawerGlassView.effect as? UIGlassEffect)
+            #expect(glass.tintColor == nil, "Native floating drawer UIGlassEffect must not paint opaque tint")
+            #expect(controller.drawerChromeView.layer.borderWidth == 0)
+            #expect(controller.drawerShadowView.layer.shadowOpacity == 0)
+        }
+
         controller.isReduceTransparencyEnabled = { true }
         controller.view.setNeedsLayout()
         window.layoutIfNeeded()
         #expect(controller.drawerGlassView.effect == nil)
+        #expect(controller.drawerChromeView.layer.borderWidth == 0.5)
+        #expect(controller.drawerShadowView.layer.shadowOpacity > 0)
 
         // 2b. Closing the drawer resigns any focused sidebar search text field so an invisible field
         //     never leaves the keyboard attached or indefinitely defers Book Posture.

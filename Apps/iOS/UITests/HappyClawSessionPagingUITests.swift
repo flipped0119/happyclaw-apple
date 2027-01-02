@@ -14,9 +14,11 @@ final class HappyClawSessionPagingUITests: XCTestCase {
     @MainActor
     private func openConversationList(in app: XCUIApplication) -> XCUIElement {
         if UIDevice.current.userInterfaceIdiom != .pad {
-            let back = app.waitForChatBackButton(timeout: 12)
-            if back.exists {
-                back.tap()
+            if !app.collectionViews["sidebar-list"].waitForExistence(timeout: 4) {
+                let back = app.waitForChatBackButton(timeout: 8)
+                if back.exists {
+                    back.tap()
+                }
             }
         } else if !app.collectionViews["sidebar-list"].waitForExistence(timeout: 6) {
             // Portrait iPad collapses the split view to the chat; reveal the sidebar.

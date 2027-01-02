@@ -303,8 +303,6 @@ struct SessionInspectorView: View {
                 ModelPickerSheet()
                     .hcMediumOrLargeSheetDetents()
                     .presentationDragIndicator(.visible)
-                    .presentationCornerRadius(32)
-                    .presentationBackground(.ultraThinMaterial)
                     .hcAdaptiveSheetFrame(minWidth: 500, idealWidth: 560, minHeight: 500, idealHeight: 620)
             }
             .fileImporter(

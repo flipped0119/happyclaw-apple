@@ -21,21 +21,9 @@ final class HappyClawSmokeUITests: XCTestCase {
         app.launchArguments = ["--demo"]
         app.launch()
 
-        // 1. Verify initial chat detail renders default compact floating corner chrome (top-left capsule
-        //    + bottom-right attach/compose capsule, zero standalone New Session clutter) and hides tab bar.
-        XCTAssertTrue(app.chatChromeAnchor.waitForExistence(timeout: 12), "Initial compact chat chrome must appear")
-        XCTAssertTrue(app.buttons["compact-floating-context"].waitForExistence(timeout: 5), "Compact context usage ring button must appear")
-        XCTAssertTrue(app.buttons["更多会话操作"].waitForExistence(timeout: 5), "Chat overflow menu button must appear")
-        XCTAssertTrue(app.buttons["compact-floating-compose"].waitForExistence(timeout: 5), "Compact floating compose expand button must appear")
-        XCTAssertFalse(app.buttons["新建会话"].exists, "Standalone '新建会话' button must not clutter single-chat chrome")
-
-        // 2. Navigate back to the workspace/session list and assert the bottom TabBar restores.
-        let backButton = app.waitForChatBackButton(timeout: 5)
-        XCTAssertTrue(backButton.exists, "Back button must exist on pushed chat detail")
-        backButton.tap()
-
+        // 1. Cold launch on compact iPhone lands directly on the conversation list (FLP-533).
         let tabBar = app.tabBars.firstMatch
-        XCTAssertTrue(tabBar.waitForExistence(timeout: 6), "Bottom tab bar must reappear on conversation list")
+        XCTAssertTrue(tabBar.waitForExistence(timeout: 12), "Cold launch on compact iPhone must land on the conversation list with bottom tab bar")
         // The list toolbar keeps only new chat (and the inbox while it has pending items); the rest lives in "⋯".
         XCTAssertTrue(app.buttons["chat-list-new-session"].waitForExistence(timeout: 5), "New chat must stay in the conversation list toolbar")
         XCTAssertFalse(app.buttons["新建工作区"].exists, "Secondary actions must not crowd the conversation list toolbar")
@@ -43,7 +31,8 @@ final class HappyClawSmokeUITests: XCTestCase {
         XCTAssertTrue(workspaceFiles.exists, "Workspace files must stay reachable from the list's more menu")
         app.dismissConversationListMenu(showing: workspaceFiles)
 
-        // 3. Tap directly into a session row from the list and assert chat opens cleanly with zero crash.
+        // 2. Tap directly into a session row from the list and verify compact floating corner chrome
+        //    (top-left capsule + bottom-right attach/compose capsule, zero standalone New Session clutter).
         let sessionRows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'feed-session-'"))
         let targetSession = sessionRows.firstMatch
         XCTAssertTrue(targetSession.waitForExistence(timeout: 6), "Conversation list must render session rows")
@@ -51,9 +40,13 @@ final class HappyClawSmokeUITests: XCTestCase {
         targetSession.tap()
 
         XCTAssertTrue(app.chatChromeAnchor.waitForExistence(timeout: 8), "ChatFeatureView must render after tapping a session row")
+        XCTAssertTrue(app.buttons["compact-floating-context"].waitForExistence(timeout: 5), "Compact context usage ring button must appear")
+        XCTAssertTrue(app.buttons["更多会话操作"].waitForExistence(timeout: 5), "Chat overflow menu button must appear")
+        XCTAssertTrue(app.buttons["compact-floating-compose"].waitForExistence(timeout: 5), "Compact floating compose expand button must appear")
+        XCTAssertFalse(app.buttons["新建会话"].exists, "Standalone '新建会话' button must not clutter single-chat chrome")
         XCTAssertEqual(app.state, .runningForeground, "App must stay in foreground after tapping into a session")
 
-        // 4. Return to conversation list and assert all 4 tabs + Theme Gallery + Voice Settings work.
+        // 3. Return to conversation list and assert all 4 tabs + Theme Gallery + Voice Settings work.
         let backFromSession = app.waitForChatBackButton(timeout: 5)
         XCTAssertTrue(backFromSession.exists, "Back button must exist after tapping into session")
         backFromSession.tap()
@@ -239,23 +232,9 @@ final class HappyClawSmokeUITests: XCTestCase {
         app.launchArguments = ["--demo"]
         app.launch()
 
-        // 1. Reveal the conversation sidebar on both iPhone (pop pushed chat) and iPad (split view).
-        XCTAssertTrue(app.buttons["更多会话操作"].waitForExistence(timeout: 12), "Initial chat toolbar must appear")
+        // 1. Cold launch on compact iPhone lands directly on the conversation list (FLP-533).
         let sidebarBar = app.navigationBars["对话"]
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            if !sidebarBar.waitForExistence(timeout: 3) {
-                let showSidebar = app.navigationBars.buttons.matching(
-                    NSPredicate(format: "label IN %@", ["显示边栏", "显示侧边栏", "Show Sidebar", "对话"])
-                ).firstMatch
-                XCTAssertTrue(showSidebar.waitForExistence(timeout: 4), "Show Sidebar button must exist")
-                showSidebar.tap()
-            }
-        } else {
-            let backButton = app.waitForChatBackButton(timeout: 5)
-            XCTAssertTrue(backButton.exists, "Back button must exist on pushed chat detail")
-            backButton.tap()
-        }
-        XCTAssertTrue(sidebarBar.waitForExistence(timeout: 6), "Conversation sidebar must appear")
+        XCTAssertTrue(sidebarBar.waitForExistence(timeout: 12), "Conversation sidebar must appear on cold launch")
 
         // 2. The layout toggle lives in the list's "⋯" menu, which closes after each tap.
         for label in ["按工作区分组", "平铺显示对话", "按工作区分组"] {
@@ -315,7 +294,7 @@ final class HappyClawSmokeUITests: XCTestCase {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "Compact chrome preference-off check targets iPhone")
 
         let app = XCUIApplication.happyClaw()
-        app.launchArguments = ["--demo", "--ui-classic-chat-chrome"]
+        app.launchArguments = ["--demo", "--open-chat", "--ui-classic-chat-chrome"]
         app.launch()
 
         XCTAssertTrue(

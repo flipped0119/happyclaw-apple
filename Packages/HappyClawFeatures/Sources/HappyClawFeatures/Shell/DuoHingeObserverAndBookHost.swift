@@ -21,6 +21,10 @@ extension EnvironmentValues {
     /// Inline sidebar collapse action injected into `SidebarMinimalHeaderRow` by the floating
     /// overlay drawer so the `sidebar.leading` button aligns on the same header row without a blank nav bar.
     @Entry var hcSidebarCollapseAction: HCSidebarCollapseAction? = nil
+    /// Native `.topBarLeading` sidebar expand action injected into `ChatFeatureView` on regular windows
+    /// without a vertical system toolbar (unfolded Duo portrait & iPad) so `sidebar.leading` sits on the
+    /// exact navigation bar midline beside `ChatTitleCapsule` (FLP-533).
+    @Entry var hcCollapsedSidebarExpandAction: HCSidebarCollapseAction? = nil
 }
 
 struct HCSidebarCollapseAction: Sendable {
@@ -50,6 +54,7 @@ final class HCSidebarTransientState {
     var workItemGroupLimitByWorkspace: [String: Int] = [:]
     var directoryFilterBarManualOpen = false
     var archivedSectionExpanded = false
+    var showWorkspaceScopeManager = false
     var workspaceForIconPicker: WorkspaceGroup?
     var sessionPendingDelete: (workspaceJid: String, session: SessionInfo)?
     var sessionProtectedFromDelete: (workspaceJid: String, session: SessionInfo, groupName: String)?

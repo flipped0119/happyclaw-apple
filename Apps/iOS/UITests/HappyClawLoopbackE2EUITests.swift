@@ -58,7 +58,7 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
         }
 
         let app = XCUIApplication.happyClaw()
-        app.launchArguments = ["--reset-auth"]
+        app.launchArguments = ["--reset-auth", "--open-chat"]
         app.launch()
 
         // 1. Clean signed-out launch renders ServerLoginView.
@@ -213,6 +213,7 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
         let app = XCUIApplication.happyClaw()
         app.launchArguments = [
             "--reset-auth",
+            "--open-chat",
             "--ui-appearance-dark",
             "--debug-rebuild-scene-after-background",
         ]
@@ -294,7 +295,7 @@ final class HappyClawLoopbackE2EUITests: XCTestCase {
         let awayAfterColdRelaunch = "暗色强退冷启动消息 E2E-DARK-RELAUNCH"
         server.appendAwayAssistantMessage(awayAfterColdRelaunch, isPrimary: false, broadcastOverWS: false)
 
-        app.launchArguments = ["--ui-appearance-dark"]
+        app.launchArguments = ["--open-chat", "--ui-appearance-dark"]
         app.launch()
         XCUIDevice.shared.appearance = .dark
 

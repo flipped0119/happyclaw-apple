@@ -155,8 +155,6 @@ private struct GlassChatComposerModelPickerSheetDriver: View {
                 ModelPickerSheet()
                     .hcMediumOrLargeSheetDetents()
                     .presentationDragIndicator(.visible)
-                    .presentationCornerRadius(32)
-                    .presentationBackground(.ultraThinMaterial)
                     .hcAdaptiveSheetFrame(minWidth: 500, idealWidth: 560, minHeight: 500, idealHeight: 620)
             }
     }
@@ -175,6 +173,37 @@ private struct GlassChatComposerPhotoAndCameraDriver: View {
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
+            #if canImport(UIKit)
+            .sheet(isPresented: $showPhotoPicker) {
+                let generation = store.loginGeneration
+                let targetSessionKey = scene.activeSessionKey
+                HCPhotoLibraryPickerSheet(selectionLimit: remainingImageSlots) { rawImages in
+                    guard !rawImages.isEmpty else { return }
+                    Task {
+                        for rawData in rawImages {
+                            if let attachment = await ChatImageCodec.makeOutgoingAttachmentOffMain(from: rawData) {
+                                scene.addComposerAttachment(attachment, to: targetSessionKey, generation: generation)
+                            }
+                        }
+                    }
+                }
+                .ignoresSafeArea()
+                .hcMediumOrLargeSheetDetents()
+                .presentationDragIndicator(.visible)
+            }
+            .fullScreenCover(isPresented: $showCameraPicker) {
+                let generation = store.loginGeneration
+                let targetSessionKey = scene.activeSessionKey
+                CameraImagePickerSheet { rawData in
+                    Task {
+                        if let attachment = await ChatImageCodec.makeOutgoingAttachmentOffMain(from: rawData, fileName: "camera.jpg") {
+                            scene.addComposerAttachment(attachment, to: targetSessionKey, generation: generation)
+                        }
+                    }
+                }
+                .ignoresSafeArea(.container)
+            }
+            #else
             .photosPicker(
                 isPresented: $showPhotoPicker,
                 selection: $selectedPhotoItems,
@@ -196,22 +225,73 @@ private struct GlassChatComposerPhotoAndCameraDriver: View {
                     }
                 }
             }
-            #if canImport(UIKit)
-            .fullScreenCover(isPresented: $showCameraPicker) {
-                let generation = store.loginGeneration
-                let targetSessionKey = scene.activeSessionKey
-                CameraImagePickerSheet { rawData in
-                    Task {
-                        if let attachment = await ChatImageCodec.makeOutgoingAttachmentOffMain(from: rawData, fileName: "camera.jpg") {
-                            scene.addComposerAttachment(attachment, to: targetSessionKey, generation: generation)
-                        }
-                    }
-                }
-                .ignoresSafeArea(.container)
-            }
             #endif
     }
 }
+
+#if canImport(UIKit)
+/// Native `PHPickerViewController` sheet wrapper supporting `.medium`/`.large` presentation detents
+/// so tapping Photo Library opens cleanly as an expandable half-sheet (FLP-533).
+private struct HCPhotoLibraryPickerSheet: UIViewControllerRepresentable {
+    let selectionLimit: Int
+    let onPickImages: @MainActor ([Data]) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPickImages: onPickImages, dismiss: dismiss)
+    }
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var configuration = PHPickerConfiguration(photoLibrary: .shared())
+        configuration.selectionLimit = max(1, selectionLimit)
+        configuration.filter = .images
+        configuration.preferredAssetRepresentationMode = .current
+        let picker = PHPickerViewController(configuration: configuration)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        let onPickImages: @MainActor ([Data]) -> Void
+        let dismiss: DismissAction
+
+        init(onPickImages: @escaping @MainActor ([Data]) -> Void, dismiss: DismissAction) {
+            self.onPickImages = onPickImages
+            self.dismiss = dismiss
+        }
+
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            let providers = results.map(\.itemProvider)
+            let onPick = onPickImages
+            let dismissSheet = dismiss
+            Task { @MainActor in
+                dismissSheet()
+                guard !providers.isEmpty else { return }
+                var payloads: [Data] = []
+                payloads.reserveCapacity(providers.count)
+                for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                    if let data = await Self.loadImageData(from: provider) {
+                        payloads.append(data)
+                    }
+                }
+                if !payloads.isEmpty {
+                    onPick(payloads)
+                }
+            }
+        }
+
+        private static func loadImageData(from provider: NSItemProvider) async -> Data? {
+            await withCheckedContinuation { continuation in
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { @Sendable data, _ in
+                    continuation.resume(returning: data)
+                }
+            }
+        }
+    }
+}
+#endif
 
 private struct GlassChatComposerFileImporterDriver: View {
     let store: AppStore

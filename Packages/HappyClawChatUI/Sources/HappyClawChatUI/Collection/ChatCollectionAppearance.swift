@@ -5,10 +5,19 @@ import SwiftUI
 public struct ChatCollectionColumn: Equatable, Sendable {
     public var horizontalPadding: CGFloat
     public var contentMaxWidth: CGFloat
+    public var leadingPadding: CGFloat
+    public var trailingPadding: CGFloat
 
-    public init(horizontalPadding: CGFloat, contentMaxWidth: CGFloat) {
+    public init(
+        horizontalPadding: CGFloat,
+        contentMaxWidth: CGFloat,
+        leadingPadding: CGFloat? = nil,
+        trailingPadding: CGFloat? = nil
+    ) {
         self.horizontalPadding = horizontalPadding
         self.contentMaxWidth = contentMaxWidth
+        self.leadingPadding = leadingPadding ?? horizontalPadding
+        self.trailingPadding = trailingPadding ?? horizontalPadding
     }
 }
 

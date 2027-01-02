@@ -23,7 +23,7 @@ final class HappyClawSwipeAndScrollUITests: XCTestCase {
         static let longPrefix = "chat-message-demo-wide-long"
     }
 
-    private static let launchArgs = ["--demo", "--demo-long-history=40", "--demo-wide-content", "--reset-read-anchors"]
+    private static let launchArgs = ["--demo", "--open-chat", "--demo-long-history=40", "--demo-wide-content", "--reset-read-anchors"]
 
     override func setUpWithError() throws {
         continueAfterFailure = false

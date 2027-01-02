@@ -81,6 +81,9 @@ struct BackgroundWorkDockView: View {
 
     static let slimCapsuleMinHeight: CGFloat = 28
     static let slimCapsuleMaxHeight: CGFloat = 30
+    /// Trailing-aligned dock placement so the capsule rests above the composer's right edge
+    /// and pairs beside the circular `↓` jump button at the bottom-right corner (FLP-533).
+    static let dockHorizontalAlignment: HorizontalAlignment = .trailing
 
     var body: some View {
         let _ = model.revision
@@ -93,7 +96,7 @@ struct BackgroundWorkDockView: View {
 
         // Concrete zero-spacing VStack keeps `.background { BackgroundWorkDockObserver(...) }`
         // mounted when empty while occupying 0pt vertical space (`EmptyView`).
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: Self.dockHorizontalAlignment, spacing: 0) {
             if let presentation {
                 statusCapsule(presentation)
                     .padding(.bottom, bottomSpacing)

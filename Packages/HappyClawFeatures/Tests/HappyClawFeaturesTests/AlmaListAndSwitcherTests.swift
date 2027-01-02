@@ -155,12 +155,13 @@ struct AlmaListAndSwitcherTests {
         let palette = HappyClawPalette(scheme: .orange, isDark: dark, useAnthropicSerif: false)
         let automatic = WorkspaceScopeIconStyle.resolve(.automatic(.multi), jid: workspace.jid, palette: palette)
         #expect(automatic == .badge(
-            symbol: "square.stack.3d.up", tint: palette.workspaceColor(for: workspace.jid),
-            opacity: dark ? 0.20 : 0.12
+            symbol: "square.stack.3d.up", tint: palette.textSecondary,
+            opacity: dark ? 0.14 : 0.08
         ))
-        #expect(automatic != WorkspaceScopeIconStyle.resolve(.automatic(.multi), jid: "web:b", palette: palette))
+        // FLP-533: monochrome workspace icon badges stay neutral across different JIDs (no rainbow hash tints).
+        #expect(automatic == WorkspaceScopeIconStyle.resolve(.automatic(.multi), jid: "web:b", palette: palette))
         let homeBadge = WorkspaceScopeIconStyle.resolve(.automatic(.multi), jid: workspace.jid, isHome: true, palette: palette)
-        #expect(homeBadge == .badge(symbol: "house.fill", tint: palette.accent, opacity: dark ? 0.20 : 0.12))
+        #expect(homeBadge == .badge(symbol: "house.fill", tint: palette.textPrimary.opacity(0.84), opacity: dark ? 0.14 : 0.08))
         #expect(WorkspaceSidebarIcon.glyphColumnWidth == 26)
         for value in ["🚀", "★"] {
             let icon = HCWorkspaceIconResolver.resolve(workspace.withIconEmoji(value), customIcon: nil, showsAgentAvatar: false)

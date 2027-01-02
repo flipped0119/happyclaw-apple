@@ -755,15 +755,16 @@ enum WorkspaceScopeIconStyle: Equatable {
         isHome: Bool = false,
         palette: HappyClawPalette
     ) -> Self {
+        _ = jid
         switch icon {
         case .emoji(let value):
             return .emoji(value)
         case .automatic(let kind):
             let symbol = isHome ? "house.fill" : kind.symbolName
-            let tint = isHome ? palette.accent : palette.workspaceColor(for: jid)
+            let tint = isHome ? palette.textPrimary.opacity(0.84) : palette.textSecondary
             return .badge(
                 symbol: symbol, tint: tint,
-                opacity: palette.isDark ? 0.20 : 0.12
+                opacity: palette.isDark ? 0.14 : 0.08
             )
         }
     }

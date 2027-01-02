@@ -9,12 +9,98 @@ import HappyClawDesignTokens
 import HappyClawKit
 import HappyClawFeatureSupport
 
+/// Pure layout policy for the bottom accessory row directly above `GlassChatComposer` (FLP-533):
+/// anchors `BackgroundWorkDockView` at the bottom-right corner aligned with the composer's trailing
+/// edge, placing the circular `↓` jump button immediately to its right when scrolled away.
+enum HCChatBottomAccessoryLayoutPolicy {
+    static let backgroundDockAlignment: HorizontalAlignment = .trailing
+    static let usesLeadingSpacer = true
+    static let placesJumpButtonTrailingOfBackgroundDock = true
+}
+
+/// Quantized horizontal safe-area snapshot (rounded to whole points so scroll/typing frames never
+/// invalidate `ChatFeatureView.body`).
+struct ChatHorizontalSafeAreaMetrics: Equatable, Sendable {
+    let safeWidth: Int
+    let leading: Int
+    let trailing: Int
+
+    static let zero = ChatHorizontalSafeAreaMetrics(safeWidth: 0, leading: 0, trailing: 0)
+
+    init(safeWidth: Int, leading: Int, trailing: Int) {
+        self.safeWidth = safeWidth
+        self.leading = leading
+        self.trailing = trailing
+    }
+
+    init(fullWidth: CGFloat, leadingSafeArea: CGFloat, trailingSafeArea: CGFloat) {
+        let clampedLeading = leadingSafeArea.isFinite ? max(0, leadingSafeArea) : 0
+        let clampedTrailing = trailingSafeArea.isFinite ? max(0, trailingSafeArea) : 0
+        let clampedFull = fullWidth.isFinite ? max(0, fullWidth) : 0
+        self.leading = Int(clampedLeading.rounded())
+        self.trailing = Int(clampedTrailing.rounded())
+        self.safeWidth = max(0, Int((clampedFull - clampedLeading - clampedTrailing).rounded()))
+    }
+    init(safeFrame: CGRect, fullFrame: CGRect) {
+        guard safeFrame.width.isFinite, safeFrame.width > 0,
+              fullFrame.width.isFinite, fullFrame.width >= safeFrame.width else {
+            self = .zero
+            return
+        }
+        let leadingDelta = max(0, safeFrame.minX - fullFrame.minX)
+        let trailingDelta = max(0, fullFrame.maxX - safeFrame.maxX)
+        self.safeWidth = Int(safeFrame.width.rounded())
+        self.leading = Int(leadingDelta.rounded())
+        self.trailing = Int(trailingDelta.rounded())
+    }
+}
+
+/// Zero-size `.background` leaf comparing the safe container frame against the horizontally
+/// full-bleed frame in a local named coordinate space to measure asymmetric leading/trailing
+/// safe areas (e.g. Duo unfolded landscape's 0pt leading vs 84pt trailing vertical toolbar)
+/// without adding stack depth to `ChatFeatureView.body` or reading `.global` window coordinates.
+struct ChatHorizontalSafeAreaObserver: View {
+    private static let measureSpace = "chat-horizontal-safe-area-space"
+    @Binding var metrics: ChatHorizontalSafeAreaMetrics
+    @State private var safeFrame: CGRect = .zero
+    @State private var fullFrame: CGRect = .zero
+
+    private func sync() {
+        let next = ChatHorizontalSafeAreaMetrics(safeFrame: safeFrame, fullFrame: fullFrame)
+        guard next.safeWidth > 0 else { return }
+        if metrics != next {
+            metrics = next
+        }
+    }
+
+    var body: some View {
+        Color.clear
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.measureSpace)) } action: { rect in
+                safeFrame = rect
+                sync()
+            }
+            .background {
+                Color.clear
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.measureSpace)) } action: { rect in
+                        fullFrame = rect
+                        sync()
+                    }
+                    .ignoresSafeArea(.container, edges: .horizontal)
+            }
+            .coordinateSpace(.named(Self.measureSpace))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
 /// Lightweight floating scroll overlay wrapper (FLP-498: opaque `HCFooterFog` removed so scrolled
 /// messages flow cleanly beneath translucent Liquid Glass controls).
 struct ChatScrollBottomOverlays: View {
     let scroll: ChatScrollController
     let showsLiveTurn: Bool
     let horizontalPadding: CGFloat
+    var leadingPadding: CGFloat? = nil
+    var trailingPadding: CGFloat? = nil
     var hideJumpButton: Bool = false
 
     var body: some View {
@@ -22,6 +108,8 @@ struct ChatScrollBottomOverlays: View {
             scroll: scroll,
             showsLiveTurn: showsLiveTurn,
             horizontalPadding: horizontalPadding,
+            leadingPadding: leadingPadding,
+            trailingPadding: trailingPadding,
             hideJumpButton: hideJumpButton
         )
     }
@@ -85,7 +173,8 @@ private struct ChatBottomInlineJumpSlot: View {
 private struct ChatBottomFloatingJumpRow: View {
     let scroll: ChatScrollController
     let showsLiveTurn: Bool
-    let horizontalPadding: CGFloat
+    let leadingPadding: CGFloat
+    let trailingPadding: CGFloat
     let hideJumpButton: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -103,8 +192,9 @@ private struct ChatBottomFloatingJumpRow: View {
                     .transition(.scale(scale: 0.85).combined(with: .opacity))
             }
         }
-        .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
-        .padding(.horizontal, horizontalPadding)
+        .frame(maxWidth: HCReadingColumnPolicy.composerMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
+        .padding(.leading, leadingPadding)
+        .padding(.trailing, trailingPadding)
         .padding(.bottom, showsJump ? 8 : 0)
         .frame(maxWidth: .infinity)
         .allowsHitTesting(showsJump)
@@ -123,6 +213,7 @@ struct ChatBottomInsetDockView: View {
     let showsLiveTurn: Bool
     let horizontalPadding: CGFloat
     let composerHorizontalPadding: CGFloat
+    var composerPaddingInsets: EdgeInsets? = nil
     let isKeyboardActive: Bool
     let isSoftwareKeyboardCoveringComposer: Bool
     let isCompactFloatingCollapsed: Bool
@@ -167,6 +258,14 @@ struct ChatBottomInsetDockView: View {
     }
     #endif
 
+    private var resolvedComposerLeadingPadding: CGFloat {
+        composerPaddingInsets?.leading ?? composerHorizontalPadding
+    }
+
+    private var resolvedComposerTrailingPadding: CGFloat {
+        composerPaddingInsets?.trailing ?? composerHorizontalPadding
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             #if canImport(UIKit)
@@ -174,7 +273,8 @@ struct ChatBottomInsetDockView: View {
                 ChatBottomFloatingJumpRow(
                     scroll: scroll,
                     showsLiveTurn: showsLiveTurn,
-                    horizontalPadding: horizontalPadding,
+                    leadingPadding: resolvedComposerLeadingPadding,
+                    trailingPadding: resolvedComposerTrailingPadding,
                     hideJumpButton: isCompactFloatingCollapsed
                 )
             }
@@ -199,9 +299,10 @@ struct ChatBottomInsetDockView: View {
     private var steadyDockContent: some View {
         @Bindable var bindableCompactFloating = compactFloating
         return VStack(spacing: 0) {
-            // Unified slim (~28–30pt) background work capsule shared on the exact same horizontal
-            // row with the circular `↓` jump-to-bottom button so neither stacks into two tiers.
+            // Unified slim (~28–30pt) background work capsule anchored at the bottom-right above
+            // the composer's trailing edge, pairing beside the circular `↓` jump button (FLP-533).
             HStack(alignment: .center, spacing: 8) {
+                Spacer(minLength: 4)
                 BackgroundWorkDockView(
                     isKeyboardActive: isKeyboardActive,
                     bottomSpacing: 0,
@@ -213,7 +314,6 @@ struct ChatBottomInsetDockView: View {
                 )
                 #if canImport(UIKit)
                 if !isTabletopDeck && hasBackgroundWorkCapsule {
-                    Spacer(minLength: 4)
                     ChatBottomInlineJumpSlot(
                         scroll: scroll,
                         showsLiveTurn: showsLiveTurn,
@@ -222,14 +322,19 @@ struct ChatBottomInsetDockView: View {
                 }
                 #endif
             }
-            .frame(maxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
-            .padding(.horizontal, horizontalPadding)
+            .frame(maxWidth: HCReadingColumnPolicy.composerMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
+            .padding(.leading, resolvedComposerLeadingPadding)
+            .padding(.trailing, resolvedComposerTrailingPadding)
             .padding(.bottom, hasBackgroundWorkCapsule ? (isTabletopDeck ? 8 : 6) : 0)
             .frame(maxWidth: .infinity)
 
             // Leaf view reading `workItemsStore` directly so `ChatFeatureView.body` stays
             // unsubscribed from full `workItems` updates while keeping approvals pinned above composer.
-            WorkItemApprovalComposerBanner(horizontalPadding: composerHorizontalPadding)
+            WorkItemApprovalComposerBanner(
+                horizontalPadding: composerHorizontalPadding,
+                leadingPadding: resolvedComposerLeadingPadding,
+                trailingPadding: resolvedComposerTrailingPadding
+            )
 
             if !isTabletopDeck && isCompactFloatingCollapsed {
                 #if canImport(UIKit)
@@ -287,7 +392,8 @@ struct ChatBottomInsetDockView: View {
                         isComposerModalPresented: $bindableCompactFloating.isComposerModalPresented
                     )
                     .frame(maxWidth: HCReadingColumnPolicy.composerMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform))
-                    .padding(.horizontal, composerHorizontalPadding)
+                    .padding(.leading, resolvedComposerLeadingPadding)
+                    .padding(.trailing, resolvedComposerTrailingPadding)
                     .padding(.top, 0)
                     .padding(.bottom, composerBottomPadding)
                     // Only the macOS centred composer reads these heights; on iOS they changed every

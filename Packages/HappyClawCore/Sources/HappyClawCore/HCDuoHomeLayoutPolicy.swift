@@ -87,6 +87,54 @@ public enum HCDuoHomeLayoutPolicy: Sendable {
     public static let drawerOpenEdgeZoneWidth: CGFloat = 36
     public static let drawerCloseGrabberMargin: CGFloat = 28
 
+    /// Floating overlay drawer Liquid Glass & dim scrim tuning (FLP-533).
+    /// Pure native `UIGlassEffect(style: .regular)` uses zero opaque tint (`nil`) so the chat canvas
+    /// refracts naturally through the drawer; light scrim stays crisp & airy (`0.14`) while dark
+    /// scrim (`0.32`) grounds focus without muddying the glass.
+    public static let drawerLightScrimAlpha: CGFloat = 0.14
+    public static let drawerDarkScrimAlpha: CGFloat = 0.32
+    public static let drawerNativeGlassTintAlpha: CGFloat = 0
+
+    /// Returns the dim scrim alpha behind the open floating overlay drawer.
+    public static func drawerScrimAlpha(isDark: Bool) -> CGFloat {
+        isDark ? drawerDarkScrimAlpha : drawerLightScrimAlpha
+    }
+
+    /// True when the floating overlay drawer uses iOS 26+ native `UIGlassEffect` chrome
+    /// (native specular edge & shadow, zero manual border/drop shadow, nil opaque tint).
+    public static func drawerUsesNativeGlassChrome(
+        reduceTransparency: Bool,
+        reduceGlassEffects: Bool,
+        supportsNativeGlass: Bool
+    ) -> Bool {
+        !reduceTransparency && !reduceGlassEffects && supportsNativeGlass
+    }
+
+    /// Leading & top safe-area insets for the top-leading collapsed sidebar expand button (`sidebar.leading`).
+    /// - When a vertical system toolbar is active (unfolded Duo landscape, `safeAreaInsets.top == 0`),
+    ///   `20pt` aligns the 44pt glass button with `ChatTitleCapsule` (`y = 20...64`).
+    /// - When the status bar sits at the top (unfolded Duo portrait `669×951` & iPad, where
+    ///   `safeAreaInsets.top` already clears the status bar), `5pt` aligns the 44pt button vertically
+    ///   on the navigation bar midline alongside `ChatTitleCapsule` instead of dropping below it (FLP-533).
+    public static let collapsedSidebarButtonLeadingPadding: CGFloat = 16
+
+    public static func collapsedSidebarButtonTopPadding(hasVerticalToolbar: Bool) -> CGFloat {
+        hasVerticalToolbar ? 20 : 5
+    }
+
+    /// On regular windows without a vertical system toolbar (unfolded Duo portrait `669×951` and iPad),
+    /// placing the collapsed sidebar expand button (`sidebar.leading`) inside the Chat navigation bar's
+    /// `.topBarLeading` slot aligns it pixel-perfectly on the same horizontal midline as `ChatTitleCapsule`
+    /// without dropping below the navigation bar. When iOS 27 relocates navigation bar items into a
+    /// vertical side toolbar (unfolded Duo landscape `951×669`), the top-leading overlay keeps `sidebar.leading`
+    /// anchored on the top-left instead of migrating into the trailing rail (FLP-533).
+    public static func usesChatToolbarExpandButton(
+        hasVerticalToolbar: Bool,
+        isChatSection: Bool
+    ) -> Bool {
+        !hasVerticalToolbar && isChatSection
+    }
+
     /// Interactive drag settlement thresholds for the floating overlay drawer.
     public static let drawerCommitVelocityThreshold: CGFloat = 360
     public static let drawerCommitProgressThreshold: CGFloat = 0.35

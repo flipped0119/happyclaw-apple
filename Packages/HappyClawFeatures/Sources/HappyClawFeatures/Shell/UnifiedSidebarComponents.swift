@@ -82,7 +82,23 @@ struct SidebarOnDemandSearchBar: View {
     }
 }
 
-/// Minimalist single-line header row at the top of the expanded sidebar (FLP-498 / FLP-502):
+/// Pure layout metrics for the floating drawer's minimalist top header row (FLP-533).
+enum HCSidebarHeaderMetrics {
+    static let controlTargetSize: CGFloat = 44
+    static let itemSpacing: CGFloat = 6
+    static let outerLeadingInset: CGFloat = 6
+    static let outerTrailingInset: CGFloat = 6
+}
+
+/// Pure presentation rules for the expanded sidebar bottom dual glass capsules (FLP-533):
+/// keeps `[ ✎ 新建 ]` in the exact same restrained translucent native `.glass` finish as `[ 🔍 | ⚙ ]`
+/// instead of a high-saturation accent fill.
+enum HCSidebarFooterCapsuleStylePolicy {
+    static let newSessionUsesProminentGlass = false
+    static let newSessionUsesAccentTint = false
+}
+
+/// Minimalist single-line header row at the top of the expanded sidebar (FLP-498 / FLP-502 / FLP-533):
 /// optional inline `sidebar.leading` collapse button (in floating overlay drawer mode),
 /// leading scope switcher, optional dismissible active workspace/status filter pills, and trailing compact filter menu.
 struct SidebarMinimalHeaderRow<ScopeTitle: View>: View {
@@ -110,7 +126,7 @@ struct SidebarMinimalHeaderRow<ScopeTitle: View>: View {
     }
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(alignment: .center, spacing: HCSidebarHeaderMetrics.itemSpacing) {
             if let collapseSidebarAction {
                 Button {
                     HCHaptics.light()
@@ -118,9 +134,12 @@ struct SidebarMinimalHeaderRow<ScopeTitle: View>: View {
                 } label: {
                     Image(systemName: HCDuoHomeLayoutPolicy.sidebarToggleSymbolName)
                         .hcScaledFont(size: 16, weight: .medium)
-                        .foregroundStyle(palette.textSecondary)
-                        .frame(width: 32, height: 32)
-                        .contentShape(Circle())
+                        .foregroundStyle(palette.textPrimary.opacity(0.84))
+                        .frame(
+                            width: HCSidebarHeaderMetrics.controlTargetSize,
+                            height: HCSidebarHeaderMetrics.controlTargetSize
+                        )
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("隐藏边栏")
@@ -140,10 +159,14 @@ struct SidebarMinimalHeaderRow<ScopeTitle: View>: View {
                             .hcScaledFont(size: 8, weight: .bold)
                     }
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(palette.accent)
+                    .foregroundStyle(palette.textSecondary)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(Capsule().fill(palette.accentSoft))
+                    .background(
+                        Capsule().fill(
+                            palette.isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06)
+                        )
+                    )
                     .lineLimit(1)
                     .fixedSize()
                 }
@@ -166,10 +189,14 @@ struct SidebarMinimalHeaderRow<ScopeTitle: View>: View {
                             .hcScaledFont(size: 8, weight: .bold)
                     }
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(palette.accent)
+                    .foregroundStyle(palette.textSecondary)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(Capsule().fill(palette.accentSoft))
+                    .background(
+                        Capsule().fill(
+                            palette.isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06)
+                        )
+                    )
                     .lineLimit(1)
                     .fixedSize()
                 }
@@ -189,10 +216,11 @@ struct SidebarMinimalHeaderRow<ScopeTitle: View>: View {
                 onSelectDirectoryFilter: onSelectDirectoryFilter
             )
         }
-        .padding(.leading, leadingInset)
-        .padding(.trailing, 10)
-        .padding(.top, 2)
-        .padding(.bottom, 4)
+        .padding(.leading, collapseSidebarAction != nil ? HCSidebarHeaderMetrics.outerLeadingInset : leadingInset)
+        .padding(.trailing, HCSidebarHeaderMetrics.outerTrailingInset)
+        .padding(.top, 4)
+        .padding(.bottom, 2)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 }
 
@@ -269,10 +297,13 @@ struct SidebarMinimalFilterMenu: View {
             }
         } label: {
             Image(systemName: hasActiveFilter ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
-                .hcScaledFont(size: 14, weight: .medium)
-                .foregroundStyle(hasActiveFilter ? palette.accent : palette.textSecondary)
-                .frame(width: 32, height: 32)
-                .contentShape(Circle())
+                .hcScaledFont(size: 15, weight: .medium)
+                .foregroundStyle(hasActiveFilter ? palette.accent : palette.textPrimary.opacity(0.78))
+                .frame(
+                    width: HCSidebarHeaderMetrics.controlTargetSize,
+                    height: HCSidebarHeaderMetrics.controlTargetSize
+                )
+                .contentShape(Rectangle())
         }
         .menuIndicator(.hidden)
         .buttonStyle(.plain)
@@ -549,7 +580,7 @@ struct UnifiedSidebarFooterRow: View {
     var body: some View {
         HCGlassEffectGroup(spacing: 10) {
             HStack(spacing: 10) {
-                // Capsule 1: Prominent accent native Liquid Glass `[ ✎ 新建 ]`
+                // Capsule 1: Restrained native translucent Liquid Glass `[ ✎ 新建 ]` matching `[ 🔍 | ⚙ ]` (FLP-533).
                 Button {
                     guard let wsJid = targetNewSessionWorkspaceJid else { return }
                     HCHaptics.light()
@@ -565,22 +596,22 @@ struct UnifiedSidebarFooterRow: View {
                         if store.isCreatingSession {
                             ProgressView()
                                 .controlSize(.mini)
-                                .tint(palette.onAccent)
+                                .tint(palette.textSecondary)
                         } else {
                             Image(systemName: "square.and.pencil")
-                                .hcScaledFont(size: 14, weight: .semibold)
+                                .hcScaledFont(size: 14, weight: .medium)
                         }
                         Text("新建")
-                            .hcFont(.meta, weight: .semibold)
+                            .hcFont(.meta, weight: .medium)
                             .lineLimit(1)
                     }
-                    .foregroundStyle(palette.onAccent)
+                    .foregroundStyle(palette.textPrimary)
                     .padding(.horizontal, 6)
                     .frame(minHeight: 30)
                 }
                 .hcNativeGlassButtonStyle(
-                    prominent: true,
-                    tint: palette.accent,
+                    prominent: HCSidebarFooterCapsuleStylePolicy.newSessionUsesProminentGlass,
+                    tint: HCSidebarFooterCapsuleStylePolicy.newSessionUsesAccentTint ? palette.accent : nil,
                     shape: .capsule
                 )
                 .disabled(store.isCreatingSession || targetNewSessionWorkspaceJid == nil)
@@ -723,6 +754,7 @@ struct UnifiedSidebarFooterRow: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 }

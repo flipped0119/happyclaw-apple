@@ -437,20 +437,26 @@ extension SessionsListContentView {
                     if isProtectedHome {
                         Text("主空间")
                             .hcScaledFont(size: 10, weight: .semibold)
-                            .foregroundStyle(palette.accent)
+                            .foregroundStyle(isSidebarColumn ? palette.textSecondary : palette.accent)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
-                            .background(Capsule().fill(palette.accentSoft))
+                            .background(
+                                Capsule().fill(
+                                    isSidebarColumn
+                                        ? (palette.isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06))
+                                        : palette.accentSoft
+                                )
+                            )
                     } else if workspace.isPinned {
                         Image(systemName: "pin.fill")
                             .hcScaledFont(size: 10, weight: .semibold)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(palette.textMuted)
                             .hcSymbolBounce(value: workspace.isPinned)
                     }
                     Spacer(minLength: 4)
                     if hasRunning {
                         Circle()
-                            .fill(palette.status(.running))
+                            .fill(isSidebarColumn ? palette.textSecondary : palette.status(.running))
                             .frame(width: 6, height: 6)
                             .accessibilityLabel("运行中")
                     }
@@ -545,7 +551,7 @@ extension SessionsListContentView {
             HStack(spacing: 10) {
                 Image(systemName: session.isPinned ? "pin.fill" : (isSelected ? "bubble.left.fill" : "bubble.left"))
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(session.isPinned ? .orange : (isSelected ? palette.accent : .secondary))
+                    .foregroundStyle(session.isPinned ? palette.textMuted : (isSelected ? palette.textPrimary : palette.textSecondary))
                     .frame(width: 18)
                     .hcSymbolReplace()
                     .hcSymbolBounce(value: session.isPinned)

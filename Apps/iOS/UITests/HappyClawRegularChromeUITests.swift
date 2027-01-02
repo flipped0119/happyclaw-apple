@@ -99,7 +99,7 @@ final class HappyClawRegularChromeUITests: XCTestCase {
             scope.tap()
             snapshot("\(tag)-2-scope-menu")
             // Menu items keep their label but not always their identifier ("全部、13" is the filter chip).
-            let all = app.buttons.matching(NSPredicate(format: "identifier == 'chat-list-scope-all' OR label == '全部'")).firstMatch
+            let all = app.buttons.matching(NSPredicate(format: "identifier == 'chat-list-scope-all' OR label == '全部' OR label BEGINSWITH '全部工作区'")).firstMatch
             if all.waitForExistence(timeout: 3) {
                 all.tap()
             } else {

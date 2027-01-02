@@ -671,11 +671,10 @@ struct SocketEventProjector {
             }
             if store.sharedData.systemRunFailures[chatJid] != true {
                 store.sharedData.systemRunFailureAt.removeValue(forKey: chatJid)
-                let isCurrentlyViewing = (store.activeSessionKey == chatJid && store.selectedTab == .chat)
-                    || (store.sharedData.resume.sceneRegistry?.visibleSessionKeys.contains(chatJid) == true)
-                if !isCurrentlyViewing {
-                    store.sharedData.systemUnreadCompletedAt[chatJid] = store.now()
-                }
+                let isCurrentlyViewing = (store.sharedData.resume.sceneRegistry?.scenes.isEmpty == false)
+                    ? (store.sharedData.resume.sceneRegistry?.visibleSessionKeys.contains(chatJid) == true)
+                    : (store.activeSessionKey == chatJid && store.selectedTab == .chat)
+                if !isCurrentlyViewing { store.sharedData.systemUnreadCompletedAt[chatJid] = store.now() }
             }
             schedulePostCompletionSync(for: chatJid, scope: scope)
         case let .agentError(chatJid, message, rawRunId):

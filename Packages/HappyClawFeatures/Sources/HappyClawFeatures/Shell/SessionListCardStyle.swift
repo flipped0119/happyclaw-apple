@@ -41,6 +41,90 @@ struct SessionCardSectionHeader: View {
     }
 }
 
+/// Gestalt proximity & subtle semantic differentiation rules for expanded sidebar drawer section
+/// headers (`等你回复 / 置顶 / 今天 / 昨天 / 更早 / 自动流水线`, FLP-533):
+/// - Non-first sections get `14pt` breathing space + a delicate `0.5pt` top hairline, while staying
+///   tightly grouped (`4pt`) above their own first row.
+/// - `.needsYou` surfaces a subtle leading warning dot, crisp `textPrimary` weight, and trailing count.
+/// - `.pinned` displays a compact `10pt` `pin.fill` glyph in `textSecondary`.
+/// - Time & pipeline headers use clear `textSecondary` `.caption.weight(.semibold)` with subtle tracking.
+enum HCSidebarSectionHeaderStylePolicy {
+    static let firstTopSpacing: CGFloat = 6
+    static let subsequentTopSpacing: CGFloat = 14
+    static let bottomSpacing: CGFloat = 4
+    static let hairlineOpacity: Double = 0.32
+    static let titleTracking: CGFloat = 0.3
+
+    static func topSpacing(isFirst: Bool) -> CGFloat {
+        isFirst ? firstTopSpacing : subsequentTopSpacing
+    }
+
+    static func showsTopHairline(isFirst: Bool) -> Bool {
+        !isFirst
+    }
+
+    static func showsWaitingDot(for bucket: SessionFeedGrouping.Bucket) -> Bool {
+        bucket == .needsYou
+    }
+
+    static func showsPinGlyph(for bucket: SessionFeedGrouping.Bucket) -> Bool {
+        bucket == .pinned
+    }
+
+    static func showsTrailingCount(for bucket: SessionFeedGrouping.Bucket) -> Bool {
+        bucket == .needsYou
+    }
+}
+
+/// Differentiated, Apple-restrained section header rendered inside the floating sidebar drawer.
+struct SidebarSectionHeaderView: View {
+    let section: SessionFeedRenderedSection
+    let isFirst: Bool
+    let palette: HappyClawPalette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if HCSidebarSectionHeaderStylePolicy.showsTopHairline(isFirst: isFirst) {
+                Rectangle()
+                    .fill(palette.border.opacity(HCSidebarSectionHeaderStylePolicy.hairlineOpacity))
+                    .frame(height: 0.5)
+                    .padding(.bottom, 10)
+                    .accessibilityHidden(true)
+            }
+            HStack(alignment: .center, spacing: 5) {
+                if HCSidebarSectionHeaderStylePolicy.showsWaitingDot(for: section.bucket) {
+                    Circle()
+                        .fill(palette.warning.opacity(0.85))
+                        .frame(width: 5.5, height: 5.5)
+                        .accessibilityHidden(true)
+                } else if HCSidebarSectionHeaderStylePolicy.showsPinGlyph(for: section.bucket) {
+                    Image(systemName: "pin.fill")
+                        .hcScaledFont(size: 10, weight: .medium)
+                        .foregroundStyle(palette.textSecondary)
+                        .accessibilityHidden(true)
+                }
+                Text(section.title)
+                    .font(.caption.weight(.semibold))
+                    .tracking(HCSidebarSectionHeaderStylePolicy.titleTracking)
+                    .foregroundStyle(
+                        section.bucket == .needsYou ? palette.textPrimary : palette.textSecondary
+                    )
+                    .textCase(nil)
+                Spacer(minLength: 4)
+                if HCSidebarSectionHeaderStylePolicy.showsTrailingCount(for: section.bucket),
+                   section.rowCount > 0 {
+                    Text("\(section.rowCount)")
+                        .font(.caption2.weight(.medium).monospacedDigit())
+                        .foregroundStyle(palette.textMuted)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, HCSidebarSectionHeaderStylePolicy.topSpacing(isFirst: isFirst))
+        .padding(.bottom, HCSidebarSectionHeaderStylePolicy.bottomSpacing)
+    }
+}
+
 /// Compact status chips: 全部 plus only the statuses that currently have rows (see
 /// `SessionStatusFilter.visibleChips`). Hidden entirely when every row is idle.
 struct SessionStatusFilterBar: View {

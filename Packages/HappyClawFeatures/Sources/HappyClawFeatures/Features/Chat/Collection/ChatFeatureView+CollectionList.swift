@@ -125,7 +125,9 @@ extension ChatFeatureView {
             view: { collectionRowView($0) },
             column: ChatCollectionColumn(
                 horizontalPadding: horizontalPadding,
-                contentMaxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform)
+                contentMaxWidth: HCReadingColumnPolicy.contentMaxWidth(isMac: HCReadingColumnPolicy.isMacPlatform),
+                leadingPadding: readingColumnPaddingInsets.leading,
+                trailingPadding: readingColumnPaddingInsets.trailing
             ),
             foldRequest: ChatCollectionCodeFold.request(for: rowUI.lastFold, parts: partsByRowKey),
             rowKeyByMessageId: rowKeyByMessageId,

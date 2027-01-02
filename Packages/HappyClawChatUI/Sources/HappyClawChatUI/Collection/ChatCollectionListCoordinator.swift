@@ -360,7 +360,8 @@ public final class ChatCollectionListCoordinator: NSObject, UICollectionViewDele
                 ChatCollectionHostedRow(rowID: id, environment: environment) {
                     row
                         .frame(maxWidth: appearance.column.contentMaxWidth)
-                        .padding(.horizontal, appearance.column.horizontalPadding)
+                        .padding(.leading, appearance.column.leadingPadding)
+                        .padding(.trailing, appearance.column.trailingPadding)
                         .frame(maxWidth: .infinity)
                 }
             }

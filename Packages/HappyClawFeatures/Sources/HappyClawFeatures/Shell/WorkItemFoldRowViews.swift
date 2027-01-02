@@ -24,12 +24,78 @@ enum WorkItemFoldMetrics {
     static let cardLineHeight: CGFloat = 40
 }
 
+/// Geometry constants for the crisp 1pt rounded tree-connector rail drawn beside expanded
+/// background subtasks inside the floating sidebar drawer (FLP-533 / Alma `PathLine` parity).
+enum HCSidebarTreeGuideMetrics {
+    static let railWidth: CGFloat = 24
+    static let trunkX: CGFloat = 9
+    static let branchEndX: CGFloat = 21
+    static let cornerRadius: CGFloat = 6
+    static let lineWidth: CGFloat = 1
+    /// Minimum Apple HIG interactive hit-target height for sidebar tree rows with 0pt vertical insets (FLP-533).
+    static let minInteractiveRowHeight: CGFloat = 44
+}
+
+/// Crisp 1pt rounded tree guide rail (`├` for continuing rows, `└` for the final row in a group)
+/// aligning child worker sessions and the trailing `已结束 N` fold cleanly beneath their parent.
+struct HCSidebarTreeGuideView: View {
+    let isLast: Bool
+    let color: Color
+
+    var body: some View {
+        HCSidebarTreeGuideShape(isLast: isLast)
+            .stroke(color, style: StrokeStyle(lineWidth: HCSidebarTreeGuideMetrics.lineWidth, lineCap: .round, lineJoin: .round))
+            .frame(width: HCSidebarTreeGuideMetrics.railWidth)
+            .frame(maxHeight: .infinity)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct HCSidebarTreeGuideShape: Shape {
+    let isLast: Bool
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let trunkX = min(HCSidebarTreeGuideMetrics.trunkX, rect.maxX)
+        let endX = min(HCSidebarTreeGuideMetrics.branchEndX, rect.maxX)
+        let midY = rect.midY
+        let radius = min(
+            HCSidebarTreeGuideMetrics.cornerRadius,
+            max(0, midY - rect.minY),
+            max(0, endX - trunkX)
+        )
+
+        if isLast {
+            path.move(to: CGPoint(x: trunkX, y: rect.minY))
+            path.addLine(to: CGPoint(x: trunkX, y: max(rect.minY, midY - radius)))
+            path.addQuadCurve(
+                to: CGPoint(x: trunkX + radius, y: midY),
+                control: CGPoint(x: trunkX, y: midY)
+            )
+            path.addLine(to: CGPoint(x: endX, y: midY))
+        } else {
+            // Continuous vertical trunk from top edge to bottom edge so sibling rows join seamlessly.
+            path.move(to: CGPoint(x: trunkX, y: rect.minY))
+            path.addLine(to: CGPoint(x: trunkX, y: rect.maxY))
+            // Rounded horizontal branch into this child row.
+            path.move(to: CGPoint(x: trunkX, y: max(rect.minY, midY - radius)))
+            path.addQuadCurve(
+                to: CGPoint(x: trunkX + radius, y: midY),
+                control: CGPoint(x: trunkX, y: midY)
+            )
+            path.addLine(to: CGPoint(x: endX, y: midY))
+        }
+        return path
+    }
+}
+
 /// Pure content of a work-item fold line (without `List` swipe/context modifiers), wrapped in an
 /// `HStack` so SwiftUI `List` sees one concrete row type inside `SessionFeedListRow`.
 struct WorkItemFoldEntryContentView: View {
     let state: WorkItemFoldEntryViewState
     let palette: HappyClawPalette
     var isCompactDesktop = false
+    var isSidebarColumn = false
     var showsSelection = true
     let callbacks: WorkItemFoldCallbacks
 
@@ -45,12 +111,17 @@ struct WorkItemFoldEntryContentView: View {
                     state: child,
                     palette: palette,
                     isCompactDesktop: isCompactDesktop,
+                    isSidebarColumn: isSidebarColumn,
                     tintsSelection: showsSelection,
                     callbacks: callbacks
                 )
             case .endedToggle(let toggle):
                 WorkItemEndedEntryLine(
-                    toggle: toggle, palette: palette, isCompactDesktop: isCompactDesktop, callbacks: callbacks
+                    toggle: toggle,
+                    palette: palette,
+                    isCompactDesktop: isCompactDesktop,
+                    isSidebarColumn: isSidebarColumn,
+                    callbacks: callbacks
                 )
             }
         }
@@ -193,6 +264,7 @@ private struct WorkItemEndedEntryLine: View {
     let toggle: WorkItemEndedToggleViewState
     let palette: HappyClawPalette
     let isCompactDesktop: Bool
+    var isSidebarColumn: Bool = false
     let callbacks: WorkItemFoldCallbacks
 
     var body: some View {
@@ -201,8 +273,15 @@ private struct WorkItemEndedEntryLine: View {
                 HCHaptics.selection()
                 callbacks.onOpenQueue()
             } label: {
-                HStack(spacing: isCompactDesktop ? 5 : 8) {
-                    FoldLeadColumn(isCompactDesktop: isCompactDesktop) { Color.clear.frame(height: 1) }
+                HStack(spacing: isSidebarColumn ? 4 : (isCompactDesktop ? 5 : 8)) {
+                    if isSidebarColumn && !isCompactDesktop {
+                        HCSidebarTreeGuideView(
+                            isLast: toggle.isLastInGroup,
+                            color: palette.textMuted.opacity(palette.isDark ? 0.42 : 0.34)
+                        )
+                    } else {
+                        FoldLeadColumn(isCompactDesktop: isCompactDesktop) { Color.clear.frame(height: 1) }
+                    }
                     Text("查看全部 \(toggle.count) 条后台任务")
                         .lineLimit(1)
                     Image(systemName: "chevron.forward")
@@ -210,9 +289,9 @@ private struct WorkItemEndedEntryLine: View {
                         .accessibilityHidden(true)
                     Spacer(minLength: 0)
                 }
-                .font(isCompactDesktop ? Font.hc(.caption, weight: .medium) : .footnote.weight(.medium))
-                .foregroundStyle(palette.accent)
-                .frame(minHeight: isCompactDesktop ? 24 : WorkItemFoldMetrics.cardLineHeight)
+                .font(isCompactDesktop ? Font.hc(.caption, weight: .medium) : .caption.weight(.medium))
+                .foregroundStyle(isSidebarColumn ? palette.textSecondary : palette.accent)
+                .frame(minHeight: isSidebarColumn ? HCSidebarTreeGuideMetrics.minInteractiveRowHeight : (isCompactDesktop ? 24 : WorkItemFoldMetrics.cardLineHeight))
                 .padding(.horizontal, isCompactDesktop ? 8 : 0)
                 .contentShape(Rectangle())
             }
@@ -220,7 +299,12 @@ private struct WorkItemEndedEntryLine: View {
             .accessibilityIdentifier(toggle.accessibilityId)
             .workItemFoldCell(palette: palette)
         } else {
-            WorkItemEndedToggleLine(state: toggle, palette: palette, isCompactDesktop: isCompactDesktop) {
+            WorkItemEndedToggleLine(
+                state: toggle,
+                palette: palette,
+                isCompactDesktop: isCompactDesktop,
+                isSidebarColumn: isSidebarColumn
+            ) {
                 callbacks.onToggleEnded(toggle.parentRowId)
             }
         }
@@ -232,6 +316,7 @@ struct WorkItemEndedToggleLine: View {
     let state: WorkItemEndedToggleViewState
     let palette: HappyClawPalette
     let isCompactDesktop: Bool
+    var isSidebarColumn: Bool = false
     let onToggle: () -> Void
 
     var body: some View {
@@ -239,17 +324,24 @@ struct WorkItemEndedToggleLine: View {
             HCHaptics.selection()
             onToggle()
         } label: {
-            HStack(spacing: isCompactDesktop ? 5 : 8) {
-                FoldLeadColumn(isCompactDesktop: isCompactDesktop) { Color.clear.frame(height: 1) }
+            HStack(spacing: isSidebarColumn ? 4 : (isCompactDesktop ? 5 : 8)) {
+                if isSidebarColumn && !isCompactDesktop {
+                    HCSidebarTreeGuideView(
+                        isLast: state.isLastInGroup,
+                        color: palette.textMuted.opacity(palette.isDark ? 0.42 : 0.34)
+                    )
+                } else {
+                    FoldLeadColumn(isCompactDesktop: isCompactDesktop) { Color.clear.frame(height: 1) }
+                }
                 FoldChevron(isExpanded: state.isExpanded, palette: palette, isCompactDesktop: isCompactDesktop)
-                    .frame(width: isCompactDesktop ? 12 : 18)
+                    .frame(width: isSidebarColumn ? 14 : (isCompactDesktop ? 12 : 18))
                 Text(state.title)
                     .font(isCompactDesktop ? Font.hc(.micro, weight: .medium) : .caption.weight(.medium))
                     .foregroundStyle(palette.textMuted)
                     .monospacedDigit()
                 Spacer(minLength: 0)
             }
-            .frame(minHeight: isCompactDesktop ? 22 : WorkItemFoldMetrics.cardLineHeight)
+            .frame(minHeight: isSidebarColumn ? HCSidebarTreeGuideMetrics.minInteractiveRowHeight : (isCompactDesktop ? 22 : WorkItemFoldMetrics.cardLineHeight))
             .padding(.horizontal, isCompactDesktop ? 8 : 0)
             .contentShape(Rectangle())
         }
@@ -268,6 +360,7 @@ struct WorkItemChildRowContent: View {
     let state: WorkItemChildRowViewState
     let palette: HappyClawPalette
     let isCompactDesktop: Bool
+    var isSidebarColumn: Bool = false
     let tintsSelection: Bool
     let callbacks: WorkItemFoldCallbacks
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -281,7 +374,13 @@ struct WorkItemChildRowContent: View {
             callbacks.onOpenChild(state)
         } label: {
             Group {
-                if isCompactDesktop { compactLabel } else { cardLabel }
+                if isCompactDesktop {
+                    compactLabel
+                } else if isSidebarColumn {
+                    sidebarTreeLabel
+                } else {
+                    cardLabel
+                }
             }
             .contentShape(Rectangle())
         }
@@ -305,6 +404,62 @@ struct WorkItemChildRowContent: View {
         case .danger: return palette.danger
         case .neutral: return palette.textMuted
         }
+    }
+
+    /// Restrained monochrome status color for expanded sidebar tree rows: reserves semantic tint
+    /// strictly for waiting-on-user (`.warning`) and failure (`.danger`) states (FLP-533).
+    private var sidebarRestrainedStatusColor: Color {
+        if state.isEnded || state.isBusy { return palette.textMuted }
+        switch state.tone {
+        case .warning: return palette.warning.opacity(0.88)
+        case .danger: return palette.danger.opacity(0.82)
+        case .accent, .success, .neutral: return palette.textSecondary
+        }
+    }
+
+    private var sidebarTreeLabel: some View {
+        HStack(alignment: .center, spacing: 4) {
+            HCSidebarTreeGuideView(
+                isLast: state.isLastInGroup,
+                color: palette.textMuted.opacity(palette.isDark ? 0.42 : 0.34)
+            )
+            HStack(alignment: .center, spacing: 6) {
+                if state.isUnread {
+                    Circle()
+                        .fill(palette.textPrimary.opacity(0.55))
+                        .frame(width: 5, height: 5)
+                        .accessibilityHidden(true)
+                }
+                if let seq = state.seqLabel {
+                    Text(seq)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(palette.textMuted)
+                }
+                Text(state.title)
+                    .font(.footnote.weight(state.isSelected || state.isUnread ? .medium : .regular))
+                    .foregroundStyle(state.isEnded ? palette.textSecondary : palette.textPrimary.opacity(0.90))
+                    .lineLimit(lineLimit)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                if !state.isEnded {
+                    Text(state.stageLabel)
+                        .font(.caption2.weight(state.tone == .warning ? .semibold : .medium))
+                        .foregroundStyle(sidebarRestrainedStatusColor)
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                } else if let time = state.timeLabel {
+                    Text(time)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(palette.textMuted)
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 6)
+            .background(selectionBackground)
+        }
+        .frame(minHeight: HCSidebarTreeGuideMetrics.minInteractiveRowHeight)
     }
 
     private var titleColor: Color { state.isEnded ? palette.textSecondary : palette.textPrimary }

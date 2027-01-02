@@ -32,6 +32,7 @@ extension SceneSession {
         var hasComposerAttachments: Bool
         var selectedTab: AppTab
         var chatInboxPresented: Bool
+        var isCompactConversationListRoot: Bool = false
         var isSafeMode: Bool = false
     }
 
@@ -139,7 +140,10 @@ extension SceneSession {
         }
 
         let shouldSwitchToChat = inputs.pendingOpenChatDetail
-            || (isProvisionalReconcile && inputs.selectedTab == .chat && !inputs.chatInboxPresented)
+            || (isProvisionalReconcile
+                && inputs.selectedTab == .chat
+                && !inputs.chatInboxPresented
+                && !inputs.isCompactConversationListRoot)
         let shouldLoadContent = !isAwaitingInitialLiveWorkspaces && needsLiveContent
         return .selectSession(
             workspaceJid: jid,
@@ -150,5 +154,42 @@ extension SceneSession {
             isProvisional: isAwaitingInitialLiveWorkspaces,
             loadContent: shouldLoadContent
         )
+    }
+
+    var effectiveVisibleSessionKey: String? {
+        isCompactConversationListRoot ? nil : activeSessionKey
+    }
+
+    func acknowledgeVisibleSessionIfForegrounded(isAppLocked: Bool) {
+        guard !isDisconnected,
+              !isAppLocked,
+              HCShellChromePolicy.section(for: selectedTab) == .chat,
+              !settingsSheetPresented,
+              !chatInboxPresented,
+              let visibleKey = effectiveVisibleSessionKey,
+              environment.sceneRegistry.visibleSessionKeys.contains(visibleKey) else {
+            return
+        }
+        acknowledgeSessionViewed(key: visibleKey)
+    }
+
+    func publishVisibleSession() {
+        guard !isDisconnected else { return }
+        let visibleKey = effectiveVisibleSessionKey
+        environment.sceneRegistry.updateVisibleSession(
+            scene: id,
+            sessionKey: visibleKey,
+            isMainWindow: isMainWindow
+        )
+        guard !isApplyingSelectionBatch else { return }
+        let visible = environment.sceneRegistry.visibleSessionKeys
+        if let key = visibleKey {
+            // Background windows must not steal `activeChatJid` from foreground windows.
+            if visible.contains(key) {
+                accountSession?.selectTransportChat(key)
+            }
+        } else if let active = accountSession?.transportChatJid, !visible.contains(active) {
+            accountSession?.selectTransportChat(visible.first)
+        }
     }
 }
